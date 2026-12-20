@@ -16,7 +16,11 @@ import pytest
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
 from connection_hub.delegated_credentials.cards.identity import CARD_KIND_CONNECTOR
 from connection_hub.delegated_credentials.cards.model import CARD_STATE_ACTIVE, CardAuthority, NamedServiceSelection
-from connection_hub.delegated_credentials.change_signal import announce_authority_changed, authority_changed_channel
+from connection_hub.delegated_credentials.change_signal import (
+    CHANGES_GAP_SECONDS, CHANGES_KEPT_SECONDS, CHANGES_STALE_SECONDS, AuthorityChange, AuthorityChangeReader,
+    announce_authority_changed, authority_changed_channel, authority_changes_stream, change_entry_args,
+    with_change_entries,
+)
 from connection_hub.delegated_credentials.controls.cache import ControlCardRuntimeCache
 
 pytestmark = pytest.mark.skipif(
@@ -47,6 +51,11 @@ class _World:
         while (message := await self.pubsub.get_message(ignore_subscribe_messages=True, timeout=0.2)) is not None:
             found.append(json.loads(message["data"]))
         return found
+
+    async def written(self):
+        """Every change in the stream, oldest first."""
+        entries = await self.redis.xrange(authority_changes_stream(**self.scope))
+        return [{k.decode(): v.decode() for k, v in fields.items()} for _, fields in entries]
 
 
 @pytest.fixture
@@ -133,4 +142,218 @@ async def test_a_redis_that_cannot_announce_does_not_fail_the_change(world, capl
     monkeypatch.setattr(world.redis, "publish", refuse)
     assert await world.cards.commit_projection(_card("agent-1"), mutation_id="m1", ttl_seconds=3600)
     await announce_authority_changed(SimpleNamespace(), tenant="t", project="p")
+    assert "private detail" not in caplog.text and "change not announced" in caplog.text
+
+
+def _change(card="", control="", ended="0"):
+    return {"card": card, "control": control, "ended": ended}
+
+
+async def _entry(world, card="", control="", ended=False):
+    """A change of nothing but its entry, written the way every change writes it."""
+    stream = authority_changes_stream(**world.scope)
+    assert await world.redis.eval(with_change_entries("return 1"), 1, stream, *change_entry_args([(card, control, ended)]))
+
+
+async def test_the_stream_names_the_card_or_the_control_and_whether_the_access_ended(world):
+    await world.cards.commit_projection(_card("agent-1"), mutation_id="m1", ttl_seconds=3600)
+    await world.cards.commit_tombstone("agent-1", card_revision=2, mutation_id="m2", ttl_seconds=60)
+    await world.cards.commit_projection(_card("agent-2"), mutation_id="m3", ttl_seconds=3600)
+    assert await world.cards.reconcile_projection("agent-2", durable_revision=2, authority=None, ttl_seconds=3600)
+    control = SimpleNamespace(control_id="control-1", revision=1, to_dict=lambda: {"control_id": "control-1"})
+    assert await world.controls.commit_projection(control, mutation_id="m4")
+    assert await world.written() == [
+        _change("agent-1"), _change("agent-1", ended="1"), _change("agent-2"), _change("agent-2", ended="1"),
+        _change(control="control-1")]
+    assert await world.heard() == [{"access_id": "agent-1"}] * 2 + [{"access_id": "agent-2"}] * 2 + [{}]
+
+
+async def test_two_cards_ended_together_both_end_in_the_stream(world):
+    pair = (_card("control-1"), _card("agent-1"))
+    for card in pair:
+        await world.cards.commit_projection(card, mutation_id="m0", ttl_seconds=3600)
+    await world.redis.set(world.cards.projection_epoch_key(), "run")
+    if not await world.cards.claim_lifecycle(pair, mutation_id="m1"):
+        pytest.skip("this Redis does not admit the paired transition")
+    assert await world.cards.finish_lifecycle(pair, mutation_id="m1")
+    assert (await world.written())[-2:] == [_change("control-1", ended="1"), _change("agent-1", ended="1")]
+
+
+async def test_the_stream_keeps_changes_by_age_never_by_count(world):
+    stream = authority_changes_stream(**world.scope)
+    old = int(time.time() * 1000) - (CHANGES_KEPT_SECONDS + 120) * 1000
+    await world.redis.xadd(stream, _change("old"), id=f"{old}-0")
+    for n in range(300):
+        await _entry(world, f"agent-{n}")
+    left = await world.written()
+    assert len(left) >= 300 and left[-300:] == [_change(f"agent-{n}") for n in range(300)]
+    # Redis trims whole nodes of the stream, so the old entry goes once a node holds only older ones.
+    await world.redis.xtrim(stream, minid=f"{old + 1}-0", approximate=False)
+    assert _change("old") not in await world.written()
+
+
+class _Clock:
+    def __init__(self):
+        self.now = 1000.0
+
+    def __call__(self):
+        return self.now
+
+
+async def _reader(world, clock=None):
+    reader = AuthorityChangeReader(world.redis, **world.scope, clock=clock or _Clock())
+    assert (await reader.read(block_ms=1)).changes == ()
+    return reader
+
+
+async def test_a_reader_reads_on_from_where_it_stopped_and_only_what_came_after_its_start(world):
+    await _entry(world, "before")
+    reader = await _reader(world)
+    assert reader.takes_commands()
+    await _entry(world, "agent-1", ended=True)
+    await _entry(world, control="control-1")
+    batch = await reader.read(block_ms=1)
+    assert batch.changes == (AuthorityChange(card="agent-1", ended=True), AuthorityChange(control="control-1"))
+    assert not batch.close_all
+    assert (await reader.read(block_ms=1)).changes == ()
+
+
+async def test_a_reader_that_has_not_read_for_a_while_lets_no_command_act(world):
+    clock = _Clock()
+    reader = await _reader(world, clock)
+    clock.now += CHANGES_STALE_SECONDS + 0.5
+    assert not reader.takes_commands()
+    assert not (await reader.read(block_ms=1)).close_all
+    assert reader.takes_commands()
+
+
+async def test_a_reader_that_may_have_missed_a_trimmed_change_closes_every_connection(world):
+    clock = _Clock()
+    reader = await _reader(world, clock)
+    clock.now += CHANGES_GAP_SECONDS + 1
+    await _entry(world, "agent-1")
+    batch = await reader.read(block_ms=1)
+    assert batch.close_all and batch.changes == ()
+    assert not (await reader.read(block_ms=1)).close_all
+
+
+async def _restarted(world, monkeypatch):
+    """From now on Redis answers as another run, with no error on the way: the client reconnected by itself."""
+    info = world.redis.info
+
+    async def another_run(section=None):
+        found = dict(await info(section))
+        found["run_id"] = "another-run"
+        return found
+
+    monkeypatch.setattr(world.redis, "info", another_run)
+
+
+async def test_a_reader_closes_every_connection_after_redis_was_restarted_without_an_error(world, monkeypatch):
+    reader = await _reader(world)
+    assert not (await reader.read(block_ms=1)).close_all
+    await _restarted(world, monkeypatch)
+    await _entry(world, "agent-1")
+    batch = await reader.read(block_ms=1)
+    assert batch.close_all
+    assert reader.takes_commands()
+    assert not (await reader.read(block_ms=1)).close_all
+
+
+async def test_a_reader_lets_no_command_act_after_a_redis_error_until_it_read_again(world, monkeypatch):
+    reader = await _reader(world)
+
+    async def broken(*_, **__):
+        raise ConnectionError("private detail")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(world.redis, "xread", broken)
+        with pytest.raises(ConnectionError):
+            await reader.read(block_ms=1)
+    assert not reader.takes_commands()
+    await _restarted(world, monkeypatch)
+    assert (await reader.read(block_ms=1)).close_all
+    assert reader.takes_commands()
+
+
+async def test_a_reader_that_lost_redis_but_found_the_same_run_closes_nothing(world, monkeypatch):
+    reader = await _reader(world)
+    async def broken(*_, **__):
+        raise ConnectionError("private detail")
+    with monkeypatch.context() as patch:
+        patch.setattr(world.redis, "xread", broken)
+        with pytest.raises(ConnectionError):
+            await reader.read(block_ms=1)
+    await _entry(world, "agent-1")
+    batch = await reader.read(block_ms=1)
+    assert not batch.close_all and batch.changes == (AuthorityChange(card="agent-1"),)
+
+
+async def test_a_close_found_before_a_failed_read_is_still_given(world, monkeypatch):
+    clock = _Clock()
+    reader = await _reader(world, clock)
+    clock.now += CHANGES_GAP_SECONDS + 1
+    async def broken(*_, **__):
+        raise ConnectionError("private detail")
+    with monkeypatch.context() as patch:
+        patch.setattr(world.redis, "xread", broken)
+        with pytest.raises(ConnectionError):
+            await reader.read(block_ms=1)
+    assert not reader.takes_commands()
+    assert (await reader.read(block_ms=1)).close_all
+
+
+async def test_a_change_exists_only_with_its_entry(world):
+    stream = authority_changes_stream(**world.scope)
+    await world.redis.set(stream, "not a stream")  # a damaged key cannot make the entry fail after the change
+    assert await world.cards.commit_projection(_card("agent-1"), mutation_id="m1", ttl_seconds=3600)
+    assert (await world.cards.read("agent-1")).authority is not None
+    assert await world.written() == [_change("agent-1")]
+    # A transition that changes nothing writes nothing.
+    assert not await world.cards.commit_projection(_card("agent-1"), mutation_id="m2", ttl_seconds=3600)
+    assert await world.written() == [_change("agent-1")]
+
+
+async def test_a_failed_change_leaves_no_entry_and_no_change(world, monkeypatch):
+    await world.cards.commit_projection(_card("agent-1"), mutation_id="m1", ttl_seconds=3600)
+    before = await world.redis.get(world.cards.card_key("agent-1"))
+    eval_ = world.redis.eval
+
+    async def cut(script, *args):
+        # The script would run whole or not at all; here it does not run, as a lost connection before it ran.
+        raise ConnectionError("private detail")
+
+    monkeypatch.setattr(world.redis, "eval", cut)
+    with pytest.raises(ConnectionError):
+        await world.cards.commit_tombstone("agent-1", card_revision=2, mutation_id="m2", ttl_seconds=60)
+    monkeypatch.setattr(world.redis, "eval", eval_)
+    assert await world.redis.get(world.cards.card_key("agent-1")) == before
+    assert await world.written() == [_change("agent-1")]
+
+
+async def test_the_entry_is_in_the_same_script_as_the_change(world, monkeypatch):
+    sent = []
+    eval_ = world.redis.eval
+
+    async def seen(script, numkeys, *args):
+        sent.append((script, numkeys, args))
+        return await eval_(script, numkeys, *args)
+
+    monkeypatch.setattr(world.redis, "eval", seen)
+    monkeypatch.setattr(world.redis, "xadd", None)  # nothing writes the stream outside a script
+    assert await world.cards.commit_tombstone("agent-1", card_revision=2, mutation_id="m2", ttl_seconds=60)
+    control = SimpleNamespace(control_id="control-1", revision=1, to_dict=lambda: {"control_id": "control-1"})
+    assert await world.controls.commit_projection(control, mutation_id="m3")
+    assert [args[numkeys - 1] for _, numkeys, args in sent] == [authority_changes_stream(**world.scope)] * 2
+    assert all("XADD" in script for script, _, _ in sent)
+    assert await world.written() == [_change("agent-1", ended="1"), _change(control="control-1")]
+
+
+async def test_a_redis_that_cannot_publish_does_not_fail_the_change_and_keeps_its_entry(world, caplog, monkeypatch):
+    async def refuse(*_):
+        raise ConnectionError("private detail")
+
+    monkeypatch.setattr(world.redis, "publish", refuse)
+    assert await world.cards.commit_projection(_card("agent-1"), mutation_id="m1", ttl_seconds=3600)
+    assert await world.written() == [_change("agent-1")]
     assert "private detail" not in caplog.text and "change not announced" in caplog.text

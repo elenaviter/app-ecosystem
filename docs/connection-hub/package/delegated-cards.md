@@ -541,6 +541,68 @@ listen, and Redis may lose it, so no decision may depend on hearing it: a guard
 still reads the live Card for every request. A failure to publish is logged and
 does not fail the change. A read that only refills the cache announces nothing.
 
+**The same change also goes into a stream,**
+`<tenant>:<project>:kdcube:delegated-access:changes`, with three fields:
+
+| Field | Holds |
+| --- | --- |
+| `card` | the access id of the Card, or empty |
+| `control` | the id of the Control, or empty |
+| `ended` | `1` when no usable Card is left (revoked, retired together with another, or deleted so that the durable read denies), else `0` |
+
+A change with neither `card` nor `control` may concern any Card of the scope.
+**The entry is written by the change's own Redis script,** so a change exists
+only with its entry and nothing can come between them. `with_change_entries`
+wraps a transition script, and `change_entry_args` gives the arguments it reads
+after the script's own; the stream is the script's last key. A value of another
+type at the stream's key is removed first, so the entry cannot fail once the
+change is made. The stream keeps a change for `CHANGES_KEPT_SECONDS` (600):
+Redis trims it by age, never by count, and may keep an entry longer, never
+shorter.
+
+A server process that holds connections reads it with an
+`AuthorityChangeReader` from `connection_hub.delegated_credentials.change_signal`,
+one per scope. The reader keeps only where it stopped, when it last read and
+which run of Redis it read from. It starts at the newest change, because a
+process that just started holds no connection.
+
+- **`read()`** waits for the changes after the last one, as a `ChangeBatch`.
+- **`close_all`** in the batch means a change may have been missed, so every
+  connection of the scope closes and signs in again. That is a read after which
+  Redis has another run id (it was restarted; a client may reconnect without
+  raising, so the run id is compared after every read), and a read more than
+  `CHANGES_GAP_SECONDS` (540) after the last one, when the change may have been
+  trimmed.
+- **`takes_commands()`** is false while the last read is more than
+  `CHANGES_STALE_SECONDS` (10) old, or after a Redis error until the next read.
+  The connections must not act then; their commands get a retryable answer and
+  are never dropped.
+
+#### A pass for a connection
+
+`connection_hub.delegated_credentials.access_pass` signs and checks what was
+decided for one connection, so that another process can check it by
+calculation alone.
+
+- **`sign_pass(key, claims, key_id=…)`** makes a compact ES256 JWS with a P-256
+  key. `conn` (the connection), `iat` and `exp` (whole seconds) are required;
+  the other claims are the caller's.
+- **`verify_pass(token, keys=…, connection_id=…)`** gives the claims back, or
+  raises `PassRefused`. Its `code` never repeats what the pass holds:
+
+| Code | When |
+| --- | --- |
+| `pass_malformed` | not three base64url parts of JSON, or longer than 4,096 characters |
+| `pass_header_refused` | the header is anything but `alg` `ES256` and a `kid` |
+| `pass_key_unknown` | no P-256 key of that `kid` |
+| `pass_signature_invalid` | the signature does not hold for the header and claims |
+| `pass_claims_incomplete` | `conn`, `iat` or `exp` missing, of the wrong type, or `exp` not after `iat` |
+| `pass_not_yet_valid`, `pass_expired` | outside `iat` to `exp`, with `PASS_SKEW_SECONDS` (5) either way |
+| `pass_other_connection` | signed for another connection |
+
+The pass cannot choose its algorithm or its key: there is one algorithm, and
+the key comes from the caller's list.
+
 #### One question for many Cards
 
 A host that reports for many resting callers at once has to know which of them
