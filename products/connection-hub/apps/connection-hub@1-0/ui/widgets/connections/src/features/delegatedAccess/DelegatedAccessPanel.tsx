@@ -229,7 +229,7 @@ import { callerEditNote, cardOwnerView, controlIssuerLabel, isPersonIssuer, pers
 import { detailedCardOffersEdit } from './cardActions';
 import {
   delegatedAccessRevokePayload,
-  isRevokeRevisionConflict,
+  isRevokeLookAgain,
 } from './delegatedAccessRevoke';
 import {
   projectAgentCardFocus,
@@ -2116,9 +2116,10 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       accessId: item.access_id,
       expectedCardRevision: item.card_revision,
       projectPersonControl: projectPersonControl || undefined,
+      shown: item,
     })).unwrap().catch(() => undefined);
     void dispatch(loadDelegatedAccess());
-    if (isRevokeRevisionConflict(result) && focusedCard?.access_id === item.access_id) {
+    if (isRevokeLookAgain(result) && focusedCard?.access_id === item.access_id) {
       // The exact-card workbench may not be in the ordinary owner list. Read
       // its existing owner/project route too; never call revoke again here.
       const projectControl = projectControlCardUpdateTarget(item);
