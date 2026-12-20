@@ -13,6 +13,7 @@ import time
 from typing import Any, Callable, Iterable, Mapping
 
 from connection_hub import request_counters
+from connection_hub.concurrency import bounded_gather
 
 from connection_hub.agent_account_scope import normalize_account_scope
 from connection_hub.delegated_credentials.cards.model import (
@@ -37,6 +38,7 @@ from connection_hub.delegated_credentials.catalog.descriptors import (
     next_resource_acceptance,
 )
 from connection_hub.delegated_credentials.catalog.resolver import CatalogUnavailable
+from connection_hub.delegated_credentials.catalog.shared_reads import shared_catalog_reads_scope
 from connection_hub.delegated_credentials.controls.effective import (
     ControlCardMismatch,
     intersect_card_authority_selection,
@@ -112,6 +114,24 @@ PROJECT_PERSON_CONTROL_PROJECT_CREATION_PROVENANCE = (
 PROJECT_PERSON_CONTROL_PROJECT_CREATION_SCHEMA = (
     "connection_hub.project_person_control_project_creation.v1"
 )
+
+
+# W2203: how many people one read may name (a project's members), and how many are read at once.
+PERSON_CONTROLS_READ_MAX = 200
+PERSON_CONTROLS_READ_TOGETHER = 8
+
+
+def _once(source: Callable[[], Any]) -> Callable[[], Any]:
+    """``source`` asked once, its answer shared by every caller (W2203: the viewer of one read is one viewer)."""
+    task: asyncio.Future | None = None
+
+    async def shared() -> Any:
+        nonlocal task
+        if task is None:
+            task = asyncio.ensure_future(source())
+        return await asyncio.shield(task)
+
+    return shared
 
 
 def _seed_request(
@@ -451,6 +471,39 @@ class ProjectPersonControlLifecycle:
             async with shared_membership_scope():
                 return await self._get(viewer=viewer, actor_subject=actor_subject, project_ref=project_ref,
                                        target_subject=target_subject, request_id=request_id)
+
+    async def get_many(
+        self,
+        *,
+        viewer: ViewerSource | None = None,
+        actor_subject: str,
+        project_ref: str,
+        target_subjects: Iterable[str],
+        request_id: str,
+    ) -> dict[str, Any]:
+        """W2203: several people's Control Cards in one read, each answered exactly as ``get`` answers it.
+
+        Every person is still authorized on its own; what they share is what does not depend on the person: the
+        viewer's authority, each membership, the active catalog and each saved catalog version, read once for the
+        whole answer (``shared_catalog_reads_scope``), so every Card of it is shown against the same catalog and a
+        read of one person and of ten makes the same number of catalog reads. Nothing is kept after the read."""
+        subjects = list(dict.fromkeys(str(subject or "").strip() for subject in target_subjects))
+        subjects = [subject for subject in subjects if subject]
+        if not subjects:
+            return {"ok": False, "error": "project_person_controls_targets_missing", "status": 400}
+        if len(subjects) > PERSON_CONTROLS_READ_MAX:
+            return {"ok": False, "error": "project_person_controls_too_many", "status": 400,
+                    "limit": PERSON_CONTROLS_READ_MAX}
+        with request_counters.operation_scope("project_person_controls_get"):
+            async with shared_membership_scope(), shared_catalog_reads_scope():
+                shared_viewer = None if viewer is None else _once(viewer)
+                answers = await bounded_gather(
+                    (self._get(viewer=shared_viewer, actor_subject=actor_subject, project_ref=project_ref,
+                               target_subject=subject, request_id=request_id) for subject in subjects),
+                    limit=PERSON_CONTROLS_READ_TOGETHER,
+                )
+        return {"ok": True, "people": [{"target_subject": subject, **answer}
+                                       for subject, answer in zip(subjects, answers)]}
 
     async def _get(
         self,
