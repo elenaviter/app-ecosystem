@@ -202,8 +202,9 @@ class ControlCardRuntimeCache:
             str(authority.revision),
         )
         if installed:
-            # A Control stands over many Cards: whoever holds a connection of this project asks again.
-            await announce_authority_changed(self._redis, tenant=self._tenant, project=self._project)
+            # A Control stands over many Cards: whoever holds a connection under it asks again.
+            await announce_authority_changed(
+                self._redis, tenant=self._tenant, project=self._project, control_id=authority.control_id)
         return installed
 
     async def restore_projection(

@@ -644,6 +644,7 @@ class DelegatedCardRuntimeCache:
             str(mutation_id),
             str(max(1, int(ttl_seconds))),
             str(int(card_revision)),
+            ended=True,
         )
 
     async def finalize_removal(self, access_id: str, *, mutation_id: str) -> bool:
@@ -694,6 +695,7 @@ class DelegatedCardRuntimeCache:
             "" if authority is None else _encode_card(authority, for_asked=True),
             str(int(durable_revision)),
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
+            ended=authority is None,
         )
 
     @property
@@ -757,16 +759,19 @@ class DelegatedCardRuntimeCache:
             members.append(value)
         return members
 
-    async def _changed(self, script: str, access_id: str, *args: str) -> bool:
-        """Run a transition that changes what this Card allows, and announce it once it is readable."""
+    async def _changed(self, script: str, access_id: str, *args: str, ended: bool = False) -> bool:
+        """Run a transition that changes what this Card allows, and announce it once it is readable.
+
+        ``ended``: the transition leaves no usable Card (revoked, or deleted so that the durable read denies).
+        """
         installed = await self._eval_bool(script, access_id, *args)
         if installed:
-            await self._announce(access_id)
+            await self._announce(access_id, ended=ended)
         return installed
 
-    async def _announce(self, access_id: str) -> None:
+    async def _announce(self, access_id: str, *, ended: bool = False) -> None:
         await announce_authority_changed(
-            self._redis, tenant=self._tenant, project=self._project, access_id=access_id
+            self._redis, tenant=self._tenant, project=self._project, access_id=access_id, ended=ended
         )
 
     async def _eval_bool(self, script: str, access_id: str, *args: str) -> bool:
@@ -823,7 +828,7 @@ class DelegatedCardRuntimeCache:
             tuple(card.access_id for card in authorities), *args, mutation_id)
         if finished:
             for card in authorities:
-                await self._announce(card.access_id)
+                await self._announce(card.access_id, ended=True)
         return finished
 
     async def release_lifecycle(self, access_ids: tuple[str, str], *, mutation_id: str) -> None:
