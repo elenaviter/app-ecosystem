@@ -4,8 +4,8 @@ title: "Delegated Authority And Admission"
 summary: "Delegated-card and invocation-policy decisions across transport-neutral service operations, managed REST/MCP surfaces, direct Data Bus admission, external services, connected-account claims, and relayed provider invocation."
 status: current
 tags: ["arch", "security", "admission", "connection-hub", "delegated-access", "mcp", "rest", "named-services", "data-bus"]
-keywords: ["delegated authority", "managed surface guard", "delegated access card", "access_id", "active catalog", "resource grants", "resource operations", "application operations", "delegated role", "canonical service operation", "MCP tool grants", "connected account claims", "NamedServiceAdmission", "Data Bus relay"]
-updated_at: 2026-09-23
+keywords: ["delegated authority", "managed surface guard", "delegated access card", "access_id", "active catalog", "resource grants", "resource operations", "application operations", "delegated role", "canonical service operation", "MCP tool grants", "connected account claims", "NamedServiceAdmission", "Data Bus relay", "what a check reads", "CheckedCard", "named operations"]
+updated_at: 2026-12-20
 see_also:
   - ../connection-hub-architecture.md
   - ./delegated-cards.md
@@ -184,6 +184,43 @@ unwired providers/missing identities are unresolved 403 and store outages are
 role or billing proof. Source provenance, freshness, legacy handling and the
 consumer contract are defined in
 [Delegation Edges](https://github.com/kdcube/kdcube/blob/main/app/ai-app/docs/sdk/solutions/connections/delegated-credentials/delegation-edges-README.md#runtime-use).
+
+### What One Check Reads
+
+Every check reads current state, and only the part that decides:
+
+```text
+ guard                                    Redis
+ ─────                                    ─────
+ Card id, operation ── one script ──────► the Card and every Control above it,
+                    ◄── the deciding part ─ read in one moment
+ resource ───────────────────────────────► an index of the active catalog
+                    ◄── the rows that can answer for this resource
+ intersect ──► allow or deny              nothing is kept for the next check
+```
+
+| What | A check gets | The whole is for |
+| --- | --- | --- |
+| A Card and its Controls | a `CheckedCard`: everything but what the owner accepted for each tool | saves, the settings and consent pages, drift |
+| The Card's operations | only the named ones, when the check names them (`resolve_live_grant_for`) | checks that depend on their number or on named services |
+| The active catalog | the rows that can answer for the resource (`resolve_for_check`) | the pages that list what exists |
+
+- **No Card, answer or catalog stays in memory between two checks.** A guard
+  that kept one would allow something that was withdrawn meanwhile. This also
+  holds for what a check for another request read a moment ago.
+- **A part says that it is a part.** Reading what was not fetched raises an
+  error, such as `CheckedCardIncomplete` or `OperationNotAsked`. It never looks
+  like an empty list or a "no".
+- **A host may ask in two steps.** A transport that decides on no operation, such
+  as a socket's admission, asks only whether the Card is valid and what it
+  grants on the resource. The operation is decided where it runs, with a new
+  read.
+- **Hearing of a change is not a check.** Connection Hub announces a changed
+  Card or Control, and a host can ask about many Cards at once
+  (`card_states`). Both only say that asking again is worth it.
+
+The record behind this, its two packed parts and what an earlier version does
+with it, is in [Durable record and live cache](./delegated-cards.md#durable-record-and-live-cache).
 
 ## Direct Card Admission To Data Bus
 
