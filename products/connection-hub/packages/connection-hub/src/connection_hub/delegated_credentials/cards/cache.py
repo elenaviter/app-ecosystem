@@ -309,8 +309,9 @@ def _encode_card(authority: CardAuthority, *, for_asked: bool = False) -> str:
     of the whole Card gets it. A reader takes every fact from the parts and refuses a record whose outer fields
     say something else, or that lacks a part.
 
-    ``for_asked`` adds what a check needs that names its operations (``_asked_parts``). Such a check asks for it the
-    first time it meets a record without it; nothing else writes or reads it.
+    ``for_asked`` adds what a check needs that names its operations (``_asked_parts``). Every write of a Card adds it,
+    in the same Redis step as the rest, so the first check after a change already gets the short form; a check that
+    meets a record without it (one written before) asks for it once. Nothing else reads it.
     """
     facts = authority.to_dict()
     rest = {"resource_acceptance": facts.pop("resource_acceptance")}
@@ -616,7 +617,7 @@ class DelegatedCardRuntimeCache:
         return await self._changed(
             _FINALIZE_LUA,
             authority.access_id,
-            _encode_card(authority),
+            _encode_card(authority, for_asked=True),
             str(mutation_id),
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
             str(int(authority.card_revision)),
@@ -665,7 +666,7 @@ class DelegatedCardRuntimeCache:
         return await self._eval_bool(
             _RESTORE_LUA,
             authority.access_id,
-            _encode_card(authority),
+            _encode_card(authority, for_asked=True),
             str(int(authority.card_revision)),
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
         )
@@ -690,7 +691,7 @@ class DelegatedCardRuntimeCache:
         return await self._changed(
             _RECONCILE_LUA,
             access_id,
-            "" if authority is None else _encode_card(authority),
+            "" if authority is None else _encode_card(authority, for_asked=True),
             str(int(durable_revision)),
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
         )
