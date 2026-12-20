@@ -506,7 +506,8 @@ class DelegatedCardService:
         try:
             await self._reconcile(access_id=access_id, current=current, moment=int(time.time()))
             await self._mark_transaction_updating(access_id=access_id, mutation_id=mutation_id,
-                                                  expected_revision=current[1].card_revision if current else 0)
+                                                  expected_revision=current[1].card_revision if current else 0,
+                                                  card_kind=current[1].card_kind if current else None)
         except CardConflict:
             raise
         except Exception as exc:
@@ -718,6 +719,7 @@ class DelegatedCardService:
                         access_id=authority.access_id,
                         mutation_id=mutation_id,
                         expected_revision=expected_revision,
+                        card_kind=authority.card_kind,
                     )
                     pointer = await self._commit_durable(
                         authority=authority, subject_hash=subject_hash, mutation_id=mutation_id,
@@ -796,7 +798,8 @@ class DelegatedCardService:
                     try:
                         await self._mark_transaction_updating(
                             access_id=access_id, mutation_id=mutation_id,
-                            expected_revision=int(original.card_revision) if original is not None else 0)
+                            expected_revision=int(original.card_revision) if original is not None else 0,
+                            card_kind=candidate.card_kind)
                     except Exception as exc:
                         raise CardServingUnavailable("serving_state_unavailable", access_id=access_id) from exc
                 # W578: a staged write that ADDS a connected account holds its mark
@@ -1350,7 +1353,8 @@ class DelegatedCardService:
         self._effect_applier = applier
 
     async def _mark_transaction_updating(self, *, access_id: str, mutation_id: str, expected_revision: int,
-                                         committing: Mapping[str, Any] | None = None) -> None:
+                                         committing: Mapping[str, Any] | None = None,
+                                         card_kind: str | None = None) -> None:
         """Mark updating, or keep the marker this same transaction already holds.
 
         When ``committing`` (the prepared receipt of a recorded COMMITTED), a
@@ -1361,7 +1365,7 @@ class DelegatedCardService:
 
         try:
             await self._mark_updating(access_id=access_id, mutation_id=mutation_id,
-                                      expected_revision=expected_revision)
+                                      expected_revision=expected_revision, card_kind=card_kind)
         except CardConflict:
             entry = await self._cache.read(access_id)
             if entry is not None and entry.is_updating and entry.mutation_id == mutation_id:
@@ -1427,6 +1431,7 @@ class DelegatedCardService:
                     access_id=access_id,
                     mutation_id=mutation_id,
                     expected_revision=expected_revision,
+                    card_kind=authority.card_kind,
                 )
                 pointer = await self._commit_durable(
                     authority=revoked, subject_hash=subject_hash, mutation_id=mutation_id, base=current[0],
@@ -1627,7 +1632,8 @@ class DelegatedCardService:
 
                 async def claim():
                     await cancellation_safe_await(self._mark_updating(access_id=original.access_id,
-                        mutation_id=transaction_id, expected_revision=original.card_revision))
+                        mutation_id=transaction_id, expected_revision=original.card_revision,
+                        card_kind=original.card_kind))
 
                 async def publish_gate():
                     fresh_deadline = deadline(await before_commit(original, candidate))
@@ -1848,7 +1854,7 @@ class DelegatedCardService:
             )
 
     async def _mark_updating(
-        self, *, access_id: str, mutation_id: str, expected_revision: int
+        self, *, access_id: str, mutation_id: str, expected_revision: int, card_kind: str | None = None
     ) -> None:
         """Close readers for the transition. The section already excludes other
         writers, so a refusal here means the live value is a marker or tombstone
@@ -1858,6 +1864,7 @@ class DelegatedCardService:
             mutation_id=mutation_id,
             expected_revision=expected_revision,
             ttl_seconds=self._settings.updating_marker_seconds,
+            card_kind=card_kind,
         )
         if claimed:
             return

@@ -413,7 +413,7 @@ class _LuaCache:
     def projection_epoch_key(self):
         return "projection-epoch"
 
-    async def claim_transition(self, access_id, *, mutation_id, expected_revision, ttl_seconds):
+    async def claim_transition(self, access_id, *, mutation_id, expected_revision, ttl_seconds, card_kind=None):
         v = self.value
         if v is not None and (v["kind"] not in ("card", "revoked") or v["card_revision"] != expected_revision):
             return False

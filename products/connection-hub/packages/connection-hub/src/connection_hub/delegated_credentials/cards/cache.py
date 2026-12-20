@@ -604,20 +604,27 @@ class DelegatedCardRuntimeCache:
         mutation_id: str,
         expected_revision: int,
         ttl_seconds: int,
+        card_kind: str | None = None,
     ) -> bool:
-        """Install the updating marker so requests fail closed during a mutation."""
+        """Install the updating marker so requests fail closed during a mutation.
+
+        Its stream entry is written in the same step: a connection drops its pass as the change begins, and its commands
+        are checked on the Card until the change's last step gives it a new one. A change that stops before that step
+        (its marker runs out and a read fills the cache, so the last step and the repair write nothing) is still in the
+        stream. ``card_kind`` as for ``commit_tombstone``.
+        """
         marker = {
             "kind": CARD_CACHE_KIND_UPDATING,
             "mutation_id": str(mutation_id),
             "card_revision": int(expected_revision),
         }
-        return await self._eval_bool(
-            _INSTALL_MARKER_LUA,
-            access_id,
+        result = await self._redis.eval(
+            with_change_entries(_INSTALL_MARKER_LUA), 2, self.card_key(access_id), self.changes_stream_key(),
             encode_cache_value(marker),
             str(int(expected_revision)),
             str(max(1, int(ttl_seconds))),
-        )
+            *change_entry_args(_change_entries(access_id, ended=False, card_kind=card_kind)))
+        return bool(int(result or 0))
 
     async def commit_projection(
         self,
@@ -860,8 +867,10 @@ class DelegatedCardRuntimeCache:
         for authority in authorities:
             args.extend([encode_cache_value({"kind": CARD_CACHE_KIND_UPDATING,
                 "mutation_id": mutation_id, "card_revision": authority.card_revision}), str(authority.card_revision)])
+        # Its entries are written with the markers, as for ``claim_transition``.
         return await self._lifecycle_eval(_CLAIM_LIFECYCLE_LUA,
-            tuple(card.access_id for card in authorities), *args)
+            tuple(card.access_id for card in authorities), *args, ended=False,
+            card_kinds=tuple(card.card_kind for card in authorities))
 
     async def lifecycle_fenced(self, access_ids: tuple[str, str], *, mutation_id: str) -> bool:
         return await self._lifecycle_eval(_LIFECYCLE_FENCED_LUA, access_ids, mutation_id)
