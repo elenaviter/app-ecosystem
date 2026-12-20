@@ -47,6 +47,7 @@ from connection_hub.delegated_credentials.cards.model import (
     CheckedCard,
     NamedServiceSelection,
 )
+from connection_hub.delegated_credentials.cards.identity import CARD_KIND_CONTROL
 from connection_hub.delegated_credentials.cards.store import (
     validated_access_id,
     validated_subject_hash,
@@ -377,6 +378,21 @@ def _in_two_parts(payload: Mapping[str, Any]) -> bool:
     return "check" in payload or "rest" in payload
 
 
+def _change_entries(access_id: str, *, ended: bool, card_kind: str | None) -> list[tuple[str, str, bool]]:
+    """The stream entries for a change of the Card ``access_id``.
+
+    A Control Card is named as the Control, never as a Card: what changes is what every Card bound to it may do, and
+    no connection holds the Control Card itself. Its entry never ends a connection by itself; each bound Card is asked
+    again and refused by the durable read when the Control withdrew it. Of a Card of unknown kind (a tombstone or a
+    removal whose caller did not say), both, so a Control is never missed.
+    """
+    if card_kind == CARD_KIND_CONTROL:
+        return [("", access_id, False)]
+    if card_kind is None:
+        return [(access_id, "", ended), ("", access_id, False)]
+    return [(access_id, "", ended)]
+
+
 def _control_id(authority: CardFacts) -> str:
     return authority.control_card.control_id if authority.control_card is not None else ""
 
@@ -623,6 +639,7 @@ class DelegatedCardRuntimeCache:
             str(mutation_id),
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
             str(int(authority.card_revision)),
+            card_kind=authority.card_kind,
         )
 
     async def commit_tombstone(
@@ -632,9 +649,13 @@ class DelegatedCardRuntimeCache:
         card_revision: int,
         mutation_id: str,
         ttl_seconds: int,
+        card_kind: str | None = None,
     ) -> bool:
         """Install the short revoked tombstone over this mutation's marker, or
-        over the revision it supersedes if a read-through refilled the key."""
+        over the revision it supersedes if a read-through refilled the key.
+
+        ``card_kind``: the Card's kind when the caller knows it; unknown, the stream names it as a Card and a Control.
+        """
         payload = {
             "kind": CARD_CACHE_KIND_REVOKED,
             "card_revision": int(card_revision),
@@ -647,16 +668,17 @@ class DelegatedCardRuntimeCache:
             str(max(1, int(ttl_seconds))),
             str(int(card_revision)),
             ended=True,
+            card_kind=card_kind,
         )
 
-    async def finalize_removal(self, access_id: str, *, mutation_id: str) -> bool:
+    async def finalize_removal(self, access_id: str, *, mutation_id: str, card_kind: str | None = None) -> bool:
         """Drop this mutation's marker without leaving a live projection.
 
         Passes no revision: the caller's durable commit failed, so a projection
         refilled meanwhile carries the revision that still stands.
         """
         return await self._changed(
-            _FINALIZE_LUA, access_id, "", str(mutation_id), "1", "0"
+            _FINALIZE_LUA, access_id, "", str(mutation_id), "1", "0", card_kind=card_kind
         )
 
     async def restore_projection(
@@ -698,6 +720,7 @@ class DelegatedCardRuntimeCache:
             str(int(durable_revision)),
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
             ended=authority is None,
+            card_kind=None if authority is None else authority.card_kind,
         )
 
     @property
@@ -761,18 +784,24 @@ class DelegatedCardRuntimeCache:
             members.append(value)
         return members
 
-    async def _changed(self, script: str, access_id: str, *args: str, ended: bool = False) -> bool:
+    async def _changed(
+        self, script: str, access_id: str, *args: str, ended: bool = False, card_kind: str | None = None,
+    ) -> bool:
         """Run a transition that changes what this Card allows, with its stream entry in the same step, and publish it
         once it is readable.
 
         ``ended``: the transition leaves no usable Card (revoked, or deleted so that the durable read denies).
+        ``card_kind``: see ``_change_entries``.
         """
+        entries = _change_entries(access_id, ended=ended, card_kind=card_kind)
         result = await self._redis.eval(
             with_change_entries(script), 2, self.card_key(access_id), self.changes_stream_key(), *args,
-            *change_entry_args([(access_id, "", ended)]))
+            *change_entry_args(entries))
         installed = bool(int(result or 0))
         if installed:
-            await self._announce(access_id)
+            for card, _control, _ended in entries:
+                # A Control's change is announced as concerning any Card, as the Control cache announces it.
+                await self._announce(card)
         return installed
 
     def changes_stream_key(self) -> str:
@@ -789,6 +818,7 @@ class DelegatedCardRuntimeCache:
 
     async def _lifecycle_eval(
         self, script: str, access_ids: tuple[str, str], *args: str, ended: bool | None = None,
+        card_kinds: tuple[str | None, str | None] = (None, None),
     ) -> bool:
         """``ended`` not None: the transition changes both Cards, and writes their stream entries in the same step."""
         if len(access_ids) != 2 or access_ids[0] == access_ids[1]:
@@ -798,7 +828,8 @@ class DelegatedCardRuntimeCache:
             return bool(int(await self._redis.eval(script, 4, *keys, *args) or 0))
         return bool(int(await self._redis.eval(
             with_change_entries(script), 5, *keys, self.changes_stream_key(), *args,
-            *change_entry_args([(item, "", ended) for item in access_ids])) or 0))
+            *change_entry_args([entry for item, kind in zip(access_ids, card_kinds)
+                                for entry in _change_entries(item, ended=ended, card_kind=kind)])) or 0))
 
     async def _lifecycle_redis_mode(self) -> int:
         """Read-only backend capability; never infer standalone from a URL."""
@@ -841,10 +872,13 @@ class DelegatedCardRuntimeCache:
             args.extend([encode_cache_value({"kind": CARD_CACHE_KIND_REVOKED,
                 "card_revision": authority.card_revision + 1}), str(authority.card_revision + 1)])
         finished = await self._lifecycle_eval(_FINISH_LIFECYCLE_LUA,
-            tuple(card.access_id for card in authorities), *args, mutation_id, ended=True)
+            tuple(card.access_id for card in authorities), *args, mutation_id, ended=True,
+            card_kinds=tuple(card.card_kind for card in authorities))
         if finished:
-            for card in authorities:
-                await self._announce(card.access_id)
+            for authority in authorities:
+                for card, _control, _ended in _change_entries(
+                        authority.access_id, ended=True, card_kind=authority.card_kind):
+                    await self._announce(card)
         return finished
 
     async def release_lifecycle(self, access_ids: tuple[str, str], *, mutation_id: str) -> None:

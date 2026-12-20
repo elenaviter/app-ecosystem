@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import pytest
 
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
-from connection_hub.delegated_credentials.cards.identity import CARD_KIND_CONNECTOR
+from connection_hub.delegated_credentials.cards.identity import CARD_KIND_CONNECTOR, CARD_KIND_CONTROL
 from connection_hub.delegated_credentials.cards.model import CARD_STATE_ACTIVE, CardAuthority, NamedServiceSelection
 from connection_hub.delegated_credentials.change_signal import (
     CHANGES_GAP_SECONDS, CHANGES_KEPT_SECONDS, CHANGES_STALE_SECONDS, AuthorityChange, AuthorityChangeReader,
@@ -31,10 +31,10 @@ pytestmark = pytest.mark.skipif(
 NOW = int(time.time())
 
 
-def _card(access_id, revision=1):
+def _card(access_id, revision=1, kind=CARD_KIND_CONNECTOR):
     return CardAuthority(
         access_id=access_id, client_id="client-1", grantor_subject="person-1", delegate_subject="integration:client-1",
-        source="oauth", card_kind=CARD_KIND_CONNECTOR, label="agent", card_revision=revision, state=CARD_STATE_ACTIVE,
+        source="oauth", card_kind=kind, label="agent", card_revision=revision, state=CARD_STATE_ACTIVE,
         resource_grants={"https://ex/mcp": ("work:observe",)}, resource_operations={},
         named_service_operations=NamedServiceSelection.none(), created_at=NOW - 60, expires_at=NOW + 3600)
 
@@ -113,7 +113,7 @@ async def test_a_repaired_projection_and_a_dropped_marker_are_announced(world):
         "agent-1", durable_revision=2, authority=replace(_card("agent-1"), card_revision=2), ttl_seconds=3600)
     assert await world.cards.claim_transition("agent-1", mutation_id="m2", expected_revision=2, ttl_seconds=30)
     assert await world.cards.finalize_removal("agent-1", mutation_id="m2")
-    assert await world.heard() == [{"access_id": "agent-1"}] * 2
+    assert await world.heard() == [{"access_id": "agent-1"}] * 2 + [{}]  # its kind unknown: as any Card too
 
 
 async def test_two_cards_ended_together_are_both_announced(world):
@@ -157,15 +157,48 @@ async def _entry(world, card="", control="", ended=False):
 
 async def test_the_stream_names_the_card_or_the_control_and_whether_the_access_ended(world):
     await world.cards.commit_projection(_card("agent-1"), mutation_id="m1", ttl_seconds=3600)
-    await world.cards.commit_tombstone("agent-1", card_revision=2, mutation_id="m2", ttl_seconds=60)
+    await world.cards.commit_tombstone(
+        "agent-1", card_revision=2, mutation_id="m2", ttl_seconds=60, card_kind=CARD_KIND_CONNECTOR)
     await world.cards.commit_projection(_card("agent-2"), mutation_id="m3", ttl_seconds=3600)
     assert await world.cards.reconcile_projection("agent-2", durable_revision=2, authority=None, ttl_seconds=3600)
     control = SimpleNamespace(control_id="control-1", revision=1, to_dict=lambda: {"control_id": "control-1"})
     assert await world.controls.commit_projection(control, mutation_id="m4")
     assert await world.written() == [
         _change("agent-1"), _change("agent-1", ended="1"), _change("agent-2"), _change("agent-2", ended="1"),
+        _change(control="agent-2"),  # a removed projection's kind is unknown: it may have been a Control Card
         _change(control="control-1")]
-    assert await world.heard() == [{"access_id": "agent-1"}] * 2 + [{"access_id": "agent-2"}] * 2 + [{}]
+    assert await world.heard() == [{"access_id": "agent-1"}] * 2 + [{"access_id": "agent-2"}] * 2 + [{}, {}]
+
+
+async def test_a_control_card_s_change_is_written_and_announced_as_a_control_s_and_never_ends_by_itself(world):
+    # Ingress renews the pass of every socket of the scope for a Control entry; a Card entry named after the
+    # Control Card concerns no socket, so a Control that withdrew a grant would not refuse the next command.
+    control = _card("ctl_project_1", kind=CARD_KIND_CONTROL)
+    assert await world.cards.commit_projection(control, mutation_id="m1", ttl_seconds=3600)
+    assert await world.cards.commit_projection(replace(control, card_revision=2), mutation_id="m2", ttl_seconds=3600)
+    assert await world.cards.commit_tombstone(
+        "ctl_project_1", card_revision=3, mutation_id="m3", ttl_seconds=60, card_kind=CARD_KIND_CONTROL)
+    assert await world.cards.reconcile_projection(
+        "ctl_project_1", durable_revision=4, authority=replace(control, card_revision=4), ttl_seconds=3600)
+    assert await world.written() == [_change(control="ctl_project_1")] * 4
+    assert await world.heard() == [{}] * 4
+
+
+async def test_a_change_of_a_card_of_unknown_kind_names_it_as_a_card_and_as_a_control(world):
+    await world.cards.commit_projection(_card("ctl_x"), mutation_id="m0", ttl_seconds=3600)
+    await world.written()
+    assert await world.cards.commit_tombstone("ctl_x", card_revision=2, mutation_id="m1", ttl_seconds=60)
+    assert (await world.written())[-2:] == [_change("ctl_x", ended="1"), _change(control="ctl_x")]
+
+
+async def test_a_changed_control_card_is_read_by_the_reader_as_a_control(world):
+    """What a connection's process reads: an entry that names no Card, so every connection of the scope asks again."""
+    reader = AuthorityChangeReader(world.redis, **world.scope)
+    await reader.read(block_ms=1)
+    await world.cards.commit_projection(
+        replace(_card("control-1"), card_kind=CARD_KIND_CONTROL), mutation_id="m1", ttl_seconds=3600)
+    batch = await reader.read(block_ms=1000)
+    assert batch.changes == (AuthorityChange(card="", control="control-1", ended=False),)
 
 
 async def test_two_cards_ended_together_both_end_in_the_stream(world):
@@ -177,6 +210,19 @@ async def test_two_cards_ended_together_both_end_in_the_stream(world):
         pytest.skip("this Redis does not admit the paired transition")
     assert await world.cards.finish_lifecycle(pair, mutation_id="m1")
     assert (await world.written())[-2:] == [_change("control-1", ended="1"), _change("agent-1", ended="1")]
+
+
+async def test_a_control_card_ended_with_its_card_is_named_as_a_control(world):
+    pair = (_card("control-1", kind=CARD_KIND_CONTROL), _card("agent-1"))
+    for card in pair:
+        await world.cards.commit_projection(card, mutation_id="m0", ttl_seconds=3600)
+    await world.redis.set(world.cards.projection_epoch_key(), "run")
+    if not await world.cards.claim_lifecycle(pair, mutation_id="m1"):
+        pytest.skip("this Redis does not admit the paired transition")
+    await world.heard()
+    assert await world.cards.finish_lifecycle(pair, mutation_id="m1")
+    assert (await world.written())[-2:] == [_change(control="control-1"), _change("agent-1", ended="1")]
+    assert await world.heard() == [{}, {"access_id": "agent-1"}]
 
 
 async def test_the_stream_keeps_changes_by_age_never_by_count(world):
@@ -341,7 +387,8 @@ async def test_the_entry_is_in_the_same_script_as_the_change(world, monkeypatch)
 
     monkeypatch.setattr(world.redis, "eval", seen)
     monkeypatch.setattr(world.redis, "xadd", None)  # nothing writes the stream outside a script
-    assert await world.cards.commit_tombstone("agent-1", card_revision=2, mutation_id="m2", ttl_seconds=60)
+    assert await world.cards.commit_tombstone(
+        "agent-1", card_revision=2, mutation_id="m2", ttl_seconds=60, card_kind=CARD_KIND_CONNECTOR)
     control = SimpleNamespace(control_id="control-1", revision=1, to_dict=lambda: {"control_id": "control-1"})
     assert await world.controls.commit_projection(control, mutation_id="m3")
     assert [args[numkeys - 1] for _, numkeys, args in sent] == [authority_changes_stream(**world.scope)] * 2
