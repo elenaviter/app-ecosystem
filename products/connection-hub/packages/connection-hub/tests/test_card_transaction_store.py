@@ -433,10 +433,10 @@ class _LuaCache:
         return self._finalize({"kind": "card", "card_revision": authority.card_revision, "authority": authority},
                               mutation_id, authority.card_revision)
 
-    async def commit_tombstone(self, access_id, *, card_revision, mutation_id, ttl_seconds):
+    async def commit_tombstone(self, access_id, *, card_revision, mutation_id, ttl_seconds, card_kind=None):
         return self._finalize({"kind": "revoked", "card_revision": card_revision}, mutation_id, card_revision)
 
-    async def finalize_removal(self, access_id, *, mutation_id):
+    async def finalize_removal(self, access_id, *, mutation_id, card_kind=None):
         return self._finalize(None, mutation_id, 0)
 
     async def read(self, access_id):
