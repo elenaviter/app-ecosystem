@@ -551,9 +551,14 @@ does not fail the change. A read that only refills the cache announces nothing.
 | `ended` | `1` when no usable Card is left (revoked, retired together with another, or deleted so that the durable read denies), else `0` |
 
 A change with neither `card` nor `control` may concern any Card of the scope.
-The stream keeps a change for `CHANGES_KEPT_SECONDS` (600): Redis trims it by
-age, never by count, and may keep an entry longer, never shorter. Writing to it
-can fail like the publish, and is logged the same way.
+**The entry is written by the change's own Redis script,** so a change exists
+only with its entry and nothing can come between them. `with_change_entries`
+wraps a transition script, and `change_entry_args` gives the arguments it reads
+after the script's own; the stream is the script's last key. A value of another
+type at the stream's key is removed first, so the entry cannot fail once the
+change is made. The stream keeps a change for `CHANGES_KEPT_SECONDS` (600):
+Redis trims it by age, never by count, and may keep an entry longer, never
+shorter.
 
 A server process that holds connections reads it with an
 `AuthorityChangeReader` from `connection_hub.delegated_credentials.change_signal`,
@@ -563,8 +568,9 @@ process that just started holds no connection.
 
 - **`read()`** waits for the changes after the last one, as a `ChangeBatch`.
 - **`close_all`** in the batch means a change may have been missed, so every
-  connection of the scope closes and signs in again. That is the first read
-  after Redis was restarted (its run id changed), and a read more than
+  connection of the scope closes and signs in again. That is a read after which
+  Redis has another run id (it was restarted; a client may reconnect without
+  raising, so the run id is compared after every read), and a read more than
   `CHANGES_GAP_SECONDS` (540) after the last one, when the change may have been
   trimmed.
 - **`takes_commands()`** is false while the last read is more than

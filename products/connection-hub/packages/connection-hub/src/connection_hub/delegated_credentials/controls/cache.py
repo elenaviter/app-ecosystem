@@ -13,7 +13,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from connection_hub.delegated_credentials.change_signal import announce_authority_changed
+from connection_hub.delegated_credentials.change_signal import (
+    announce_authority_changed, authority_changes_stream, change_entry_args, with_change_entries,
+)
 from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
     encode_cache_value,
@@ -194,17 +196,14 @@ class ControlCardRuntimeCache:
             "revision": authority.revision,
             "authority": authority.to_dict(),
         }
-        installed = await self._eval_bool(
-            _FINALIZE_LUA,
-            authority.control_id,
-            encode_cache_value(payload),
-            str(mutation_id),
-            str(authority.revision),
-        )
+        # A Control stands over many Cards: its entry names it, so whoever holds a connection under it asks again.
+        installed = bool(int(await self._redis.eval(
+            with_change_entries(_FINALIZE_LUA), 2, self.key(authority.control_id),
+            authority_changes_stream(self._tenant, self._project),
+            encode_cache_value(payload), str(mutation_id), str(authority.revision),
+            *change_entry_args([("", authority.control_id, False)])) or 0))
         if installed:
-            # A Control stands over many Cards: whoever holds a connection under it asks again.
-            await announce_authority_changed(
-                self._redis, tenant=self._tenant, project=self._project, control_id=authority.control_id)
+            await announce_authority_changed(self._redis, tenant=self._tenant, project=self._project)
         return installed
 
     async def restore_projection(

@@ -37,7 +37,9 @@ from connection_hub.delegated_credentials.cache_io import (
     pack_cache_value,
     unpack_cache_value,
 )
-from connection_hub.delegated_credentials.change_signal import announce_authority_changed
+from connection_hub.delegated_credentials.change_signal import (
+    announce_authority_changed, authority_changes_stream, change_entry_args, with_change_entries,
+)
 from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
     CardFacts,
@@ -760,29 +762,43 @@ class DelegatedCardRuntimeCache:
         return members
 
     async def _changed(self, script: str, access_id: str, *args: str, ended: bool = False) -> bool:
-        """Run a transition that changes what this Card allows, and announce it once it is readable.
+        """Run a transition that changes what this Card allows, with its stream entry in the same step, and publish it
+        once it is readable.
 
         ``ended``: the transition leaves no usable Card (revoked, or deleted so that the durable read denies).
         """
-        installed = await self._eval_bool(script, access_id, *args)
+        result = await self._redis.eval(
+            with_change_entries(script), 2, self.card_key(access_id), self.changes_stream_key(), *args,
+            *change_entry_args([(access_id, "", ended)]))
+        installed = bool(int(result or 0))
         if installed:
-            await self._announce(access_id, ended=ended)
+            await self._announce(access_id)
         return installed
 
-    async def _announce(self, access_id: str, *, ended: bool = False) -> None:
+    def changes_stream_key(self) -> str:
+        return authority_changes_stream(self._tenant, self._project)
+
+    async def _announce(self, access_id: str) -> None:
         await announce_authority_changed(
-            self._redis, tenant=self._tenant, project=self._project, access_id=access_id, ended=ended
+            self._redis, tenant=self._tenant, project=self._project, access_id=access_id
         )
 
     async def _eval_bool(self, script: str, access_id: str, *args: str) -> bool:
         result = await self._redis.eval(script, 1, self.card_key(access_id), *args)
         return bool(int(result or 0))
 
-    async def _lifecycle_eval(self, script: str, access_ids: tuple[str, str], *args: str) -> bool:
+    async def _lifecycle_eval(
+        self, script: str, access_ids: tuple[str, str], *args: str, ended: bool | None = None,
+    ) -> bool:
+        """``ended`` not None: the transition changes both Cards, and writes their stream entries in the same step."""
         if len(access_ids) != 2 or access_ids[0] == access_ids[1]:
             raise ValueError("lifecycle_participants_invalid")
         keys = [self.card_key(item) for item in access_ids] + [self.projection_epoch_key(), self.reconcile_lock_key()]
-        return bool(int(await self._redis.eval(script, 4, *keys, *args) or 0))
+        if ended is None:
+            return bool(int(await self._redis.eval(script, 4, *keys, *args) or 0))
+        return bool(int(await self._redis.eval(
+            with_change_entries(script), 5, *keys, self.changes_stream_key(), *args,
+            *change_entry_args([(item, "", ended) for item in access_ids])) or 0))
 
     async def _lifecycle_redis_mode(self) -> int:
         """Read-only backend capability; never infer standalone from a URL."""
@@ -825,10 +841,10 @@ class DelegatedCardRuntimeCache:
             args.extend([encode_cache_value({"kind": CARD_CACHE_KIND_REVOKED,
                 "card_revision": authority.card_revision + 1}), str(authority.card_revision + 1)])
         finished = await self._lifecycle_eval(_FINISH_LIFECYCLE_LUA,
-            tuple(card.access_id for card in authorities), *args, mutation_id)
+            tuple(card.access_id for card in authorities), *args, mutation_id, ended=True)
         if finished:
             for card in authorities:
-                await self._announce(card.access_id, ended=True)
+                await self._announce(card.access_id)
         return finished
 
     async def release_lifecycle(self, access_ids: tuple[str, str], *, mutation_id: str) -> None:

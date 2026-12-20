@@ -3,15 +3,16 @@
 
 """Say that delegated authority changed, so that whoever holds an open connection asks again at once.
 
-Every change is said twice, after it is readable:
+Every change is said twice:
 
-- **on a channel**, as before: at most one Card and never what changed. Nobody has to listen, and it may be lost.
 - **in a stream** of the tenant and project, kept for ``CHANGES_KEPT_SECONDS``: the Card or the Control it concerns, and
-  whether the access ended. A server process that holds connections reads it on from where it stopped
+  whether the access ended. The entry is written by the change's own Redis script (``with_change_entries``), so a change
+  exists only with its entry. A server process that holds connections reads it on from where it stopped
   (``AuthorityChangeReader``), so it can tell when it may have missed one: then it closes every connection it holds.
+- **on a channel**, after the change is readable, as before: at most one Card and never what changed. Nobody has to
+  listen, and it may be lost; a failure to publish is logged and never raised, because the change is committed already.
 
-Neither says what a Card allows: the live Card is the only answer. A failure to say it is logged and never raised,
-because the change is committed already.
+Neither says what a Card allows: the live Card is the only answer.
 """
 
 from __future__ import annotations
@@ -20,7 +21,8 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Callable
+from functools import lru_cache
+from typing import Any, Callable, Iterable
 
 _LOGGER = logging.getLogger("connection_hub.delegated_cards.change_signal")
 
@@ -41,27 +43,62 @@ def authority_changes_stream(tenant: str, project: str) -> str:
     return f"{tenant}:{project}:kdcube:delegated-access:changes"
 
 
-async def announce_authority_changed(
-    redis: Any, *, tenant: str, project: str, access_id: str = "", control_id: str = "", ended: bool = False,
-) -> None:
-    """``access_id`` names the one Card concerned, ``control_id`` the Control; with neither, any Card may be.
+async def announce_authority_changed(redis: Any, *, tenant: str, project: str, access_id: str = "") -> None:
+    """Publish on the channel. ``access_id`` names the one Card concerned; without it, any Card may be.
 
-    ``ended`` says the access ended (revoked, retired or gone), so a connection of that Card closes without asking.
-    Without it, the Card may still allow something, and whoever holds a connection reads it again.
-    The change is committed already, so a failure here is logged and never raised.
+    The change is committed already, so a failure here is logged and never raised. The stream entry is not written
+    here: the change's own script writes it (``with_change_entries``).
     """
     payload = json.dumps({"access_id": access_id} if access_id else {}, separators=(",", ":"))
     try:
         await redis.publish(authority_changed_channel(tenant, project), payload)
     except Exception as exc:  # noqa: BLE001
         _LOGGER.warning("[connection-hub.delegated-cards] change not announced error_type=%s", type(exc).__name__)
-    fields = {"card": access_id, "control": control_id, "ended": "1" if ended else "0"}
-    oldest = int(time.time() * 1000) - CHANGES_KEPT_SECONDS * 1000
-    try:
-        await redis.xadd(authority_changes_stream(tenant, project), fields, minid=f"{oldest}-0", approximate=True)
-    except Exception as exc:  # noqa: BLE001
-        _LOGGER.warning("[connection-hub.delegated-cards] change not written to the stream error_type=%s",
-                        type(exc).__name__)
+
+
+# Runs a transition script and, when it returns anything but 0, writes its entries in the same step. The stream is the
+# last key. The last arguments are the oldest id to keep, then card, control and ended for each entry, then their
+# number. A value of another type at the stream's key is removed first, so the entry cannot fail after the change.
+_WITH_ENTRIES_HEAD = """
+local stream = KEYS[#KEYS]
+local found = redis.call('TYPE', stream)['ok']
+if found ~= 'stream' and found ~= 'none' then redis.call('DEL', stream) end
+local function transition()
+"""
+_WITH_ENTRIES_TAIL = """
+end
+local result = transition()
+if tonumber(result) ~= nil and tonumber(result) ~= 0 then
+  local count = tonumber(ARGV[#ARGV])
+  local base = #ARGV - 1 - 3 * count
+  for i = 0, count - 1 do
+    redis.call('XADD', stream, 'MINID', '~', ARGV[base], '*', 'card', ARGV[base + 1 + 3 * i],
+               'control', ARGV[base + 2 + 3 * i], 'ended', ARGV[base + 3 + 3 * i])
+  end
+end
+return result
+"""
+
+
+@lru_cache(maxsize=32)
+def with_change_entries(script: str) -> str:
+    """``script``, a transition that returns 0 when it changed nothing, writing its stream entries in the same step.
+
+    Call it with the stream (``authority_changes_stream``) as its last key and ``change_entry_args(...)`` after its own
+    arguments. The script's own keys and arguments keep their places.
+    """
+    return _WITH_ENTRIES_HEAD + script + _WITH_ENTRIES_TAIL
+
+
+def change_entry_args(entries: Iterable[tuple[str, str, bool]], *, now: float | None = None) -> list[str]:
+    """The arguments ``with_change_entries`` reads: one ``(card, control, ended)`` for each entry.
+
+    ``card`` names the Card concerned, ``control`` the Control; with neither, any Card may be. ``ended`` says no usable
+    Card is left (revoked, retired or deleted so that the durable read denies), so its connections close without asking.
+    """
+    oldest = int((time.time() if now is None else now) * 1000) - CHANGES_KEPT_SECONDS * 1000
+    found = [(str(card or ""), str(control or ""), "1" if ended else "0") for card, control, ended in entries]
+    return [f"{oldest}-0", *(value for entry in found for value in entry), str(len(found))]
 
 
 @dataclass(frozen=True)
@@ -85,9 +122,10 @@ class AuthorityChangeReader:
     """One per server process and scope: reads the changes on from where it stopped.
 
     It keeps only where it stopped, when it last read, and which run of Redis it read from; nothing about any Card.
-    It answers ``close_all`` when it cannot be sure it saw every change since its last read: the first read after
-    Redis was restarted (its run id changed), and a read after more than ``CHANGES_GAP_SECONDS`` without one, when
-    the change it would have read may be trimmed. While ``takes_commands()`` is false, its connections must not act;
+    It answers ``close_all`` when it cannot be sure it saw every change since its last read: a read after which Redis
+    has another run id (it was restarted, and a client may have reconnected without an error), and a read after more
+    than ``CHANGES_GAP_SECONDS`` without one, when the change it would have read may be trimmed. The run id is compared
+    after every read, never only after an error. While ``takes_commands()`` is false, its connections must not act;
     their commands are answered with a retryable error, never dropped.
     """
 
@@ -98,36 +136,42 @@ class AuthorityChangeReader:
         self._last_id = ""
         self._last_read = 0.0
         self._run = ""
-        self._run_unchecked = True
+        self._failed = False
         self._close_pending = False
 
     def takes_commands(self) -> bool:
-        return (bool(self._last_id) and not self._run_unchecked and not self._close_pending
+        return (bool(self._last_id) and not self._failed and not self._close_pending
                 and self._clock() - self._last_read <= CHANGES_STALE_SECONDS)
 
     async def read(self, *, block_ms: int = 5000) -> ChangeBatch:
         """Wait up to ``block_ms`` for changes after the last one read. A Redis error is raised and remembered."""
         try:
-            if self._run_unchecked:
-                run = await self._run_id()
-                if self._last_id and run != self._run:
-                    self._close_pending = True
-                    self._last_id = await self._newest_id()
-                self._run, self._run_unchecked = run, False
             if not self._last_id:
+                self._run = await self._run_id()
                 self._last_id = await self._newest_id()
             elif self._clock() - self._last_read > CHANGES_GAP_SECONDS:
                 self._close_pending = True
                 self._last_id = await self._newest_id()
             reply = await self._redis.xread({self._stream: self._last_id}, count=_READ_COUNT, block=max(1, block_ms))
+            run = await self._run_id()
         except Exception:
-            self._run_unchecked = True
+            self._failed = True
             raise
         changes = []
         for _stream, entries in reply or []:
             for entry_id, fields in entries:
                 self._last_id = _text(entry_id)
                 changes.append(_change(fields))
+        if run != self._run:
+            # Another Redis answered: what the earlier one held may be gone, and the ids may start again.
+            self._close_pending = True
+            self._run = run
+            try:
+                self._last_id = await self._newest_id()
+            except Exception:
+                self._failed = True
+                raise
+        self._failed = False
         self._last_read = self._clock()
         close_all, self._close_pending = self._close_pending, False
         return ChangeBatch(tuple(changes), close_all)
@@ -153,4 +197,5 @@ def _change(fields: Any) -> AuthorityChange:
 __all__ = [
     "CHANGES_GAP_SECONDS", "CHANGES_KEPT_SECONDS", "CHANGES_STALE_SECONDS", "AuthorityChange", "AuthorityChangeReader",
     "ChangeBatch", "announce_authority_changed", "authority_changed_channel", "authority_changes_stream",
+    "change_entry_args", "with_change_entries",
 ]
