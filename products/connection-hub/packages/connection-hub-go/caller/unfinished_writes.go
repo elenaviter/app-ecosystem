@@ -8,7 +8,16 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"strings"
+	"time"
 )
+
+// UnfinishedWriteAge is how long ago chunks must have been listed before one
+// of them may go: longer than any write takes. A credential's lock keeps most
+// writes away from the removal, but not all. The move from an old service
+// name writes without it, and a process with another cache directory takes
+// another lock. After this time, what such a write had stored when the listing
+// was made is either the live value or a leftover.
+const UnfinishedWriteAge = 10 * time.Minute
 
 // A value too long for one native-store item is written as chunks, then read
 // back, then named by the ref's manifest (replaceChunked). A process that ends
@@ -22,6 +31,15 @@ import (
 type UnfinishedWrites struct {
 	service string
 	chunks  map[string][]string
+	listed  time.Time
+}
+
+// Wait is how long from now until what was found may be removed, 0 when it may.
+func (u *UnfinishedWrites) Wait(now time.Time) time.Duration {
+	if u == nil {
+		return 0
+	}
+	return max(0, UnfinishedWriteAge-now.Sub(u.listed))
 }
 
 // Has is true when credentialRef has chunks of more than one generation.
@@ -37,6 +55,10 @@ func (u *UnfinishedWrites) Len() int {
 	return len(u.chunks)
 }
 
+// ListedEarlierForTest makes the listing d older, so a caller's test need not
+// wait for UnfinishedWriteAge.
+func (u *UnfinishedWrites) ListedEarlierForTest(d time.Duration) { u.listed = u.listed.Add(-d) }
+
 // UnfinishedWrites lists the OAuth profile store once, by names only, and
 // reads no value. A listing also shows a write that is under way now: which
 // chunks may go is decided by RemoveUnfinishedWrite, never here.
@@ -44,7 +66,7 @@ func (s *OAuthProfileSessions) UnfinishedWrites(ctx context.Context) (*Unfinishe
 	if s.credentials.failed != nil {
 		return nil, s.credentials.failed
 	}
-	values := s.credentials.values
+	values, listed := s.credentials.values, s.now()
 	accounts, err := ListNativeAccounts(ctx, values.backend, values.service)
 	if err != nil {
 		return nil, mapOAuthStoreError(err, s.credentials.prefix)
@@ -55,7 +77,7 @@ func (s *OAuthProfileSessions) UnfinishedWrites(ctx context.Context) (*Unfinishe
 			byOwner[owner] = append(byOwner[owner], account)
 		}
 	}
-	found := &UnfinishedWrites{service: values.service, chunks: map[string][]string{}}
+	found := &UnfinishedWrites{service: values.service, chunks: map[string][]string{}, listed: listed}
 	for _, ref := range classifyAccounts(values.service, false, accounts).MultiGenerationRefs {
 		digest := sha256.Sum256([]byte(ref))
 		found.chunks[ref] = byOwner[hex.EncodeToString(digest[:])]
@@ -68,12 +90,16 @@ func (s *OAuthProfileSessions) UnfinishedWrites(ctx context.Context) (*Unfinishe
 // many it removed. It removes nothing unless the current value is complete and
 // is a readable sign-in.
 //
-// It holds the credential's lock, which every process that writes or removes
-// an OAuth credential holds for the whole write. So no write is under way, and
-// a chunk listed before the lock is either part of the value read now or a
-// leftover: a write that finished in between is the value read now, and one
-// that starts later writes a new generation, which found does not name.
+// A listing younger than UnfinishedWriteAge is refused
+// (unfinished_write_too_recent), so no write that was under way when it was
+// made still is. A write that finished since is the value read now, and one
+// that started since has a new generation, which found does not name. The
+// credential's lock, held meanwhile, keeps the value read the current one.
 func (s *OAuthProfileSessions) RemoveUnfinishedWrite(ctx context.Context, profileName string, found *UnfinishedWrites) (int, error) {
+	if found.Wait(s.now()) > 0 {
+		return 0, authorizationError("unfinished_write_too_recent",
+			"The listing is too recent: a credential write may still be under way.")
+	}
 	removed := 0
 	err := s.custodySection(ctx, profileName, func(current CallerProfile) error {
 		values := s.credentials.values

@@ -240,9 +240,10 @@ and it refuses a locked Linux store as the stores do.
 lists the OAuth profile store once and returns the refs with chunks of more
 than one generation. `RemoveUnfinishedWrite(ctx, profileName, found)` then
 removes, for one profile, the listed chunks its current value does not use. It
-holds the credential's lock, which every write of an OAuth credential holds,
-and it removes nothing unless the current value is complete and is a readable
-sign-in.
+removes nothing unless the current value is complete and is a readable
+sign-in, and it refuses a listing younger than `UnfinishedWriteAge` (10
+minutes) with `unfinished_write_too_recent`: until then a chunk may belong to
+a write that is still under way. `found.Wait(time.Now())` is the time left.
 
 - **Linux:** a Secret Service search by the `service` attribute alone; each
   item's `username` attribute is read, which works while the item is locked.
