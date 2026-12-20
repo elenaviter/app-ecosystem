@@ -116,7 +116,7 @@ test('the fields that count are named: rights, holder, state', () => {
 
 const machineCard = {
   access_id: 'machine-card-1', card_revision: 4, state: 'active', client_id: 'pb-relay',
-  delegate_subject: 'machine:dev-main', grantor_subject: 'person:owner',
+  delegate_subject: 'machine:host-a', grantor_subject: 'person:owner',
   operations: ['work.read', 'mail.send'], resource_grants: { 'board:*': ['read'] },
   expires_at: 1000, last_issued_at: 900, provenance: { rotated: 3 },
 }
@@ -135,7 +135,7 @@ test('the same rights in another order are the same rights', () => {
 for (const [field, value] of [
   ['operations', ['work.read', 'mail.send', 'work.write']],
   ['resource_grants', { 'board:*': ['read', 'write'] }],
-  ['delegate_subject', 'machine:spark1'],
+  ['delegate_subject', 'machine:host-b'],
   ['state', 'revoked'],
 ]) {
   test(`a changed ${field} is shown and nothing is sent`, () => {
