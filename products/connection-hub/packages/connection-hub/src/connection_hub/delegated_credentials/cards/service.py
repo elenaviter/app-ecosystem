@@ -506,7 +506,8 @@ class DelegatedCardService:
         try:
             await self._reconcile(access_id=access_id, current=current, moment=int(time.time()))
             await self._mark_transaction_updating(access_id=access_id, mutation_id=mutation_id,
-                                                  expected_revision=current[1].card_revision if current else 0)
+                                                  expected_revision=current[1].card_revision if current else 0,
+                                                  card_kind=current[1].card_kind if current else None)
         except CardConflict:
             raise
         except Exception as exc:
@@ -797,7 +798,8 @@ class DelegatedCardService:
                     try:
                         await self._mark_transaction_updating(
                             access_id=access_id, mutation_id=mutation_id,
-                            expected_revision=int(original.card_revision) if original is not None else 0)
+                            expected_revision=int(original.card_revision) if original is not None else 0,
+                            card_kind=candidate.card_kind)
                     except Exception as exc:
                         raise CardServingUnavailable("serving_state_unavailable", access_id=access_id) from exc
                 # W578: a staged write that ADDS a connected account holds its mark
@@ -1351,7 +1353,8 @@ class DelegatedCardService:
         self._effect_applier = applier
 
     async def _mark_transaction_updating(self, *, access_id: str, mutation_id: str, expected_revision: int,
-                                         committing: Mapping[str, Any] | None = None) -> None:
+                                         committing: Mapping[str, Any] | None = None,
+                                         card_kind: str | None = None) -> None:
         """Mark updating, or keep the marker this same transaction already holds.
 
         When ``committing`` (the prepared receipt of a recorded COMMITTED), a
@@ -1362,7 +1365,7 @@ class DelegatedCardService:
 
         try:
             await self._mark_updating(access_id=access_id, mutation_id=mutation_id,
-                                      expected_revision=expected_revision)
+                                      expected_revision=expected_revision, card_kind=card_kind)
         except CardConflict:
             entry = await self._cache.read(access_id)
             if entry is not None and entry.is_updating and entry.mutation_id == mutation_id:
