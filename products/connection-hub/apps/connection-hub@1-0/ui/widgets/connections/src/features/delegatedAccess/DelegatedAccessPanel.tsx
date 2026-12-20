@@ -175,6 +175,8 @@ import {
 } from './delegatedAccessSlice';
 import {
   approveOAuthConsent,
+  CONSENT_CATALOG_CHANGED_NOTICE,
+  consentCatalogChanged,
   denyOAuthConsent,
   loadOAuthConsentDraft,
   oauthConsentId,
@@ -1317,6 +1319,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const [oauthDraftError, setOAuthDraftError] = useState('');
   // Try again reloads the request in place: a person never has to restart the join because one read failed.
   const [oauthDraftAttempt, setOAuthDraftAttempt] = useState(0);
+  // W413: Approve was refused because what can be allowed changed while the page was open. The request is read again
+  // with the access-cards list, so the page shows the current choices, and this says so until the next Approve.
+  const [oauthCatalogChanged, setOAuthCatalogChanged] = useState(false);
   const oauthDraftSeconds = useElapsedSeconds(Boolean(oauthDraftId) && oauthDraftLoading);
   const [oauthDecisionBusy, setOAuthDecisionBusy] = useState(false);
   const [resourceGrants, setResourceGrants] = useState<Record<string, string[]>>({});
@@ -1995,7 +2000,15 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     );
     if (oauthDraft) {
       setOAuthDraftError('');
+      setOAuthCatalogChanged(false);
       setOAuthDecisionBusy(true);
+      // The page showed an older catalog: nothing was approved. Read the request and the access-cards list again, so
+      // the choices on the page, and the version Approve names, are the current ones.
+      const showCurrentChoices = () => {
+        setOAuthCatalogChanged(true);
+        void dispatch(loadDelegatedAccess());
+        setOAuthDraftAttempt((n) => n + 1);
+      };
       try {
         const result = await approveOAuthConsent({
           draftId: oauthDraft.draft_id,
@@ -2009,12 +2022,20 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           expectedCardRevision: oauthDraft.card_revision,
           expectedCatalogVersion: oauthDraft.catalog_version,
         });
+        if (consentCatalogChanged(result)) {
+          showCurrentChoices();
+          return;
+        }
         if (!result?.ok || !result.redirect_url) {
           setOAuthDraftError(result?.error_description || result?.message || result?.error || 'Authorization was not saved.');
           return;
         }
         window.location.assign(result.redirect_url);
       } catch (error: unknown) {
+        if (consentCatalogChanged(error)) {
+          showCurrentChoices();
+          return;
+        }
         setOAuthDraftError(error instanceof Error ? error.message : String(error));
       } finally {
         setOAuthDecisionBusy(false);
@@ -6893,6 +6914,11 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       ) : null}
     </p>
   ) : null;
+  const catalogChangedNote = oauthDraft && oauthCatalogChanged ? (
+    <p className="note note-warning" role="status" aria-live="polite" data-testid="consent-catalog-changed">
+      {CONSENT_CATALOG_CHANGED_NOTICE}
+    </p>
+  ) : null;
   const createPane = (
     <section className={`card${oauthDraft ? ' oauth-card-editor' : ''}`}>
       <form id="oauth-card-form" className="form form-flush" onSubmit={submit}>
@@ -6955,6 +6981,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
               : 'Select at least one resource grant.'}
           </p>
         ) : null}
+        {catalogChangedNote}
         {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
         <div className="form-actions form-actions--sticky">
           <button className="btn" type="submit" disabled={busy || oauthDecisionBusy || !canSubmit}>
@@ -6999,6 +7026,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       <section className="card oauth-machine-join">
         <p className="oauth-machine-join__sentence">{machineJoin} wants to join the board as your machine.</p>
         {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
+        {catalogChangedNote}
         {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
         {approveWaitNote}
         <div className="form-actions">

@@ -234,6 +234,13 @@ h2 {
   margin: 0 0 16px;
 }
 
+/* Something changed under the person's choices and asks them to look again (W413). */
+.note.note-warning {
+  background: rgba(var(--warn-rgb), 0.08);
+  color: var(--warn-text);
+  border-color: rgba(var(--warn-rgb), 0.4);
+}
+
 /* Per-tab guide: one line on what the tab does + expandable doc links. */
 .tab-guide {
   margin: -6px 0 16px;
