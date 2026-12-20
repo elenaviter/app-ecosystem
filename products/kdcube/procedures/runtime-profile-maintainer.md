@@ -4,7 +4,7 @@ title: "KDCube Maintainer Runtime Profile"
 summary: "The commands for a runtime of kind kdcube that this team maintains: which action makes a change live by the tree it is in (platform refresh with package selectors, bundle reload, descriptor apply, app deploy worktree), the order when a change moves board operations, how each action's receipt proves it loaded the commit its ref names, and the disk a refresh needs before it and reclaims after it."
 status: current
 tags: [procedure, kdcube, maintainer, runtime, runtime-profile, refresh, reload, deploy]
-keywords: [disk, VM disk, free space, pre-refresh gate, superseded images, builder prune, max-used-space, build cache, runtime profile, kind kdcube, releases, kdcube info, bundle status --live, pb source status, MATCH MISMATCH UNKNOWN, relative gitdir, no git evidence, kdcube refresh, --build, maintainer-local-python-package, bundle reload, bundle config apply, bundles.yaml, bundles.template.yaml, sync_board_descriptor, descriptor sync, deploy worktree, activation block, --local-path, widget dist, eviction count, board operations, receipt names the commit]
+keywords: [disk, VM disk, free space, pre-refresh gate, superseded images, builder prune, max-used-space, build cache, runtime profile, kind kdcube, releases, kdcube info, bundle status --live, pb source status, MATCH MISMATCH UNKNOWN, relative gitdir, no git evidence, kdcube refresh, --build, maintainer-local-python-package, bundle reload, bundle config apply, bundles.yaml, bundles.template.yaml, sync_board_descriptor, descriptor sync, deploy worktree, activation block, app behind its package, Connection Hub app worktree, --local-path, widget dist, eviction count, board operations, receipt names the commit]
 see_also:
   - ./maintainer-rebuild.md
   - ./platform-suite.md
@@ -291,6 +291,31 @@ against old modules. That happened on 2026-09-25: the board failed with
 `ImportError: card_delegable_grants` from 11:23 to 11:27Z, until a restart
 (W304 U3).
 
+**When a refresh stages App Ecosystem at a commit, the apps from that commit
+move with it.** Connection Hub is both a package the images import and an app
+(`connection-hub@1-0`) loaded from its own deploy worktree, and the two are
+moved by different actions. A refresh that stages the package at a commit or
+tag leaves the app's deploy worktree where it was, so the app keeps running an
+older commit against the newer package, and every app-side change between the
+two is missing from the runtime. The receipt does not show it: the package
+attestation and the app's `--live` MATCH are both true, each for its own
+commit. So:
+
+1. **The window's packet names both heads:** the App Ecosystem commit the
+   refresh stages (for a tag, the commit it names:
+   `git -C <checkout> rev-parse <tag>^{commit}`) and
+   `git -C <hub deploy worktree> rev-parse HEAD`.
+2. **If they differ, the same window moves the app to the staged commit:**
+   `git -C <hub deploy worktree> checkout --detach <staged commit>`
+   **before** the refresh, as above, so the refresh's restart loads it. Not a
+   reload afterwards, which can keep cached submodules.
+3. **The receipt proves it:** `kdcube bundle status connection-hub@1-0 --live`
+   reads Source Attestation MATCH at the staged commit, the same commit as the
+   staged package. A MATCH at another commit is a failed activation.
+
+The same holds for any other app whose package the refresh stages from the
+same repository: the packet lists each, with both heads.
+
 Then **check the receipt against the approved candidate**: for an app the
 reload's line reads `Loaded: mounted tree at head <sha>, clean`, a
 `Loaded: snapshot of` line is a failed activation because a pin is still in
@@ -471,6 +496,14 @@ coordinator's list.
 
 ## Incidents this profile carries
 
+- **2026-12-20, the Connection Hub app behind its package.** Two platform
+  refreshes staged the Connection Hub package from App Ecosystem tag
+  `2026.12.20.1945` and left the app's deploy worktree at an older commit. Both
+  receipts were green: the package attestation and the app's `--live` MATCH
+  were each true for their own commit. Two app-side changes merged that day
+  stayed missing until a separate reload moved the worktree. A refresh that
+  stages App Ecosystem now names the app's worktree head in its packet and
+  moves it in the same window (Execute, above).
 - **2026-12-03 23:53Z, both host-vault certificates expired.** The vault's
   server certificate and the deployment's client certificate had the same
   90-day life and lapsed together; after the next restart the secrets backend
