@@ -201,6 +201,35 @@ async def test_a_changed_control_card_is_read_by_the_reader_as_a_control(world):
     assert batch.changes == (AuthorityChange(card="", control="control-1", ended=False),)
 
 
+async def test_a_change_that_stops_before_its_last_step_is_still_in_the_stream(world):
+    """The entry is written with the marker: a change whose marker ran out, and whose new Card a read put in the cache,
+    leaves its last step and the repair nothing to write, yet the connections were told when it began."""
+    card = _card("agent-1")
+    await world.cards.commit_projection(card, mutation_id="m0", ttl_seconds=3600)
+    before = len(await world.written())
+    assert await world.cards.claim_transition(
+        "agent-1", mutation_id="m1", expected_revision=1, ttl_seconds=30, card_kind=CARD_KIND_CONNECTOR)
+    assert (await world.written())[before:] == [_change("agent-1")]
+    await world.redis.delete(world.cards.card_key("agent-1"))  # the marker ran out
+    newer = replace(card, card_revision=2)
+    assert await world.cards.restore_projection(newer, ttl_seconds=3600)  # a read filled the cache
+    assert not await world.cards.commit_projection(newer, mutation_id="m1", ttl_seconds=3600)
+    assert not await world.cards.reconcile_projection("agent-1", durable_revision=2, authority=newer, ttl_seconds=3600)
+    assert (await world.written())[before:] == [_change("agent-1")]
+
+
+async def test_a_claim_names_a_control_card_as_the_control_and_an_unsaid_kind_both_ways(world):
+    for access_id in ("control-1", "unsaid-1"):
+        await world.cards.commit_projection(_card(access_id), mutation_id="m0", ttl_seconds=3600)
+    before = len(await world.written())
+    assert await world.cards.claim_transition(
+        "control-1", mutation_id="m1", expected_revision=1, ttl_seconds=30, card_kind=CARD_KIND_CONTROL)
+    assert await world.cards.claim_transition("unsaid-1", mutation_id="m2", expected_revision=1, ttl_seconds=30)
+    assert not await world.cards.claim_transition("unsaid-1", mutation_id="m3", expected_revision=1, ttl_seconds=30)
+    assert (await world.written())[before:] == [
+        _change(control="control-1"), _change("unsaid-1"), _change(control="unsaid-1")]
+
+
 async def test_two_cards_ended_together_both_end_in_the_stream(world):
     pair = (_card("control-1"), _card("agent-1"))
     for card in pair:
