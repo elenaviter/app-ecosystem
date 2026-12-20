@@ -330,6 +330,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "project_control_card_attach",
     "project_control_card_detach",
     "project_person_control_get",
+    "project_person_controls_get",
     "project_agent_card_get",
     "project_agent_card_update",
     "project_agent_card_apply_profile",
@@ -4423,6 +4424,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "project_control_card_attach": {"visibility": {"user_types": []}},
                             "project_control_card_detach": {"visibility": {"user_types": []}},
                             "project_person_control_get": {"visibility": {"user_types": []}},
+                            "project_person_controls_get": {"visibility": {"user_types": []}},
                             "project_agent_card_get": {"visibility": {"user_types": []}},
                             "project_agent_card_update": {"visibility": {"user_types": []}},
                             "project_agent_card_apply_profile": {"visibility": {"user_types": []}},
@@ -6864,6 +6866,40 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             control_id=str(
                 payload.get("control_id") or payload.get("control_card_id") or ""
             ).strip(),
+            request_id=_audit_request_id(request),
+        )
+
+    @api(
+        method="POST",
+        alias="project_person_controls_get",
+        route="operations",
+        csrf=True,
+        **_api_visibility("project_person_controls_get"),
+    )
+    async def project_person_controls_get(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        request: Any = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """W2203: several live people's project Control Cards in one read, against one read of the catalog."""
+
+        del fingerprint
+        payload = _payload(data, **kwargs)
+        user = _platform_user_payload(self, user_id=user_id)
+        if not user:
+            return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
+        subjects = payload.get("target_subjects")
+        if not isinstance(subjects, list) or not all(isinstance(subject, str) for subject in subjects):
+            return {"ok": False, "error": "project_person_controls_targets_invalid", "status": 400}
+        return await (
+            await _automation_access_service(self, request)
+        ).project_person_controls_get(
+            user,
+            project_ref=str(payload.get("project_ref") or "").strip(),
+            target_subjects=subjects,
             request_id=_audit_request_id(request),
         )
 

@@ -2298,6 +2298,17 @@ a malformed or mismatched decision, and a named denial all fail closed.
 Connection Hub never reads an application's membership store or infers project
 authority from platform roles.
 
+`project_person_controls_get` reads several live people's Cards in one request:
+`project_ref` plus `target_subjects`, at most 200. Each person is authorized
+and answered exactly as `project_person_control_get` answers them, in
+`people[]` in the order asked, and a refusal stays that person's. What does
+not depend on the person is read once for the whole answer: the viewer's
+authority, each membership, the active catalog, and each catalog version a Card
+was saved with (`catalog/shared_reads.py`). So every Card of one answer is shown
+against the same catalog, and a read of one person and of ten makes the same
+catalog reads. These answers live only in the request's context and end with it;
+nothing is kept between requests.
+
 The standard resolver-backed port asks an application-owned membership
 operation for typed evidence for the actor and target. The Connection Hub
 descriptor names who it asks, by name, in its `authorities` block (W374):

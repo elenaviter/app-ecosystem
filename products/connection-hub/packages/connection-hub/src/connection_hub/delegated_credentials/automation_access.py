@@ -202,6 +202,7 @@ from connection_hub.delegated_credentials.project_invitation_access import (
 from connection_hub.delegated_credentials.project_invitation_binding import (
     ProjectInvitationBindingResolver,
 )
+from connection_hub.delegated_credentials.catalog.shared_reads import shared_catalog_read
 from connection_hub.delegated_credentials.project_person_access import (
     ProjectPersonControlLifecycle,
 )
@@ -4403,7 +4404,8 @@ class AutomationAccessService:
         if not version:
             return None, ""
         try:
-            return await self._catalog_resolver.resolve_version(version), ""
+            resolver = self._catalog_resolver
+            return await shared_catalog_read((id(resolver), "version", version), lambda: resolver.resolve_version(version)), ""
         except CatalogUnavailable as exc:
             return None, (exc.reason or "catalog_unavailable")
         except Exception:
@@ -4416,7 +4418,7 @@ class AutomationAccessService:
         """The registered catalog a governed decision is taken against."""
         if self._catalog_resolver is None:
             raise CatalogUnavailable("catalog_resolver_not_configured")
-        return await self._catalog_resolver.resolve_active()
+        return await shared_catalog_read((id(self._catalog_resolver), "active"), self._catalog_resolver.resolve_active)
 
     async def _catalog_for_check(self, resources: Iterable[str]) -> Any:
         """The active catalog for one decision about these resources: their rows, read now."""
@@ -9627,6 +9629,31 @@ class AutomationAccessService:
             actor_subject=actor_subject,
             project_ref=project_ref,
             target_subject=target_subject,
+            request_id=request_id,
+        )
+
+    async def project_person_controls_get(
+        self,
+        user: Mapping[str, Any],
+        *,
+        project_ref: str,
+        target_subjects: Iterable[str],
+        request_id: str,
+    ) -> dict[str, Any]:
+        """W2203: several live people's Control Cards in one read, each answered as the read of one person answers
+        it, against one read of the active catalog and of each saved version."""
+
+        actor_subject = _subject_from_user(user)
+        if not actor_subject:
+            return {
+                "ok": False,
+                "error": "delegated_access_requires_authenticated_user",
+            }
+        return await self._project_person_controls.get_many(
+            viewer=lambda: self._viewer_authority(user),
+            actor_subject=actor_subject,
+            project_ref=project_ref,
+            target_subjects=target_subjects,
             request_id=request_id,
         )
 
