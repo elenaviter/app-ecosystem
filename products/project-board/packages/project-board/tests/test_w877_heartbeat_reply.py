@@ -438,6 +438,29 @@ class HeartbeatReplySnapshotTests(unittest.TestCase):
         self.assertEqual(owner.apply(request, wire, context=self.context, materialize=seen.append), next_value)
         self.assertEqual(seen, [next_value])
 
+    def test_version_unchanged_keeps_verified_baseline_and_features(self):
+        from project_board.client.heartbeat_reply import ReplyDecodeError
+        from project_board.contract.heartbeat_reply import VERSION_UNCHANGED_FEATURE
+        owner = self.ReplySnapshots()
+        first = owner.begin("p", self.context)
+        full = encode_reply(snapshot(), protocol=REPLY_PROTOCOL, scope=SCOPE)
+        full["heartbeat_reply"].update(version="1234567890123456789", features=[VERSION_UNCHANGED_FEATURE])
+        owner.apply(first, full, context=self.context, materialize=lambda value: None)
+        request = owner.begin("p", self.context)
+        self.assertEqual(request.payload()["known_version"], "1234567890123456789")
+        marker = {"protocol": REPLY_PROTOCOL, "scope": request.scope,
+                  "state": "unchanged", "version": request.version}
+        seen = []
+        self.assertEqual(owner.apply(request, {"heartbeat_reply": marker},
+                                     context=self.context, materialize=seen.append), snapshot())
+        self.assertEqual(seen, [])
+        self.assertEqual(owner.begin("p", self.context).payload()["known_version"], request.version)
+        bad = owner.begin("p", self.context)
+        with self.assertRaisesRegex(ReplyDecodeError, "heartbeat_unchanged_unmatched"):
+            owner.apply(bad, {"heartbeat_reply": {**marker, "version": "999"}},
+                        context=self.context, materialize=seen.append)
+        self.assertNotIn("known_version", owner.begin("p", self.context).payload())
+
     def test_late_request_cannot_materialize(self):
         owner = self.seed()
         older = owner.begin("p", self.context)

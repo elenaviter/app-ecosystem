@@ -30,8 +30,10 @@ KNOWN_DIGEST_FEATURE = "known_digest"
 STORE_READS_CHANGED_FEATURE = "store_reads_changed"
 SESSION_TIMES_FEATURE = "agent_session_times"
 MODEL_SESSION_TIMES_FEATURE = "model_session_in_times"
+VERSION_UNCHANGED_FEATURE = "version_unchanged"
 REQUEST_FEATURES = frozenset({
     KNOWN_DIGEST_FEATURE, STORE_READS_CHANGED_FEATURE, SESSION_TIMES_FEATURE, MODEL_SESSION_TIMES_FEATURE,
+    VERSION_UNCHANGED_FEATURE,
 })
 # The session fields a times-only report may carry; any other change is full.
 SESSION_TIME_FIELDS = ("heartbeat_at", "last_inbox_check_at")
@@ -256,7 +258,7 @@ def _restore(body: Any, observations: Mapping[str, Any]) -> Any:
 
 
 def decode_reply(response: Mapping[str, Any], *, baseline: Mapping[str, Any] | None = None,
-                 scope: str = "") -> tuple[dict[str, Any], str]:
+                 scope: str = "", known_version: str = "") -> tuple[dict[str, Any], str]:
     """Reconstruct and verify before materializing; malformed deltas must retry full."""
     if "heartbeat_reply" not in response:
         return deepcopy(dict(response)), ""
@@ -264,7 +266,16 @@ def decode_reply(response: Mapping[str, Any], *, baseline: Mapping[str, Any] | N
     if not isinstance(marker, dict) or marker.get("protocol") != REPLY_PROTOCOL:
         raise ValueError("Unsupported heartbeat reply")
     scope_id, revision = marker.get("scope"), marker.get("revision")
-    if not isinstance(scope_id, str) or not _FULL.fullmatch(scope_id) or not isinstance(revision, str) or not _FULL.fullmatch(revision):
+    if not isinstance(scope_id, str) or not _FULL.fullmatch(scope_id):
+        raise ValueError("Invalid heartbeat reply identity")
+    if marker.get("state") == "unchanged":
+        version = marker.get("version")
+        if (set(marker) != {"protocol", "scope", "state", "version"}
+                or baseline is None or scope != scope_id or not known_version
+                or version != known_version):
+            raise ValueError("heartbeat_unchanged_unmatched")
+        return deepcopy(dict(baseline)), scope_id
+    if not isinstance(revision, str) or not _FULL.fullmatch(revision):
         raise ValueError("Invalid heartbeat reply identity")
     if marker.get("state") == "full":
         snapshot = marker.get("snapshot")
