@@ -189,3 +189,73 @@ async def test_a_read_cancelled_with_its_request_does_not_outlive_it():
         await task
     await asyncio.sleep(0)
     assert finished == []
+
+
+@pytest.mark.asyncio
+async def test_one_person_who_fails_is_that_persons_answer_and_no_read_outlives_the_request():
+    """12 people, the first one's read raises. Before, the read answered at once and the 11
+    other reads went on after both scopes, each reading the catalog again."""
+    _host, resolver, lifecycle, subjects, _versions = await _people(12)
+    original = lifecycle._get
+
+    async def first_fails(**kwargs):
+        if kwargs["target_subject"] == subjects[0]:
+            raise RuntimeError("a store fault")
+        await asyncio.sleep(0.01)
+        return await original(**kwargs)
+
+    lifecycle._get = first_fails
+    answer = await _read_many(lifecycle, subjects)
+    assert answer["ok"] is True
+    first, rest = answer["people"][0], answer["people"][1:]
+    assert first["target_subject"] == subjects[0] and first["ok"] is False
+    assert first["error"] == "project_person_control_read_unavailable" and first["retryable"] is True
+    assert all(person["ok"] is True for person in rest)
+    reads = (resolver.active_reads, dict(resolver.version_reads))
+    await asyncio.sleep(0.05)
+    assert (resolver.active_reads, dict(resolver.version_reads)) == reads == (1, reads[1])
+
+
+@pytest.mark.asyncio
+async def test_the_shared_viewer_is_cancelled_when_its_read_ends_unasked_by_the_rest():
+    _host, _resolver, lifecycle, subjects, _versions = await _people(3)
+    started, finished = asyncio.Event(), []
+
+    async def viewer():
+        started.set()
+        await asyncio.sleep(10)
+        finished.append(1)
+
+    async def asks_then_fails(**kwargs):
+        if kwargs["target_subject"] == subjects[0]:
+            asking = asyncio.ensure_future(kwargs["viewer"]())
+            await started.wait()
+            asking.cancel()
+        raise RuntimeError("a store fault")
+
+    lifecycle._get = asks_then_fails
+    answer = await _read_many(lifecycle, subjects, viewer=viewer)
+    assert [person["ok"] for person in answer["people"]] == [False, False, False]
+    await asyncio.sleep(0)
+    assert finished == [] and not [task for task in asyncio.all_tasks()
+                                   if task is not asyncio.current_task() and not task.done()]
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_read_of_several_people_cancels_every_persons_read():
+    _host, _resolver, lifecycle, subjects, _versions = await _people(4)
+    started, finished = asyncio.Event(), []
+
+    async def slow(**kwargs):
+        started.set()
+        await asyncio.sleep(10)
+        finished.append(kwargs["target_subject"])
+
+    lifecycle._get = slow
+    task = asyncio.ensure_future(_read_many(lifecycle, subjects))
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0)
+    assert finished == []

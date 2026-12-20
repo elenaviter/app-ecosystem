@@ -121,17 +121,36 @@ PERSON_CONTROLS_READ_MAX = 200
 PERSON_CONTROLS_READ_TOGETHER = 8
 
 
-def _once(source: Callable[[], Any]) -> Callable[[], Any]:
-    """``source`` asked once, its answer shared by every caller (W2203: the viewer of one read is one viewer)."""
-    task: asyncio.Future | None = None
+class _Once:
+    """``source`` asked once, its answer shared by every caller (W2203: the viewer of one read is one viewer).
 
-    async def shared() -> Any:
-        nonlocal task
-        if task is None:
-            task = asyncio.ensure_future(source())
-        return await asyncio.shield(task)
+    ``close`` cancels and awaits it while it is still running, so it never outlives the read that asked it."""
 
-    return shared
+    def __init__(self, source: Callable[[], Any]) -> None:
+        self._source = source
+        self._task: asyncio.Future | None = None
+
+    async def __call__(self) -> Any:
+        if self._task is None:
+            self._task = asyncio.ensure_future(self._source())
+        return await asyncio.shield(self._task)
+
+    async def close(self) -> None:
+        task = self._task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+def _person_read_failed() -> dict[str, Any]:
+    """W2203: one person's read that raised, as that person's answer; the other people of the read are still answered."""
+    return {
+        "ok": False,
+        "error": "project_person_control_read_unavailable",
+        "reason": "person_read_failed",
+        "retryable": True,
+        "status": 503,
+    }
 
 
 def _seed_request(
@@ -496,12 +515,25 @@ class ProjectPersonControlLifecycle:
                     "limit": PERSON_CONTROLS_READ_MAX}
         with request_counters.operation_scope("project_person_controls_get"):
             async with shared_membership_scope(), shared_catalog_reads_scope():
-                shared_viewer = None if viewer is None else _once(viewer)
-                answers = await bounded_gather(
-                    (self._get(viewer=shared_viewer, actor_subject=actor_subject, project_ref=project_ref,
-                               target_subject=subject, request_id=request_id) for subject in subjects),
-                    limit=PERSON_CONTROLS_READ_TOGETHER,
-                )
+                shared_viewer = None if viewer is None else _Once(viewer)
+
+                async def one(subject: str) -> dict[str, Any]:
+                    # One person's failure is that person's answer: a raise here would answer the whole read at
+                    # once and leave the other people's reads running after both scopes ended. A cancellation is
+                    # not an Exception, so it still cancels every read of the request.
+                    try:
+                        return await self._get(viewer=shared_viewer, actor_subject=actor_subject,
+                                               project_ref=project_ref, target_subject=subject, request_id=request_id)
+                    except Exception:  # noqa: BLE001 - one person's read is that person's answer
+                        _LOG.warning("project person control read failed", exc_info=True)
+                        return _person_read_failed()
+
+                try:
+                    answers = await bounded_gather((one(subject) for subject in subjects),
+                                                   limit=PERSON_CONTROLS_READ_TOGETHER)
+                finally:
+                    if shared_viewer is not None:
+                        await shared_viewer.close()
         return {"ok": True, "people": [{"target_subject": subject, **answer}
                                        for subject, answer in zip(subjects, answers)]}
 
