@@ -16,13 +16,18 @@ a random tenant and project), as the SDK's cache transition tests do.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import time
 import uuid
 from contextlib import asynccontextmanager
 
 import pytest
-from redis.asyncio.connection import AbstractConnection
+
+if importlib.util.find_spec("redis") is None:  # only an absent package skips; a broken install still fails
+    pytest.skip("the redis client is not installed", allow_module_level=True)
+
+from redis.asyncio.connection import AbstractConnection  # noqa: E402
 
 from connection_hub.delegated_credentials.cards.cache import (
     DelegatedCardRuntimeCache,
