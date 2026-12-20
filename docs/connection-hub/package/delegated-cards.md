@@ -1710,6 +1710,14 @@ The submitted form carries `consent_contract_version`,
 | `consent_contract_version` absent | No authorization code and no card. |
 | `expected_catalog_version` no longer active | `consent_catalog_changed`; authorization restarts rather than reinterpreting the selection. |
 
+The consent card of the Connection Hub page sends the same pin with its
+decision, and a moved catalog refuses Approve the same way, with nothing
+saved. There the waiting request stays open: the page reads it and the
+access-cards list again by itself, shows the current choices with one
+sentence saying they changed and have to be looked at again, and its next
+Approve names the version it now shows. A selection is never carried over to
+a catalog the person did not see.
+
 ## Edit Semantics
 
 The card's selected authority is changed in place. No new manual token is

@@ -104,6 +104,26 @@ async function operationCsrfToken(operation: string, headers: Headers): Promise<
   return token;
 }
 
+/** A refused call: the server's sentence as the message, and its error code and HTTP status, so a caller can act on
+ *  one refusal (a changed catalog, a conflict) without matching words. */
+export class OperationError extends Error {
+  readonly code: string;
+  readonly status: number;
+
+  constructor(message: string, code: string, status: number) {
+    super(message);
+    this.name = 'OperationError';
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function errorCode(parsed: unknown): string {
+  if (!parsed || typeof parsed !== 'object') return '';
+  const code = (parsed as Record<string, unknown>).error;
+  return typeof code === 'string' ? code.trim() : '';
+}
+
 function unwrap<T>(operation: string, parsed: unknown): T {
   if (parsed && typeof parsed === 'object' && operation in parsed) {
     return (parsed as Record<string, unknown>)[operation] as T;
@@ -149,7 +169,11 @@ async function request<T>(
     parsed = { raw: text };
   }
   if (!response.ok) {
-    throw new Error(errorDetail(parsed, text || response.statusText) || `${operation} failed: ${response.status}`);
+    throw new OperationError(
+      errorDetail(parsed, text || response.statusText) || `${operation} failed: ${response.status}`,
+      errorCode(parsed),
+      response.status,
+    );
   }
   return unwrap<T>(operation, parsed);
 }
