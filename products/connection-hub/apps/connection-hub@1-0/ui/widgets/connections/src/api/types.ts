@@ -579,6 +579,10 @@ export type DelegatedAccessRenewResult = DelegatedAccessCreateResult;
 
 export interface DelegatedAccessRevokeResult {
   ok?: boolean;
+  /** W2212: the Card as read again before Revoke, when a right changed and nothing was sent. */
+  current?: DelegatedAccessRecord;
+  /** W2212: the revision the page sent after reading the Card again. */
+  sent_card_revision?: number;
   removed?: boolean;
   session_removed?: boolean;
   error?: string;

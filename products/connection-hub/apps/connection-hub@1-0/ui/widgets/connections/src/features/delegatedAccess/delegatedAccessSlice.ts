@@ -8,6 +8,8 @@ import { CONTROL_CHANGED_MESSAGE, isControlRevisionConflict, saveRetryingControl
 import {
   applyDelegatedAccessRevokeResult,
   delegatedAccessRevokePayload,
+  revokeRightsChangedResult,
+  revokeTargetAfterReread,
 } from './delegatedAccessRevoke';
 import {
   controlCardGetRequest,
@@ -468,12 +470,29 @@ export const revokeDelegatedAccess = createAsyncThunk<
     accessId: string;
     expectedCardRevision?: number;
     projectPersonControl?: ProjectControlCoordinates;
+    /** W2212: the Card as the owner saw it, to compare with a fresh read before sending. */
+    shown?: DelegatedAccessRecord;
   },
   { rejectValue: string }
 >(
   'delegatedAccess/revoke',
-  async ({ accessId, expectedCardRevision, projectPersonControl }, { rejectWithValue }) => {
+  async ({ accessId, expectedCardRevision, projectPersonControl, shown }, { rejectWithValue }) => {
     try {
+      // W2212: read the Card again; a refresh of its credential alone must not make
+      // the first press fail, and a changed right must be seen before it goes.
+      let sendRevision = expectedCardRevision;
+      if (!projectPersonControl && shown && expectedCardRevision !== undefined) {
+        let listed: DelegatedAccessRecord[] | undefined;
+        try {
+          const read = await getOp<DelegatedAccessListResult>('delegated_access_list');
+          listed = read?.ok === false ? undefined : read?.items;
+        } catch {
+          listed = undefined;
+        }
+        const target = revokeTargetAfterReread(shown, listed);
+        if (target.kind === 'changed') return revokeRightsChangedResult(target.fields, target.current);
+        sendRevision = target.cardRevision;
+      }
       const res = await postOp<DelegatedAccessRevokeResult>(
         projectPersonControl ? 'project_person_control_revoke' : 'delegated_access_revoke',
         projectPersonControl
@@ -487,7 +506,7 @@ export const revokeDelegatedAccess = createAsyncThunk<
                 invitation_ref: projectPersonControl.invitationRef,
                 control_id: accessId,
               }
-          : delegatedAccessRevokePayload(accessId, expectedCardRevision),
+          : delegatedAccessRevokePayload(accessId, sendRevision),
       );
       if (res?.ok === false && res.error === 'card_transactions_direct_write_refused') {
         // W502: a person leaves a project only through the project's own removal, which
@@ -497,7 +516,7 @@ export const revokeDelegatedAccess = createAsyncThunk<
       }
       // A conflict carries a refusal, not a removal. Keep its shape for the
       // reducer and let the caller refresh reads without retrying the write.
-      if (res?.ok === false && res?.status === 409) return res;
+      if (res?.ok === false && res?.status === 409) return { ...res, sent_card_revision: sendRevision };
       if (res?.ok === false) return rejectWithValue(resultError(res, 'Failed to revoke delegated access'));
       return res || {};
     } catch (e) {
