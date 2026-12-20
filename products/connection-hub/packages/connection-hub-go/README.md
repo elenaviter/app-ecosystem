@@ -223,7 +223,7 @@ the count of chunks that belong to a listed ref's chunked value, and the
 chunks whose ref is gone (`OrphanChunks`). `MultiGenerationRefs` names the
 listed refs whose chunks carry more than one generation: a failed or
 interrupted write left all but one, at least. Which is live is in the ref's
-manifest, a value, so they are named, never removed. Listing a bare backend with a
+manifest, a value, so a listing names them and removes nothing. Listing a bare backend with a
 base service name finds nothing on a `macos-security-tool` root: list
 through the store.
 
@@ -235,6 +235,14 @@ finds a chunked value's chunks in the listing (each chunk names its ref's
 digest), deletes them, then the ref. It takes the name as given, so the
 caller applies a root's selection itself (`NativeStoreSelection.Service`),
 and it refuses a locked Linux store as the stores do.
+
+**Removing what an unfinished write left.** `OAuthProfileSessions.UnfinishedWrites(ctx)`
+lists the OAuth profile store once and returns the refs with chunks of more
+than one generation. `RemoveUnfinishedWrite(ctx, profileName, found)` then
+removes, for one profile, the listed chunks its current value does not use. It
+holds the credential's lock, which every write of an OAuth credential holds,
+and it removes nothing unless the current value is complete and is a readable
+sign-in.
 
 - **Linux:** a Secret Service search by the `service` attribute alone; each
   item's `username` attribute is read, which works while the item is locked.
