@@ -425,7 +425,8 @@ async def test_real_redis_allows_exactly_one_device_code_consumer(receipt):
             now=101,
         )
         assert lookup.status == "found"
-        assert not await store.approval_receipt(receipt or "b" * 64)
+        assert await store.approval_receipt(receipt or "b" * 64) is None
+        recorded = {"actor_principal": "card:coordinator", "grant_version": "v1"}
         assert await store.approve(
             device_digest=lookup.device_digest,
             user_digest=lookup.user_digest,
@@ -433,7 +434,13 @@ async def test_real_redis_allows_exactly_one_device_code_consumer(receipt):
             authorization={"sub": "user-1", "registry_access_id": "aut_one"},
             now=101,
             receipt=receipt,
+            receipt_data=recorded,
         ) == "approved"
+        assert await store.approve(
+            device_digest=lookup.device_digest, user_digest=lookup.user_digest,
+            approving_subject="user-1", authorization={"sub": "user-1"}, now=102,
+            receipt=receipt, receipt_data={"actor_principal": "user:user-1", "grant_version": ""},
+        ) == "not_found"
 
         first, second = await asyncio.gather(
             store.poll(
@@ -451,7 +458,7 @@ async def test_real_redis_allows_exactly_one_device_code_consumer(receipt):
             DEVICE_POLL_APPROVED,
             DEVICE_POLL_REPLAYED,
         }
-        assert await store.approval_receipt(receipt or "b" * 64) is bool(receipt)
+        assert await store.approval_receipt(receipt or "b" * 64) == (recorded if receipt else None)
     finally:
         if connected:
             keys = [key async for key in client.scan_iter(match=f"{prefix}*")]

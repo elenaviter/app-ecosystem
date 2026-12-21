@@ -105,7 +105,7 @@ end
 redis.call('SETEX', KEYS[1], ttl, cjson.encode(record))
 redis.call('DEL', KEYS[2])
 if KEYS[3] and ARGV[2] == 'approved' then
-    redis.call('SETEX', KEYS[3], 172800, 'approved')
+    redis.call('SETEX', KEYS[3], 172800, ARGV[7])
 end
 return 1
 """
@@ -322,11 +322,12 @@ class DeviceGrantStore:
             request=request,
         )
 
-    async def approval_receipt(self, receipt: str) -> bool:
+    async def approval_receipt(self, receipt: str) -> dict[str, Any] | None:
         """Recover the outcome of an exact trusted device decision after losing its reply."""
-        return bool(await self._redis_call(
-            "device_authorization.approval_receipt", "exists", self._key("approval_receipt", receipt),
-        ))
+        value = await self._redis_call(
+            "device_authorization.approval_receipt", "get", self._key("approval_receipt", receipt),
+        )
+        return json.loads(value) if value is not None else None
 
     async def approve(
         self,
@@ -337,6 +338,7 @@ class DeviceGrantStore:
         authorization: Mapping[str, Any],
         now: int | None = None,
         receipt: str = "",
+        receipt_data: Mapping[str, str] | None = None,
     ) -> str:
         snapshot = dict(authorization or {})
         assert_device_record_safe(snapshot)
@@ -348,6 +350,7 @@ class DeviceGrantStore:
             authorization=snapshot,
             now=now,
             receipt=receipt,
+            receipt_data=receipt_data,
         )
 
     async def deny(
@@ -383,6 +386,7 @@ class DeviceGrantStore:
         now: int | None,
         terminal_error: str = "access_denied",
         receipt: str = "",
+        receipt_data: Mapping[str, str] | None = None,
     ) -> str:
         digest = str(user_digest or "").strip()
         if len(digest) != 64:
@@ -408,6 +412,7 @@ class DeviceGrantStore:
                 ),
                 str(device_digest or "").strip(),
                 str(terminal_error or "access_denied"),
+                json.dumps(dict(receipt_data or {}), separators=(",", ":")),
             )
         )
         return {

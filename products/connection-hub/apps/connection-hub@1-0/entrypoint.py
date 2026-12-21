@@ -5451,7 +5451,10 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
         await _bind_delegated_client_request_config(self, request)
         owner, resource = payload["owner_subject"], payload["resource"]
+        principal_ref = payload.get("actor_principal")
         if payload.get("delegated") is True:
+            if not isinstance(principal_ref, str) or not principal_ref.startswith("card:") or not 5 < len(principal_ref) <= 256:
+                return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
             grant = await agent_launch_permission(
                 self, {**payload, "action": "approve"}, tenant_project=_runtime_tenant_project(self),
                 owner_cards=owner_cards, include_approval_profile=True,
@@ -5467,7 +5470,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             grant_version = grant["grant_version"]
         else:
             required = payload.get("required_grants")
-            if (_protected_lifecycle_actor(self) != owner or not isinstance(required, list)
+            if (principal_ref != f"user:{owner}" or _protected_lifecycle_actor(self) != owner or not isinstance(required, list)
                     or not await owner_cards(owner, payload["project_ref"], resource, required)):
                 return {"ok": False, "error": "agent_launch_consent_owner_card_required", "status": 403}
             principal = _platform_user_payload(self)
@@ -5478,13 +5481,14 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         response = await approve_board_launch_device(
             request, owner=principal, board_bundle=provider.provider_bundle_id, resource=resource,
             catalog_version=str(profile.get("catalog_version") or ""),
+            actor_principal=principal_ref, grant_version=grant_version,
             **{key: payload[key] for key in fields if key not in ("owner_subject", "resource")},
         )
         result = json.loads(response.body)
         if result.get("ok") is not True:
             return {"ok": False, "error": result.get("error") or "agent_launch_approval_unavailable",
                     "status": response.status_code}
-        return {**result, "grant_version": grant_version}
+        return result
 
     # ── an attending agent's GitHub token (W371) ────────────────────────────
 

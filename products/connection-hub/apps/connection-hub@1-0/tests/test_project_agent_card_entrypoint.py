@@ -141,7 +141,7 @@ def test_board_peer_approves_the_exact_device_with_recorded_consent(monkeypatch)
     async def device(request, **decision):
         assert dict(request.headers) == {}
         calls.append(decision)
-        return JSONResponse({"ok": True, "approval_receipt": "run-one"})
+        return JSONResponse({"ok": True, "approval": {"actor_principal": "card:earlier", "grant_version": "v0"}})
 
     monkeypatch.setattr(module, "_bind_delegated_client_request_config", bind_config)
     monkeypatch.setattr(module, "agent_launch_permission", permission)
@@ -152,7 +152,10 @@ def test_board_peer_approves_the_exact_device_with_recorded_consent(monkeypatch)
         "runtime_session_id": "session-one", "run_request_id": "run-one",
         "account_fingerprint": "selected-account", "user_code": "ABCD-EFGH",
     }
-    payload = {**target, "owner_subject": "owner", "resource": "problem_board", "delegated": True}
+    payload = {
+        **target, "owner_subject": "owner", "resource": "problem_board", "delegated": True,
+        "actor_principal": "card:coordinator",
+    }
 
     with bind_peer_caller_bundle_id("another-bundle"):
         refused = asyncio.run(instance.project_agent_launch_approve(data=payload))
@@ -161,10 +164,11 @@ def test_board_peer_approves_the_exact_device_with_recorded_consent(monkeypatch)
 
     with bind_peer_caller_bundle_id("problem-board@1-0"):
         approved = asyncio.run(instance.project_agent_launch_approve(data=payload))
-    assert approved == {"ok": True, "approval_receipt": "run-one", "grant_version": "v1"}
+    assert approved == {"ok": True, "approval": {"actor_principal": "card:earlier", "grant_version": "v0"}}
     assert calls == [{
         **target, "owner": {"user_id": "owner", "permissions": ["work:relay"]},
         "board_bundle": "problem-board@1-0", "resource": "problem_board", "catalog_version": "c1",
+        "actor_principal": "card:coordinator", "grant_version": "v1",
     }]
 
 
