@@ -3,6 +3,7 @@ import { postOp } from '../../api/client';
 
 const operation = 'project_agent_launch_consent';
 const actionLabels = { run: 'Start agents', approve: 'Approve agent Cards', link: 'Add agents to the project' };
+const actionVerbs = { run: 'start agents', approve: 'approve agent Cards', link: 'add agents to the project' };
 type Action = keyof typeof actionLabels;
 type Account = { runtime: 'claude-code' | 'codex'; account: string };
 type Scope = { machines: string[]; accounts: Account[]; actions: Action[]; capacity: number; expires_at: string | null };
@@ -37,7 +38,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
   const [machineIds, setMachineIds] = useState<string[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([{ runtime: 'codex', account: '' }]);
   const [actions, setActions] = useState<Action[]>([]);
-  const [capacity, setCapacity] = useState(1);
+  const [capacity, setCapacity] = useState<number | null>(null);
   const [expiry, setExpiry] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
@@ -54,20 +55,28 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         setConsent(reply.consent ?? null);
         setEligible(reply.eligible === true);
         setMachines(reply.machines || []);
-        if (scope) {
-          setMachineIds(scope.machines.filter((id) => reply.machines?.some((machine) => machine.host_id === id)));
-          setAccounts(scope.accounts);
-          setActions(scope.actions);
-          setCapacity(scope.capacity);
-          setExpiry(localExpiry(scope.expires_at));
-        }
+        setMachineIds(scope?.machines.filter((id) => reply.machines?.some((machine) => machine.host_id === id)) ?? []);
+        setAccounts(scope?.accounts ?? [{ runtime: 'codex', account: '' }]);
+        setActions(scope?.actions ?? []);
+        setCapacity(scope?.capacity ?? null);
+        setExpiry(localExpiry(scope?.expires_at ?? null));
         setLoaded(true);
       })
       .catch(() => { if (active) setError('Connection Hub could not read launch consent. Reload to try again.'); });
     return () => { active = false; };
   }, [projectRef]);
 
+  const missing = [
+    !machineIds.length && 'a machine',
+    accounts.some(({ account }) => !account.trim()) && 'a runtime account email for each row',
+    !actions.length && 'an action',
+    (!Number.isInteger(capacity) || (capacity ?? 0) < 1 || (capacity ?? 0) > 2147483647)
+      && 'a maximum number of concurrent agents from 1 to 2,147,483,647',
+  ].filter(Boolean) as string[];
+  const missingMessage = `Required to save: ${missing.join(', ')}.`;
+
   const apply = async (action: 'grant' | 'revoke') => {
+    if (action === 'grant' && missing.length) return;
     setSaving(true);
     setNotice('');
     setError('');
@@ -81,6 +90,13 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
       if (!reply.ok) { setError(message(reply.error)); return; }
       setConsent(reply.consent ?? null);
       setConfirmRevoke(false);
+      if (action === 'revoke') {
+        setMachineIds([]);
+        setAccounts([{ runtime: 'codex', account: '' }]);
+        setActions([]);
+        setCapacity(null);
+        setExpiry('');
+      }
       setNotice(action === 'grant' ? 'Launch consent saved.' : 'Launch consent revoked.');
     } catch {
       setError(message());
@@ -91,7 +107,9 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
 
   const revokeControl = consent?.scope && (confirmRevoke
     ? <span className="revoke-confirm">
-      <span className="revoke-confirm__q">Revoke launch consent?</span>
+      <span className="revoke-confirm__q">
+        Revoke launch consent? This removes the coordinator's permission to {consent.scope.actions.map((action) => actionVerbs[action]).join(' or ')}.
+      </span>
       <button type="button" className="btn btn-danger" disabled={saving} onClick={() => void apply('revoke')}>Confirm</button>
       <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => setConfirmRevoke(false)}>Cancel</button>
     </span>
@@ -125,7 +143,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
               <option value="codex">Codex</option>
               <option value="claude-code">Claude Code</option>
             </select>
-            <input type="email" aria-label={`Account email ${index + 1}`} required value={account.account}
+            <input type="email" aria-label={`Account email ${index + 1}`} placeholder="Account email" required value={account.account}
               onChange={(event) => setAccounts(accounts.map((item, at) => at === index
                 ? { ...item, account: event.target.value } : item))} />
             {accounts.length > 1 && <button type="button" className="btn btn-ghost"
@@ -144,15 +162,17 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         </fieldset>
         <div className="agent-launch-limits">
           <label>Maximum concurrent agents
-            <input type="number" min={1} max={2147483647} step={1} required value={Number.isNaN(capacity) ? '' : capacity}
-              disabled={saving} onChange={(event) => setCapacity(event.target.valueAsNumber)} />
+            <input type="number" min={1} max={2147483647} step={1} required value={capacity ?? ''}
+              disabled={saving} onChange={(event) => setCapacity(event.target.value === '' ? null : event.target.valueAsNumber)} />
           </label>
           <label>Expires at (optional, local time)
             <input type="datetime-local" value={expiry} disabled={saving} onChange={(event) => setExpiry(event.target.value)} />
           </label>
         </div>
+        {missing.length > 0 && <p id="agent-launch-required">{missingMessage}</p>}
         <div className="agent-launch-actions">
-          <button type="submit" className="btn" disabled={saving || !machineIds.length || !actions.length}>Save consent</button>
+          <button type="submit" className="btn" disabled={saving || missing.length > 0}
+            aria-describedby={missing.length ? 'agent-launch-required' : undefined}>Save consent</button>
           {revokeControl}
         </div>
       </form>}
