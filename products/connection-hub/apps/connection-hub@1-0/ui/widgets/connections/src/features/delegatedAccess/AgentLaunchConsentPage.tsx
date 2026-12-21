@@ -71,7 +71,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
     accounts.some(({ account }) => !account.trim()) && 'a runtime account email for each row',
     !actions.length && 'an action',
     (!Number.isInteger(capacity) || (capacity ?? 0) < 1 || (capacity ?? 0) > 2147483647)
-      && 'a maximum number of concurrent agents from 1 to 2,147,483,647',
+      && 'a maximum number of concurrent agents of at least 1',
   ].filter(Boolean) as string[];
   const missingMessage = `Required to save: ${missing.join(', ')}.`;
 
