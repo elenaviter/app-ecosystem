@@ -102,13 +102,13 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
     <section className="card claim-card agent-launch-consent">
       <button type="button" className="btn btn-ghost" onClick={onClose}>Back to Connections</button>
       <h1>Delegate agent launches</h1>
-      {projectName && <p className="agent-launch-project">{projectName}</p>}
+      {projectName && <p className="agent-launch-project">{projectName} project</p>}
       {loaded && !consent?.scope && <p className="agent-launch-status">No launch consent granted.</p>}
       {loaded && !eligible && <p>Select your KDCube account in the project’s settings to grant consent.</p>}
       {eligible && <form onSubmit={(event) => { event.preventDefault(); void apply('grant'); }}>
-        <p>Allow the current coordinator to act within these limits on this project.</p>
+        <p>The current coordinator can start, approve, or add agents within the actions and limits you select.</p>
         <fieldset disabled={saving}>
-          <legend>Machines</legend>
+          <legend>Machines on this project</legend>
           {machines.length === 0 && <p>Attach one of your machines to the project to continue.</p>}
           <div className="agent-launch-options">{machines.map((machine) => <label key={machine.host_id}>
             <input type="checkbox" checked={machineIds.includes(machine.host_id)}
