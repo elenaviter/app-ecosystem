@@ -142,6 +142,13 @@ class DelegatedCatalogRuntimeCache:
         return CheckCatalog(
             index, {n: parse_row(index, n, row) for n, row in zip(positions, rows)})
 
+    async def discard_active(self) -> None:
+        """Drop the serving entries, the active document and its check form, so the next read goes to the durable
+        catalog. Publication calls it before a changed catalog is made durable and again when installing it fails:
+        no previous catalog may keep serving after a failed replacement (W469; the operator's ruling of 19 Dec 2026,
+        no kept copy of access answers on the server, the catalogue included)."""
+        await self._redis.delete(self.active_key(), self.check_key())
+
     async def discard_check(self) -> None:
         """Drop a check form that does not fit; installing the active document writes it again."""
         await self._redis.delete(self.check_key())

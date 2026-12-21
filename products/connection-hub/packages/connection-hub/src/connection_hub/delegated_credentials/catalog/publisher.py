@@ -156,6 +156,9 @@ async def ensure_delegated_catalog(
                 if await reservations.reassert_publication(marker):
                     await reservations.assert_publishable(document)
                 await store.write_version(document)
+                # W469: the previous catalog stops serving before the new one is durable. When this fails the
+                # publication stops here, before anything changed, so Redis and the durable copy still agree.
+                await cache.discard_active()
                 await store.publish_active(document)
             except CatalogReservationRefused as exc:
                 _LOGGER.warning(
@@ -168,9 +171,20 @@ async def ensure_delegated_catalog(
                 await reservations.end_publication()
 
         await cache.cache_version(document, ttl_seconds=residency.version_cache_seconds)
-        if not await cache.publish_active(
-            document, ttl_seconds=residency.active_cache_seconds
-        ):
+        try:
+            installed = await cache.publish_active(document, ttl_seconds=residency.active_cache_seconds)
+        except Exception:
+            # W469: a failed install must not leave a previous catalog serving until its TTL. A reader that
+            # restored one between the discard above and the durable publish is removed here; the next read
+            # goes to the durable copy, which is this catalog.
+            try:
+                await cache.discard_active()
+            except Exception:
+                _LOGGER.warning(
+                    "[connection-hub.delegated-catalog] serving entry not dropped after a failed install "
+                    "version=%s reason=%s", document.version, reason, exc_info=True)
+            raise
+        if not installed:
             # A newer generation already owns the serving entry; that catalog is
             # the one requests must use, so this generation is still ready.
             _LOGGER.info(
