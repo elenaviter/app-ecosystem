@@ -526,7 +526,7 @@ class DelegatedCardService:
                 if authority.state == CARD_STATE_REVOKED:
                     await self._cache.commit_tombstone(
                         access_id, card_revision=authority.card_revision, mutation_id=mutation_id,
-                        ttl_seconds=self._settings.revoked_tombstone_seconds)
+                        ttl_seconds=self._settings.revoked_tombstone_seconds, card_kind=authority.card_kind)
                     await self._cache.index_remove(subject_hash=subject_hash, access_id=access_id)
                 else:
                     await self._cache.commit_projection(
@@ -893,7 +893,7 @@ class DelegatedCardService:
                         # A staged revoke: serve its tombstone, exactly as revoke() does.
                         await self._cache.commit_tombstone(
                             access_id, card_revision=authority.card_revision, mutation_id=mutation_id,
-                            ttl_seconds=self._settings.revoked_tombstone_seconds,
+                            ttl_seconds=self._settings.revoked_tombstone_seconds, card_kind=authority.card_kind,
                         )
                         await self._cache.index_remove(subject_hash=subject_hash, access_id=access_id)
                     else:
@@ -1437,6 +1437,7 @@ class DelegatedCardService:
                         card_revision=revoked.card_revision,
                         mutation_id=mutation_id,
                         ttl_seconds=self._settings.revoked_tombstone_seconds,
+                        card_kind=revoked.card_kind,
                     )
                     if not installed:
                         self._report_uninstalled(
