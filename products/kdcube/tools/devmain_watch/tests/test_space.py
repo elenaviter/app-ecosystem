@@ -76,7 +76,10 @@ class LargestTempFoldersTest(TempTree):
         self.addCleanup((locked / "s").chmod, 0o700)
         folders = space.largest_temp_folders(self.root)
         self.assertEqual(Path(folders[0]["path"]).name, "abc")
-        self.assertIn(str(locked / "s"), [f["path"] for f in folders])   # its scratchpads unreadable: kept whole
+        paths = [f["path"] for f in folders]
+        # its scratchpads unreadable: GNU du sizes what it could read (claude-1000/s); macOS du prints nothing for it,
+        # so the folder stays whole (claude-1000). Either way it is listed, never an error.
+        self.assertTrue(str(locked / "s") in paths or str(locked) in paths, paths)
 
     def test_an_alias_in_the_path_itself_names_the_agent(self):
         ws = self.root / "pb" / "workspaces" / "codex-keeper@e-home"
