@@ -76,7 +76,10 @@ class LargestTempFoldersTest(TempTree):
         self.addCleanup((locked / "s").chmod, 0o700)
         folders = space.largest_temp_folders(self.root)
         self.assertEqual(Path(folders[0]["path"]).name, "abc")
-        self.assertIn(str(locked), [f["path"] for f in folders])
+        paths = [f["path"] for f in folders]
+        # its scratchpads unreadable: GNU du sizes what it could read (claude-1000/s); macOS du prints nothing for it,
+        # so the folder stays whole (claude-1000). Either way it is listed, never an error.
+        self.assertTrue(str(locked / "s") in paths or str(locked) in paths, paths)
 
     def test_an_alias_in_the_path_itself_names_the_agent(self):
         ws = self.root / "pb" / "workspaces" / "codex-keeper@e-home"
@@ -99,7 +102,8 @@ class LargestTempFoldersTest(TempTree):
             return bounded_run(argv, timeout)
         folders = space.largest_temp_folders(self.root, run=spy)
         self.assertEqual(Path(folders[0]["path"]).name, "abc")
-        self.assertEqual([c[0][:5] for c in calls], [["du", "-k", "-x", "-d", "1"]] * 2)  # the root, claude-501/s
+        # the root, then one walk of claude-501 that sizes its folders and its scratchpads together
+        self.assertEqual([c[0][:5] for c in calls], [["du", "-k", "-x", "-d", "1"], ["du", "-k", "-x", "-d", "2"]])
         self.assertTrue(all(len(c[0]) == 6 for c in calls))
         self.assertTrue(all(0 < c[1] <= space.DU_TIMEOUT for c in calls))
 
@@ -178,9 +182,66 @@ class InTheRecordsTest(TempTree):
 
     def test_the_readme_documents_the_new_fields(self):
         readme = (Path(__file__).resolve().parents[1] / "README.md").read_text()
-        for word in ("temp_folders", "/private/tmp", "claude-*/s/<id>", "never removes"):
+        for word in ("temp_folders", "/private/tmp", "claude-<uid>/s/<id>", "session", "agents", "never removes"):
             self.assertIn(word, readme)
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AgentBehindEachFolderTest(unittest.TestCase):
+    """W471: on dev-main every agent runs as one user, so a folder's POSIX owner names nobody to ask."""
+
+    SESSION = "291c0174-b7e8-4b17-a2e8-a433df095d96"
+    ALIAS = "claude-yah-dev@e-home"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.root, self.workspaces = base / "tmp", base / "workspaces"
+        workspace = self.workspaces / self.ALIAS
+        workspace.mkdir(parents=True)
+        claude = self.root / "claude-501"
+        slug = space.cwd_slug(str(workspace))
+        _write(claude / slug / self.SESSION / "tasks" / "out.log", 2_000_000)          # the session's task output
+        _write(claude / "s" / space.scratchpad_id(self.SESSION) / "scratchpad" / "b.tar", 6_000_000)
+        _write(claude / "s" / "111111111111" / "scratchpad" / "x", 4_000_000)            # a session long gone
+        _write(claude / "-home-someone-else" / "0000-gone" / "o", 3_000_000)               # no pb workspace
+        _write(claude / "bash-edit-diff" / "d", 1_000_000)                                 # kept, not dropped
+
+    def folders(self):
+        found = space.largest_temp_folders(self.root, workspace_roots=[self.workspaces])
+        return {str(Path(f["path"]).relative_to(self.root / "claude-501")): f for f in found}
+
+    def test_the_scratchpad_id_is_the_one_claude_code_gives_a_session(self):
+        # observed on spark1, 21 Dec 2026: this session's scratchpad was /tmp/claude-1101/s/989696976383
+        self.assertEqual(space.scratchpad_id("c01541d4-1dce-4316-862d-3fc3740f2036"), "989696976383")
+
+    def test_a_scratchpad_names_its_session_and_its_agent(self):
+        pad = self.folders()["s/" + space.scratchpad_id(self.SESSION)]
+        self.assertEqual(pad["session"], self.SESSION)
+        self.assertEqual(pad["agents"], [self.ALIAS])
+
+    def test_a_working_folders_task_output_names_its_agent(self):
+        slug = space.cwd_slug(str(self.workspaces / self.ALIAS))
+        self.assertEqual(self.folders()[slug]["agents"], [self.ALIAS])
+
+    def test_unknown_stays_unknown(self):
+        found = self.folders()
+        self.assertEqual(found["s/111111111111"]["agents"], [])
+        self.assertIsNone(found["s/111111111111"]["session"])
+        self.assertEqual(found["-home-someone-else"]["agents"], [])
+
+    def test_a_claude_folders_other_entries_are_ranked_not_dropped(self):
+        self.assertIn("bash-edit-diff", self.folders())
+
+    def test_the_alert_names_the_agent_then_the_session(self):
+        line = space.summary(space.largest_temp_folders(self.root, workspace_roots=[self.workspaces]))
+        self.assertIn(f"({self.ALIAS}, last write", line)
+
+    def test_it_never_changes_what_it_reads(self):
+        before = _snapshot(self.root.parent)
+        space.largest_temp_folders(self.root, workspace_roots=[self.workspaces])
+        self.assertEqual(_snapshot(self.root.parent), before)

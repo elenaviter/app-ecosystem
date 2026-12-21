@@ -315,7 +315,8 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
              temp_folders: Optional[Callable[[], Optional[list]]] = None) -> Decision:
     state_path, active = home / "state.json", home / "ACTIVE"
     if temp_folders is None:
-        temp_folders = lambda: space.largest_temp_folders(cfg.temp_root)  # noqa: E731
+        temp_folders = lambda: space.largest_temp_folders(  # noqa: E731
+            cfg.temp_root, workspace_roots=cfg.workspace_roots)
     previous = load_state(state_path)
     observed = gather(cfg)
     observed = dataclasses.replace(observed, go_cache_gb=go_cache_reading(observed, home, measure=go_cache))

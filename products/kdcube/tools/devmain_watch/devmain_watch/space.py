@@ -10,6 +10,7 @@ Nothing here changes the host: bounded ``du -d 1`` calls and ``stat``. It never 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import os
 import pwd
 import re
@@ -30,6 +31,18 @@ DU_TIMEOUT = 60
 CHILDREN_READ = 200
 # An agent's workspace in a path or a gitdir: ``.../pb/workspaces/<alias>/...``.
 _ALIAS = re.compile(r"/pb/workspaces/([^/]+)")
+# Where pb keeps each agent's workspace; the folder's name is the agent's alias (W471).
+WORKSPACE_ROOTS = (Path.home() / ".kdcube/pb/workspaces", Path.home() / ".pb/workspaces")
+# Entries read in one workspace root or one Claude Code folder: a bound, never a full walk.
+ENTRIES_READ = 5000
+
+# Claude Code's temporary folders, as read on spark1 and dev-main on 21 Dec 2026. This is Claude Code's own layout,
+# not a documented contract: when it changes, a folder simply names no agent, never a wrong one.
+#   claude-<uid>/s/<id>/                  a session's scratchpad: <id> is scratchpad_id(<session id>)
+#   claude-<uid>/<cwd slug>/<session id>/ the same session's task output: <cwd slug> is its working folder with every
+#                                         character other than a letter or a digit replaced by "-"
+# An agent's working folder is its pb workspace, whose name is its alias: so a scratchpad names its agent through its
+# session, and a slug folder names it directly.
 
 
 def _is_dir(path: Path) -> bool:
@@ -39,6 +52,55 @@ def _is_dir(path: Path) -> bool:
         return stat_mod.S_ISDIR(os.lstat(path).st_mode)
     except OSError:
         return False
+
+
+def scratchpad_id(session_id: str) -> str:
+    """The id of a Claude Code session's scratchpad folder (``claude-<uid>/s/<id>``)."""
+    return str(int(hashlib.sha256(session_id.encode()).hexdigest()[:16], 16) % 10**12)
+
+
+def cwd_slug(path: str) -> str:
+    """The name Claude Code gives a working folder under ``claude-<uid>/``."""
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def _entries(folder: Path) -> list[os.DirEntry]:
+    try:
+        out = []
+        with os.scandir(folder) as it:
+            for i, entry in enumerate(it):
+                if i >= ENTRIES_READ:
+                    break
+                out.append(entry)
+        return out
+    except OSError:
+        return []
+
+
+def workspace_aliases(roots: Sequence[Path] = WORKSPACE_ROOTS) -> dict[str, str]:
+    """``{cwd slug: alias}`` for every pb workspace folder under ``roots`` (the path as written and as resolved)."""
+    slugs: dict[str, str] = {}
+    for root in roots:
+        for entry in _entries(root):
+            if not _is_dir(Path(entry.path)):
+                continue
+            for form in {entry.path, os.path.realpath(entry.path)}:
+                slugs[cwd_slug(form)] = entry.name
+    return slugs
+
+
+def claude_sessions(claude_dir: Path, slugs: dict[str, str]) -> dict[str, dict]:
+    """``{scratchpad id: {"session", "alias"}}`` for every session folder under ``claude_dir``'s slug folders; the
+    alias is None when the slug matches no pb workspace."""
+    found: dict[str, dict] = {}
+    for slug in _entries(claude_dir):
+        if slug.name == "s" or not _is_dir(Path(slug.path)):
+            continue
+        alias = slugs.get(slug.name)
+        for session in _entries(Path(slug.path)):
+            if _is_dir(Path(session.path)):
+                found[scratchpad_id(session.name)] = {"session": session.name, "alias": alias}
+    return found
 
 
 def parse_du(text: str) -> dict[str, int]:
@@ -75,10 +137,10 @@ def _gitdir(git_file: Path) -> Optional[str]:
     return line[len("gitdir:"):].strip() if line.startswith("gitdir:") else None
 
 
-def owner(path: Path) -> dict:
-    """Whose a folder is, as far as it can be read: its POSIX user, and the agent aliases its path or a worktree's
-    gitdir names (the folder itself, or one of its direct entries); plus its last write (the newest mtime of the folder
-    and its direct entries)."""
+def owner(path: Path, known: Sequence[str] = ()) -> dict:
+    """Whose a folder is, as far as it can be read: its POSIX user, and the agent aliases ``known`` gives (from a Claude
+    Code session) or its path or a worktree's gitdir names (the folder itself, or one of its direct entries); plus its
+    last write (the newest mtime of the folder and its direct entries)."""
     try:
         st = path.stat()
     except OSError:
@@ -87,7 +149,7 @@ def owner(path: Path) -> dict:
         user = pwd.getpwuid(st.st_uid).pw_name
     except KeyError:
         user = str(st.st_uid)
-    agents = set(_ALIAS.findall(str(path)))
+    agents = set(known) | set(_ALIAS.findall(str(path)))
     newest = st.st_mtime
     for child in [path] + _children(path):
         if child != path:
@@ -102,40 +164,78 @@ def owner(path: Path) -> dict:
     return {"user": user, "agents": sorted(agents), "last_write": last}
 
 
-def _sized(run: Callable[[Sequence[str], float], tuple[int, str]], folder: Path, timeout: float) -> dict[str, int]:
-    """``du -k -x -d 1 <folder>``: every direct sub-folder's size in kilobytes, the folder itself left out. One
-    argument, however many entries: a shared ``/tmp`` can hold a hundred thousand (spark1, 21 Dec 2026), far past the
-    argument limit of one ``du`` naming each."""
+def _sized(run: Callable[[Sequence[str], float], tuple[int, str]], folder: Path, timeout: float,
+           depth: int = 1) -> dict[str, int]:
+    """``du -k -x -d <depth> <folder>``: every sub-folder's size in kilobytes down to ``depth``, the folder itself left
+    out. One argument, however many entries: a shared ``/tmp`` can hold a hundred thousand (spark1, 21 Dec 2026), far
+    past the argument limit of one ``du`` naming each."""
     if timeout <= 0:
         return {}
-    _rc, out = run(["du", "-k", "-x", "-d", "1", str(folder)], timeout)
+    _rc, out = run(["du", "-k", "-x", "-d", str(depth), str(folder)], timeout)
     sizes = parse_du(out)
     sizes.pop(str(folder), None)
     return {path: kb for path, kb in sizes.items() if _is_dir(Path(path))}
 
 
+def _claude_entries(claude_dir: Path, sizes: dict[str, int]) -> dict[str, int]:
+    """From ``du -d 2`` over a Claude Code folder: its direct sub-folders, with ``s`` replaced by its scratchpads."""
+    pads = str(claude_dir / "s")
+    out = {}
+    for path, kb in sizes.items():
+        parent = str(Path(path).parent)
+        if parent == pads or (parent == str(claude_dir) and path != pads):
+            out[path] = kb
+    if not any(str(Path(p).parent) == pads for p in out) and pads in sizes:
+        out[pads] = sizes[pads]   # no scratchpad could be sized: keep the folder whole
+    return out
+
+
 def largest_temp_folders(root: Path = TEMP_ROOT, *, top: int = TOP, timeout: float = DU_TIMEOUT,
+                         workspace_roots: Sequence[Path] = WORKSPACE_ROOTS,
                          run: Callable[[Sequence[str], float], tuple[int, str]] = bounded_run) -> Optional[list[dict]]:
     """The ``top`` largest folders directly under ``root``, largest first, each ``{path, gb, last_write, user,
-    agents}`` with ``gb`` in decimal GB; None when nothing could be sized (no such root, ``du`` timed out or missing).
+    agents}`` with ``gb`` in decimal GB, and ``session`` for a Claude Code scratchpad; None when nothing could be sized
+    (no such root, ``du`` timed out or missing).
 
-    A Claude Code folder (``claude-*``) is replaced by its session scratchpads (``claude-*/s/<id>``) when they can be
-    sized, since each belongs to one session. ``du`` stays on one file system (``-x``); a folder it cannot fully read
-    is sized from what it could read. All the ``du`` calls share one deadline of ``timeout`` seconds."""
+    A Claude Code folder (``claude-*``) is listed by what is inside it: each session scratchpad (``s/<id>``) and each
+    other folder (a working folder's task output, ``tasks``, ...), sized by one ``du -d 2`` over it. A scratchpad
+    names its session and, when the session's working folder is a pb workspace under ``workspace_roots``, its agent;
+    a working folder names its agent the same way. Otherwise the agent stays unknown: it is never guessed.
+    ``du`` stays on one file system (``-x``); a folder it cannot fully read is sized from what it could read. All the
+    ``du`` calls share one deadline of ``timeout`` seconds."""
     deadline = time.monotonic() + timeout
     sizes = _sized(run, root, timeout)
     if not sizes:   # timed out, not run, or nothing readable: unknown, never "empty"
         return None
-    for path in [p for p in sizes if Path(p).name.startswith("claude-")]:
-        sessions = Path(path) / "s"
-        if not _is_dir(sessions):
+    known: dict[str, dict] = {}
+    claude_dirs = [p for p in sizes if Path(p).name.startswith("claude-")]
+    slugs = workspace_aliases(workspace_roots) if claude_dirs else {}
+    for path in claude_dirs:
+        claude_dir = Path(path)
+        inner = _claude_entries(claude_dir, _sized(run, claude_dir, deadline - time.monotonic(), depth=2))
+        if not inner:
             continue
-        inner = _sized(run, sessions, deadline - time.monotonic())
-        if inner:
-            del sizes[path]
-            sizes.update(inner)
+        del sizes[path]
+        sizes.update(inner)
+        sessions = claude_sessions(claude_dir, slugs)
+        for child in inner:
+            name = Path(child).name
+            if str(Path(child).parent) == str(claude_dir / "s"):
+                session = sessions.get(name)
+                known[child] = ({"session": session["session"],
+                                 "agents": [session["alias"]] if session["alias"] else []}
+                                if session else {"session": None, "agents": []})
+            elif name in slugs:
+                known[child] = {"agents": [slugs[name]]}
     ranked = sorted(sizes.items(), key=lambda item: (-item[1], item[0]))
-    return [{"path": path, "gb": round(kb * 1024 / 1e9, 2), **owner(Path(path))} for path, kb in ranked[:top]]
+    folders = []
+    for path, kb in ranked[:top]:
+        extra = known.get(path, {})
+        entry = {"path": path, "gb": round(kb * 1024 / 1e9, 2), **owner(Path(path), extra.get("agents", ()))}
+        if "session" in extra:
+            entry["session"] = extra["session"]
+        folders.append(entry)
+    return folders
 
 
 def summary(folders: Optional[list[dict]], count: int = IN_ALERT) -> str:
@@ -144,6 +244,7 @@ def summary(folders: Optional[list[dict]], count: int = IN_ALERT) -> str:
         return ""
     parts = []
     for f in folders[:count]:
-        whose = ", ".join(f.get("agents") or []) or f.get("user") or "owner unknown"
+        whose = (", ".join(f.get("agents") or []) or (f"session {f['session']}" if f.get("session") else "")
+                 or f.get("user") or "owner unknown")
         parts.append(f"{f['path']} {f['gb']:.1f} GB ({whose}, last write {f.get('last_write') or 'unknown'})")
     return "largest temp folders: " + "; ".join(parts)

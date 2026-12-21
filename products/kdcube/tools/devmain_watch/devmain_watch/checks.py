@@ -33,6 +33,7 @@ class Config:
     docker_backend_log: Path = Path.home() / "Library/Containers/com.docker.docker/Data/log/host/com.docker.backend.log"
     data_volume: Path = Path("/System/Volumes/Data")
     temp_root: Path = Path("/private/tmp")   # where agents' scratch folders grow (W335)
+    workspace_roots: tuple = (Path.home() / ".kdcube/pb/workspaces", Path.home() / ".pb/workspaces")  # W471
 
 
 TIMED_OUT = 124       # the command did not finish in time; it and every process it started were killed
