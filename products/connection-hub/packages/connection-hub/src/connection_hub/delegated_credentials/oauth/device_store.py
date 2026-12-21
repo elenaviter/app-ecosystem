@@ -104,6 +104,9 @@ else
 end
 redis.call('SETEX', KEYS[1], ttl, cjson.encode(record))
 redis.call('DEL', KEYS[2])
+if KEYS[3] and ARGV[2] == 'approved' then
+    redis.call('SETEX', KEYS[3], 172800, 'approved')
+end
 return 1
 """
 
@@ -319,6 +322,12 @@ class DeviceGrantStore:
             request=request,
         )
 
+    async def approval_receipt(self, receipt: str) -> bool:
+        """Recover the outcome of an exact trusted device decision after losing its reply."""
+        return bool(await self._redis_call(
+            "device_authorization.approval_receipt", "exists", self._key("approval_receipt", receipt),
+        ))
+
     async def approve(
         self,
         *,
@@ -327,6 +336,7 @@ class DeviceGrantStore:
         approving_subject: str,
         authorization: Mapping[str, Any],
         now: int | None = None,
+        receipt: str = "",
     ) -> str:
         snapshot = dict(authorization or {})
         assert_device_record_safe(snapshot)
@@ -337,6 +347,7 @@ class DeviceGrantStore:
             approving_subject=approving_subject,
             authorization=snapshot,
             now=now,
+            receipt=receipt,
         )
 
     async def deny(
@@ -371,18 +382,21 @@ class DeviceGrantStore:
         authorization: Mapping[str, Any],
         now: int | None,
         terminal_error: str = "access_denied",
+        receipt: str = "",
     ) -> str:
         digest = str(user_digest or "").strip()
         if len(digest) != 64:
             return "not_found"
+        keys = [self._key("request", str(device_digest or "").strip()), self._key("user", digest)]
+        if receipt:
+            keys.append(self._key("approval_receipt", receipt))
         result = int(
             await self._redis_call(
                 "device_authorization.decide",
                 "eval",
                 _DECIDE_DEVICE_REQUEST,
-                2,
-                self._key("request", str(device_digest or "").strip()),
-                self._key("user", digest),
+                len(keys),
+                *keys,
                 int(time.time() if now is None else now),
                 state,
                 str(approving_subject or "").strip(),

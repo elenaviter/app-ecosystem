@@ -154,6 +154,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         </fieldset>
         <fieldset disabled={saving}>
           <legend>Allowed actions</legend>
+          {actions.includes('approve') && <p>Card approvals use the standard Project Board worker role.</p>}
           <div className="agent-launch-options">{(Object.keys(actionLabels) as Action[]).map((action) => <label key={action}>
             <input type="checkbox" checked={actions.includes(action)}
               onChange={(event) => setActions(selected(actions, action, event.target.checked))} />

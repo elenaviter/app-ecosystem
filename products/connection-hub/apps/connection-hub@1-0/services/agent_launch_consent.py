@@ -28,6 +28,7 @@ def _refused(code: str, status: int) -> dict[str, Any]:
 
 async def agent_launch_consent(
     entrypoint: Any, data: Mapping[str, Any], *, owner: str, tenant_project: tuple[str, str],
+    approval_profile: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     project_ref = str(data.get("project_ref") or "")
     action = data.get("action")
@@ -37,6 +38,7 @@ async def agent_launch_consent(
         return _refused("agent_launch_consent_unavailable", 503)
     store = launch_consent_store(entrypoint, *tenant_project)
     try:
+        selected_profile = None
         if action in ("read", "grant"):
             scope = AgentLaunchScope.from_input(data.get("scope")) if action == "grant" else None
             provider = project_membership_config(entrypoint)
@@ -52,10 +54,19 @@ async def agent_launch_consent(
                         "eligible": eligible, "machines": eligibility.get("machines", []) if eligible else []}
             if eligibility.get("ok") is not True or eligibility.get("owner_subject") != owner:
                 return _refused("agent_launch_consent_selected_owner_required", 403)
+            if scope is not None and "approve" in scope.actions:
+                resource = str(eligibility.get("resource") or "")
+                if not resource or not callable(approval_profile):
+                    return _refused("agent_launch_approval_profile_unavailable", 503)
+                prepared = await approval_profile(resource)
+                if prepared.get("ok") is not True:
+                    return prepared
+                selected_profile = {"resource": resource, "catalog_version": prepared["catalog_version"],
+                                    "permissions": prepared["permissions"]}
         else:
             scope = None
         consent = await store.save(project_ref=project_ref, owner_subject=owner, scope=scope,
-                                   expected_revision=data.get("expected_revision"))
+                                   expected_revision=data.get("expected_revision"), approval_profile=selected_profile)
     except AgentLaunchConsentError as exc:
         code = str(exc)
         return _refused(code, 409 if code == "agent_launch_consent_revision_conflict" else 400)
@@ -67,6 +78,7 @@ async def agent_launch_consent(
 async def agent_launch_permission(
     entrypoint: Any, data: Mapping[str, Any], *, tenant_project: tuple[str, str],
     owner_cards: Callable[[str, str, str, list[str]], Awaitable[bool]],
+    include_approval_profile: bool = False,
 ) -> dict[str, Any]:
     """Return one live decision to the project host for a caller it has already checked."""
     project_ref, owner, machine, runtime, account_fingerprint, action = (
@@ -86,7 +98,9 @@ async def agent_launch_permission(
             return _refused("agent_launch_consent_unavailable", 503)
         if not await owner_cards(owner, project_ref, resource, required_grants):
             return _refused("agent_launch_consent_owner_card_required", 403)
-        consent = await launch_consent_store(entrypoint, *tenant_project).read(project_ref=project_ref, owner_subject=owner)
+        consent = await launch_consent_store(entrypoint, *tenant_project).read(
+            project_ref=project_ref, owner_subject=owner, include_approval_profile=include_approval_profile,
+        )
         if consent is None or consent["scope"] is None:
             return _refused("agent_launch_consent_required", 403)
         scope = AgentLaunchScope.from_input(consent["scope"])
@@ -95,5 +109,9 @@ async def agent_launch_permission(
             return _refused("agent_launch_consent_outside_scope", 403)
     except Exception:
         return _refused("agent_launch_consent_unavailable", 503)
-    return {"ok": True, "grant_id": consent["grant_id"], "grant_revision": consent["revision"],
-            "grant_version": consent["version"], "capacity": scope.capacity}
+    result = {"ok": True, "grant_id": consent["grant_id"], "grant_revision": consent["revision"],
+              "grant_version": consent["version"], "capacity": scope.capacity,
+              "expires_at": scope.expires_at.isoformat() if scope.expires_at is not None else ""}
+    if include_approval_profile:
+        result["approval_profile"] = consent.get("approval_profile")
+    return result

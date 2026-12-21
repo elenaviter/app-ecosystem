@@ -123,14 +123,23 @@ class PostgresAgentLaunchConsent:
                     PRIMARY KEY (project_ref, owner_subject, revision)
                 )
             """)
+            await connection.execute(f"ALTER TABLE {self._table} ADD COLUMN IF NOT EXISTS approval_profile JSONB")
 
-    async def read(self, *, project_ref: str, owner_subject: str) -> dict[str, Any] | None:
+    async def read(self, *, project_ref: str, owner_subject: str,
+                   include_approval_profile: bool = False) -> dict[str, Any] | None:
         async with self._pool.acquire() as connection:
             row = await self._latest(connection, project_ref, owner_subject)
-            return _grant_view(row) if row is not None else None
+        if row is None:
+            return None
+        consent = _grant_view(row)
+        if include_approval_profile:
+            profile = row["approval_profile"]
+            consent["approval_profile"] = json.loads(profile) if isinstance(profile, str) else profile
+        return consent
 
     async def save(
         self, *, project_ref: str, owner_subject: str, scope: AgentLaunchScope | None, expected_revision: int,
+        approval_profile: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         if type(expected_revision) is not int or expected_revision < 0:
             raise AgentLaunchConsentError("agent_launch_consent_revision_invalid")
@@ -149,16 +158,17 @@ class PostgresAgentLaunchConsent:
             tick = max(int(moment.timestamp() // 60) * _TICKS_PER_MINUTE, (latest["version_tick"] if latest else 0) + 1)
             row = await connection.fetchrow(
                 f"""INSERT INTO {self._table}
-                       (project_ref, owner_subject, revision, grant_id, scope, recorded_at, version_tick)
-                    VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7)
+                       (project_ref, owner_subject, revision, grant_id, scope, recorded_at, version_tick, approval_profile)
+                    VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb)
                     RETURNING grant_id, revision, scope, recorded_at, version_tick""",
                 project_ref, owner_subject, revision, grant_id, json.dumps(raw) if raw is not None else None, moment, tick,
+                json.dumps(approval_profile) if approval_profile is not None else None,
             )
         return _grant_view(row)
 
     async def _latest(self, connection: Any, project_ref: str, owner_subject: str) -> dict[str, Any] | None:
         return await connection.fetchrow(
-            f"""SELECT grant_id, revision, scope, recorded_at, version_tick FROM {self._table}
+            f"""SELECT grant_id, revision, scope, recorded_at, version_tick, approval_profile FROM {self._table}
                 WHERE project_ref=$1 AND owner_subject=$2 ORDER BY revision DESC LIMIT 1""", project_ref, owner_subject,
         )
 

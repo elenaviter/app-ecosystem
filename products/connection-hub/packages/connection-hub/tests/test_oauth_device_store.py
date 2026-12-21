@@ -398,7 +398,8 @@ def test_authorization_metadata_advertises_device_grant_and_endpoint():
 
 
 @pytest.mark.asyncio
-async def test_real_redis_allows_exactly_one_device_code_consumer():
+@pytest.mark.parametrize("receipt", ["", "a" * 64])
+async def test_real_redis_allows_exactly_one_device_code_consumer(receipt):
     redis_url = os.environ.get("REDIS_URL") or ""
     if not redis_url:
         pytest.skip("REDIS_URL is not set; real-Redis device Lua is skipped")
@@ -424,12 +425,14 @@ async def test_real_redis_allows_exactly_one_device_code_consumer():
             now=101,
         )
         assert lookup.status == "found"
+        assert not await store.approval_receipt(receipt or "b" * 64)
         assert await store.approve(
             device_digest=lookup.device_digest,
             user_digest=lookup.user_digest,
             approving_subject="user-1",
             authorization={"sub": "user-1", "registry_access_id": "aut_one"},
             now=101,
+            receipt=receipt,
         ) == "approved"
 
         first, second = await asyncio.gather(
@@ -448,6 +451,7 @@ async def test_real_redis_allows_exactly_one_device_code_consumer():
             DEVICE_POLL_APPROVED,
             DEVICE_POLL_REPLAYED,
         }
+        assert await store.approval_receipt(receipt or "b" * 64) is bool(receipt)
     finally:
         if connected:
             keys = [key async for key in client.scan_iter(match=f"{prefix}*")]

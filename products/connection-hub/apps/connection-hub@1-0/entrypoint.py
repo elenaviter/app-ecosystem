@@ -336,6 +336,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "project_agent_card_update",
     "project_agent_card_apply_profile",
     "project_agent_card_add_operations",
+    "project_agent_launch_consent",
     "agent_card_share",
     "agent_card_unshare",
     "agent_card_shares",
@@ -394,6 +395,9 @@ CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
     "action_confirmation_read",
     # Read-only, for the peer app named in its declaration.
     "project_owner_github_link_state",
+    # Restricted to the authenticated project host.
+    "project_agent_launch_authorize",
+    "project_agent_launch_approve",
     # W319: read-only, asked by the project host under the person's session.
     "agent_card_shared_with_me",
     "agent_capabilities",
@@ -5353,19 +5357,37 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
         return JSONResponse(status_code=404, content={"error": "oauth_route_not_found", "path": path})
 
-    # ── an attending agent's GitHub token (W371) ────────────────────────────
-
     @api(method="POST", alias="project_agent_launch_consent", route="operations", csrf=True,
          **_api_visibility("project_agent_launch_consent"))
     async def project_agent_launch_consent(
-        self, data: Optional[Dict[str, Any]] = None, **kwargs: Any,
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
     ) -> Dict[str, Any]:
         owner = _protected_lifecycle_actor(self)
         if not owner:
             return {"ok": False, "error": "agent_launch_consent_requires_person", "status": 403}
+
+        async def approval_profile(resource: str) -> dict[str, Any]:
+            from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.routes import (
+                prepare_board_launch_profile,
+            )
+            if request is None:
+                return {"ok": False, "error": "agent_launch_approval_profile_unavailable", "status": 503}
+            await _bind_delegated_client_request_config(self, request)
+            return await prepare_board_launch_profile(request, owner=_platform_user_payload(self), resource=resource)
+
         return await agent_launch_consent(
             self, _payload(data, **kwargs), owner=owner, tenant_project=_runtime_tenant_project(self),
+            approval_profile=approval_profile,
         )
+
+    async def _launch_owner_cards(
+        self, request: Any, owner: str, project_ref: str, resource: str, required_grants: list[str],
+    ) -> bool:
+        answer = await (await _automation_access_service(self, request)).project_operation_authorize(
+            {"user_id": owner}, project_ref=project_ref, resource=resource, operation="project.link_worker",
+            required_grants=required_grants, surface="application",
+        )
+        return answer.get("ok") is True and answer.get("allowed") is True
 
     @api(method="POST", alias="project_agent_launch_authorize", route="operations",
          peer_callers=("problem-board@1-0",))
@@ -5373,15 +5395,98 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
     ) -> Dict[str, Any]:
         async def owner_cards(owner: str, project_ref: str, resource: str, required_grants: list[str]) -> bool:
-            answer = await (await _automation_access_service(self, request)).project_operation_authorize(
-                {"user_id": owner}, project_ref=project_ref, resource=resource, operation="project.link_worker",
-                required_grants=required_grants, surface="application",
-            )
-            return answer.get("ok") is True and answer.get("allowed") is True
+            return await self._launch_owner_cards(request, owner, project_ref, resource, required_grants)
 
         return await agent_launch_permission(
             self, _payload(data, **kwargs), tenant_project=_runtime_tenant_project(self), owner_cards=owner_cards,
         )
+
+    def _launch_peer_request(self, request: Any) -> Any:
+        if request is not None:
+            return request
+        # The local bundle bridge has a platform actor but no HTTP request. This
+        # carrier supplies OAuth configuration and stores. It carries no credentials.
+        from starlette.requests import Request
+        from .surfaces.oauth_original_exchange_host import configured_issuer
+
+        delegated = _connections_config(self).get("delegated_credentials") or {}
+        issuer = urlsplit(configured_issuer((delegated.get("oauth") or {}).get("issuer")))
+        return Request({
+            "type": "http", "method": "POST", "scheme": issuer.scheme, "path": issuer.path or "/",
+            "root_path": "", "headers": [], "query_string": b"",
+            "server": (issuer.hostname, issuer.port or (443 if issuer.scheme == "https" else 80)),
+        })
+
+    @api(method="POST", alias="project_agent_launch_approve", route="operations",
+         peer_callers=("problem-board@1-0",))
+    async def project_agent_launch_approve(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Decide the new agent's exact machine-attested device request."""
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.routes import (
+            approve_board_launch_device,
+            prepare_board_launch_profile,
+        )
+
+        from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import current_peer_caller_bundle_id
+        from .services.project_membership import project_membership_config
+
+        payload = _payload(data, **kwargs)
+        provider = project_membership_config(self)
+        if not provider.provider_bundle_id or current_peer_caller_bundle_id() != provider.provider_bundle_id:
+            return {"ok": False, "error": "agent_launch_consent_project_host_required", "status": 403}
+        from .surfaces.oauth_original_exchange_host import OriginalExchangeHostingUnavailable
+
+        try:
+            request = self._launch_peer_request(request)
+        except (OriginalExchangeHostingUnavailable, ValueError):
+            return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
+        fields = ("project_ref", "owner_subject", "resource", "machine", "runtime", "runtime_session_id",
+                  "run_request_id", "account_fingerprint", "user_code")
+        if any(not isinstance(payload.get(key), str) or not payload[key] or len(payload[key]) > 512 for key in fields):
+            return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
+
+        async def owner_cards(owner: str, project_ref: str, resource: str, required_grants: list[str]) -> bool:
+            return await self._launch_owner_cards(request, owner, project_ref, resource, required_grants)
+
+        await _bind_delegated_client_request_config(self, request)
+        owner, resource = payload["owner_subject"], payload["resource"]
+        if payload.get("delegated") is True:
+            grant = await agent_launch_permission(
+                self, {**payload, "action": "approve"}, tenant_project=_runtime_tenant_project(self),
+                owner_cards=owner_cards, include_approval_profile=True,
+            )
+            if grant.get("ok") is not True:
+                return grant
+            profile = grant.get("approval_profile")
+            if not isinstance(profile, Mapping) or profile.get("resource") != resource:
+                return {"ok": False, "error": "agent_launch_approval_requires_updated_consent", "status": 409}
+            # The stored grant contains only the catalog-pinned worker grants the
+            # person selected. The live owner Cards and launch grant stood above.
+            principal = {"user_id": owner, "permissions": profile.get("permissions") or []}
+            grant_version = grant["grant_version"]
+        else:
+            required = payload.get("required_grants")
+            if (_protected_lifecycle_actor(self) != owner or not isinstance(required, list)
+                    or not await owner_cards(owner, payload["project_ref"], resource, required)):
+                return {"ok": False, "error": "agent_launch_consent_owner_card_required", "status": 403}
+            principal = _platform_user_payload(self)
+            profile = await prepare_board_launch_profile(request, owner=principal, resource=resource)
+            if profile.get("ok") is not True:
+                return profile
+            grant_version = ""
+        response = await approve_board_launch_device(
+            request, owner=principal, board_bundle=provider.provider_bundle_id, resource=resource,
+            catalog_version=str(profile.get("catalog_version") or ""),
+            **{key: payload[key] for key in fields if key not in ("owner_subject", "resource")},
+        )
+        result = json.loads(response.body)
+        if result.get("ok") is not True:
+            return {"ok": False, "error": result.get("error") or "agent_launch_approval_unavailable",
+                    "status": response.status_code}
+        return {**result, "grant_version": grant_version}
+
+    # ── an attending agent's GitHub token (W371) ────────────────────────────
 
     @api(method="POST", alias="project_owner_github_link_state", route="operations",
          peer_callers=("problem-board@1-0",))
