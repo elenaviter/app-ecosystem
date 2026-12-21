@@ -53,6 +53,8 @@ bundles:
                 visibility: *default_visibility
               project_operation_authorize:
                 visibility: *default_visibility
+              project_agent_launch_consent:
+                visibility: *default_visibility
               delegated_access_update:
                 visibility: *default_visibility
               delegated_access_apply_profile:

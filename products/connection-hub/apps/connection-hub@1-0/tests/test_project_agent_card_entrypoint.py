@@ -106,6 +106,72 @@ def test_the_three_operations_are_csrf_protected_posts():
         assert alias in module.CSRF_PROTECTED_OPERATION_ALIASES
 
 
+def test_board_peer_approves_the_exact_device_with_recorded_consent(monkeypatch):
+    from starlette.responses import JSONResponse
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+
+    module = _entrypoint_module()
+    instance = module.ConnectionHubEntrypoint.__new__(module.ConnectionHubEntrypoint)
+    instance.bundle_props = {
+        "project_membership": {"provider": {"bundle_id": "problem-board@1-0", "operation": "project_membership_resolve"}},
+        "connections": {"delegated_credentials": {"oauth": {"issuer": "https://hub.example/oauth"}}},
+    }
+    instance.runtime_identity = lambda: {"tenant": "tenant", "project": "host"}
+    calls = []
+
+    async def bind_config(_entrypoint, request):
+        assert dict(request.headers) == {}
+        assert request.cookies == {}
+        assert str(request.url) == "https://hub.example/oauth"
+
+    async def permission(_entrypoint, data, *, tenant_project, owner_cards, include_approval_profile):
+        assert tenant_project == ("tenant", "host")
+        assert include_approval_profile and data["action"] == "approve"
+        assert await owner_cards("owner", "work:project:one", "problem_board", ["project.link_worker"])
+        return {
+            "ok": True, "grant_version": "v1",
+            "approval_profile": {"resource": "problem_board", "catalog_version": "c1", "permissions": ["work:relay"]},
+        }
+
+    async def owner_cards(_entrypoint, request, owner, project, resource, grants):
+        assert request.cookies == {}
+        return (owner, project, resource, grants) == ("owner", "work:project:one", "problem_board", ["project.link_worker"])
+
+    async def device(request, **decision):
+        assert dict(request.headers) == {}
+        calls.append(decision)
+        return JSONResponse({"ok": True, "approval": {"actor_principal": "card:earlier", "grant_version": "v0"}})
+
+    monkeypatch.setattr(module, "_bind_delegated_client_request_config", bind_config)
+    monkeypatch.setattr(module, "agent_launch_permission", permission)
+    monkeypatch.setattr(module.ConnectionHubEntrypoint, "_launch_owner_cards", owner_cards)
+    monkeypatch.setattr(routes, "approve_board_launch_device", device)
+    target = {
+        "project_ref": "work:project:one", "machine": "machine-a", "runtime": "codex",
+        "runtime_session_id": "session-one", "run_request_id": "run-one",
+        "account_fingerprint": "selected-account", "user_code": "ABCD-EFGH",
+    }
+    payload = {
+        **target, "owner_subject": "owner", "resource": "problem_board", "delegated": True,
+        "actor_principal": "card:coordinator",
+    }
+
+    with bind_peer_caller_bundle_id("another-bundle"):
+        refused = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert refused["status"] == 403
+    assert calls == []
+
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        approved = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert approved == {"ok": True, "approval": {"actor_principal": "card:earlier", "grant_version": "v0"}}
+    assert calls == [{
+        **target, "owner": {"user_id": "owner", "permissions": ["work:relay"]},
+        "board_bundle": "problem-board@1-0", "resource": "problem_board", "catalog_version": "c1",
+        "actor_principal": "card:coordinator", "grant_version": "v1",
+    }]
+
+
 def test_the_operations_pass_the_person_and_the_body_to_the_project_path(monkeypatch):
     module = _entrypoint_module()
     calls = []

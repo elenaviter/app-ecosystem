@@ -356,6 +356,19 @@ guidance only: provider discovery metadata and provider credentials are never
 copied into the automation grant. The provider resolves the grantor's connected
 account at call time.
 
+## Project agent launch consent
+
+A Project Board administrator selects their own account in Project Settings
+and opens Manage launch consent in Connection Hub. The form grants the
+project's current coordinator permission for the machines, runtime accounts,
+and actions the person chooses. Set the maximum number of concurrent agents
+and, optionally, when the consent expires.
+
+Connection Hub records a new consent version on each save or revoke. The
+project host asks for a decision for a specific machine, runtime account, and
+action. Connection Hub checks the latest consent and the owner's live project
+Cards. The coordinator uses its own Card.
+
 ## Surfaces
 
 - `named_service` (operations) — the whole `connections` contract.
