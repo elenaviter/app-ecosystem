@@ -24,6 +24,23 @@ It also keeps the shared Go build cache under its cap (below). Docker's build ca
 
 A check that could not be made (for example no `curl`) is unknown, never read as down.
 
+### Who fills the disk (W335)
+
+While `disk_low` or `vm_disk_low` is raised, the watch also reads, at most every 10 minutes, the largest temporary
+folders, so a coordinator can ask each owner at once instead of searching by hand (on 16 Dec 2026 the disk fell four
+times in a day, each time to agents' folders under `/private/tmp`).
+
+- **What it lists:** the top-level folders of `/private/tmp`. A Claude Code folder is listed by session scratchpad,
+  `claude-*/s/<id>`, since each belongs to one session. The largest 8 are kept, largest first.
+- **For each:** `path`; `gb`, decimal GB, from `du -k -x -d 1` on `/private/tmp` (one argument, however many folders it holds) and on each `claude-*/s`, all within one 60 s deadline; `last_write`, the
+  newest mtime of the folder and its direct entries; `user`, its POSIX owner; and `agents`, the agent aliases its path
+  or a worktree's `.git` gitdir names (`.../pb/workspaces/<alias>/...`), in the folder or one of its direct entries.
+  An owner that can't be read stays empty.
+- **Where it goes:** the field `temp_folders` of each incident pass record, the last reading in `temp_folders.json`,
+  and the largest three on the `ACTIVE` line of a lower disk band and in the `vm_disk_low` warning.
+- **What it never does:** it is read after the pass's action, so it never delays one; a `du` that times out reads as
+  unknown, never as empty; and it never removes, moves or changes anything. Freeing the space stays the owner's step.
+
 **Every command is bounded.** Each runs in its own process group, its output read through a pipe (a probe needs no
 disk); at its deadline the whole group is killed and the watch waits at most 2 more seconds for it, then goes on (a
 process stuck in the kernel on a full disk can outlive the kill). **Nothing written before the action can stop it:** a
@@ -69,6 +86,8 @@ Under `~/.kdcube/devmain-watch/`:
   no worker session.
 - `state.json`, `warnings.json` and `go_cache.json` (the last Go build cache reading and trim): what the watch remembers between passes.
 - `go_cache_trims.jsonl`: one line per Go build cache trim, in dry-run mode what it would have trimmed.
+- `temp_folders.json`: the last reading of the largest temporary folders and their owners, taken only while the disk
+  is low (above).
 
 On an incident, an action, a recovery or a lower disk band it shows a macOS notification and rewrites `ACTIVE`;
 so it does when a problem appears in an open incident or clears while the incident stays open (a low disk can hold one
@@ -95,4 +114,4 @@ python3 -m unittest discover -s tests
 The tests replay three real outages: expired host-vault certificates, and a Docker VM network hang followed by
 exited app containers and a relay in backoff, and a Docker that hangs (a fake Docker CLI on `PATH` that answers
 `info` and then hangs with a grandchild holding its output, and a restart that runs out of time). They also cover the limits, the window lock, the warning alerts, the Go build cache cap (and that this README and the runtime profile name the same cap) and
-the safe-action set.
+the safe-action set, and that the temporary-folder reading names owners, is bounded and changes nothing.
