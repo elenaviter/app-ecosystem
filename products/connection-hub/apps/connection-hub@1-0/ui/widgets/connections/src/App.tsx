@@ -16,6 +16,7 @@ import { ConnectionEdgesPanel } from './features/identity/ConnectionEdgesPanel';
 import { clearIdentityError, loadConnectionEdges } from './features/identity/identitySlice';
 import { TelegramClaimPage } from './features/identity/TelegramClaimPage';
 import { ActionConfirmationPage, confirmationIdFromLocation } from './features/confirm/ActionConfirmationPage';
+import { AgentLaunchConsentPage } from './features/delegatedAccess/AgentLaunchConsentPage';
 import { TelegramMiniAppLinkPanel } from './features/identity/TelegramMiniAppLinkPanel';
 import { DelegatedToKdcubePanel } from './features/delegatedToKdcube/DelegatedToKdcubePanel';
 import { clearDelegatedToKdcubeError, loadDelegatedToKdcube } from './features/delegatedToKdcube/delegatedToKdcubeSlice';
@@ -30,7 +31,7 @@ import { ProviderConnectionsPanel, type ProviderSummon } from './features/provid
 import { clearProviderConnectionsError, loadProviderConnections } from './features/providerConnections/providerConnectionsSlice';
 import { RemoteMcpPanel } from './features/remoteMcp/RemoteMcpPanel';
 import { FOCUS_PARAM_KEYS } from './features/delegatedAccess/accessCardFocus';
-import { rememberProjectNames } from './features/delegatedAccess/projectNames';
+import { isProjectRef, projectNameFor, rememberProjectNames } from './features/delegatedAccess/projectNames';
 import { clearRemoteMcpError, loadRemoteMcpConnectors } from './features/remoteMcp/remoteMcpSlice';
 import {
   ackConnectionsHubOpen,
@@ -110,6 +111,9 @@ export default function App() {
   const [claimChallengeId] = useState(claimChallengeFromLocation);
   // W1874: ?confirm=<id> is one action a service asks the signed-in person to confirm; the page shows it alone.
   const [confirmationId] = useState(confirmationIdFromLocation);
+  const [launchConsentProject, setLaunchConsentProject] = useState(
+    () => new URLSearchParams(window.location.search).get('agent_launch_project') || '',
+  );
   const [widgetMode] = useState(widgetModeFromLocation);
   const telegramMiniAppMode = widgetMode === 'telegram-miniapp' || widgetMode === 'telegram_miniapp';
   // W1181: a page that shows the device link in its own frame (Project Board's Add a machine dialog) asks, through
@@ -348,6 +352,12 @@ export default function App() {
       const params = command.params;
       // W1150 part 2: the board passes the person's own project names, so project access cards read by name.
       rememberProjectNames(params.project_names);
+      if (isProjectRef(params.agent_launch_project)) {
+        setLaunchConsentProject(params.agent_launch_project);
+        ackConnectionsHubOpen(command, 'applied');
+        return;
+      }
+      setLaunchConsentProject('');
       const tab = tabFromValue(command.tab)
         ?? ((params.pending_agent_grant || params.agent_client_id || params.manual_access_id || params.control_card_id || params.access_id || params.oauth_consent)
           ? 'delegatedAccess'
@@ -463,6 +473,15 @@ export default function App() {
 
   if (confirmationId) {
     return <ActionConfirmationPage confirmationId={confirmationId} />;
+  }
+  if (isProjectRef(launchConsentProject)) {
+    return <AgentLaunchConsentPage key={launchConsentProject} projectRef={launchConsentProject}
+      projectName={projectNameFor(launchConsentProject)} onClose={() => {
+        const url = new URL(window.location.href);
+        url.searchParams.delete('agent_launch_project');
+        window.history.replaceState({}, '', url.toString());
+        setLaunchConsentProject('');
+      }} />;
   }
   if (claimChallengeId) {
     return <TelegramClaimPage challengeId={claimChallengeId} />;

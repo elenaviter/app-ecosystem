@@ -275,6 +275,7 @@ from .surfaces.delegated_gateway import (
 )
 from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
 from .services.durable_authority import ConnectionHubDurableAuthority
+from .services.agent_launch_consent import agent_launch_consent, agent_launch_permission, launch_consent_store
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -4351,6 +4352,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         pg_pool = self.pg_pool or kwargs.get("pg_pool")
         if pg_pool is not None:
             self.pg_pool = pg_pool
+            await launch_consent_store(self, *_runtime_tenant_project(self)).ensure_schema()
         authority_config = _delegated_authority_config(self)
         if authority_config.backend == AUTHORITY_BACKEND_POSTGRESQL:
             if pg_pool is None:
@@ -5352,6 +5354,34 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         return JSONResponse(status_code=404, content={"error": "oauth_route_not_found", "path": path})
 
     # ── an attending agent's GitHub token (W371) ────────────────────────────
+
+    @api(method="POST", alias="project_agent_launch_consent", route="operations", csrf=True,
+         **_api_visibility("project_agent_launch_consent"))
+    async def project_agent_launch_consent(
+        self, data: Optional[Dict[str, Any]] = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        owner = _protected_lifecycle_actor(self)
+        if not owner:
+            return {"ok": False, "error": "agent_launch_consent_requires_person", "status": 403}
+        return await agent_launch_consent(
+            self, _payload(data, **kwargs), owner=owner, tenant_project=_runtime_tenant_project(self),
+        )
+
+    @api(method="POST", alias="project_agent_launch_authorize", route="operations",
+         peer_callers=("problem-board@1-0",))
+    async def project_agent_launch_authorize(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        async def owner_cards(owner: str, project_ref: str, resource: str, required_grants: list[str]) -> bool:
+            answer = await (await _automation_access_service(self, request)).project_operation_authorize(
+                {"user_id": owner}, project_ref=project_ref, resource=resource, operation="project.link_worker",
+                required_grants=required_grants, surface="application",
+            )
+            return answer.get("ok") is True and answer.get("allowed") is True
+
+        return await agent_launch_permission(
+            self, _payload(data, **kwargs), tenant_project=_runtime_tenant_project(self), owner_cards=owner_cards,
+        )
 
     @api(method="POST", alias="project_owner_github_link_state", route="operations",
          peer_callers=("problem-board@1-0",))

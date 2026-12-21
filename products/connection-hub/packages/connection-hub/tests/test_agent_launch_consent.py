@@ -1,0 +1,84 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from datetime import datetime, timezone
+
+import pytest
+
+from connection_hub.delegated_credentials.agent_launch_consent import (
+    AgentLaunchConsentError,
+    AgentLaunchScope,
+    PostgresAgentLaunchConsent,
+)
+
+
+def _scope(**changes):
+    return AgentLaunchScope.from_input({
+        "machines": ["studio"],
+        "accounts": [{"runtime": "codex", "account": "agent@example.test"}],
+        "actions": ["run", "approve", "link"],
+        "capacity": 4,
+        **changes,
+    })
+
+
+def test_scope_is_exact_and_expires_at_its_bound():
+    scope = _scope(expires_at="2030-01-02T00:00:00Z")
+    moment = datetime(2030, 1, 1, tzinfo=timezone.utc)
+    target = {"machine": "studio", "runtime": "codex", "account": "Agent@example.test", "action": "approve", "now": moment}
+    assert scope.permits(**target)
+    assert not scope.permits(**{**target, "machine": "laptop"})
+    assert not scope.permits(**{**target, "runtime": "claude-code"})
+    assert not scope.permits(**{**target, "account": "other@example.test"})
+    assert not scope.permits(**{**target, "action": "stop"})
+    assert not scope.permits(**{**target, "now": scope.expires_at})
+    assert AgentLaunchScope.from_input(scope.to_dict()) == scope
+
+
+def test_scope_requires_explicit_actions_accounts_machines_and_capacity():
+    for fields, reason in [
+        ({"machines": []}, "machines"),
+        ({"accounts": [{"runtime": "codex", "account": ""}]}, "accounts"),
+        ({"actions": ["*"]}, "actions"),
+        ({"capacity": True}, "capacity"),
+        ({"expires_at": "2030-01-02"}, "expiry"),
+    ]:
+        with pytest.raises(AgentLaunchConsentError, match=f"agent_launch_consent_{reason}_invalid"):
+            _scope(**fields)
+
+
+def test_consent_revisions_serialize_and_revocation_survives_restart():
+    dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("requires a disposable PostgreSQL database")
+    import asyncpg
+
+    async def check():
+        pool = await asyncpg.create_pool(dsn)
+        tenant = f"launch_test_{uuid.uuid4().hex[:12]}"
+        store = PostgresAgentLaunchConsent(pool=pool, tenant=tenant, project="test")
+        try:
+            await store.ensure_schema()
+            keys = {"project_ref": "work:project:one", "owner_subject": "owner"}
+            args = {**keys, "scope": _scope(), "expected_revision": 0}
+            replies = await asyncio.gather(store.save(**args), store.save(**args), return_exceptions=True)
+            [saved] = [reply for reply in replies if isinstance(reply, dict)]
+            [conflict] = [reply for reply in replies if isinstance(reply, AgentLaunchConsentError)]
+            assert str(conflict) == "agent_launch_consent_revision_conflict"
+            assert await store.read(**keys) == saved
+            assert await store.read(**{**keys, "owner_subject": "other"}) is None
+            assert await store.read(**{**keys, "project_ref": "work:project:two"}) is None
+            revoked = await store.save(**keys, scope=None, expected_revision=saved["revision"])
+            restarted = PostgresAgentLaunchConsent(pool=pool, tenant=tenant, project="test")
+            assert revoked["scope"] is None
+            assert revoked["grant_id"] != saved["grant_id"]
+            assert revoked["version"] > saved["version"]
+            assert await restarted.read(**keys) == revoked
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(f"DROP SCHEMA IF EXISTS {store._schema} CASCADE")
+            await pool.close()
+
+    asyncio.run(check())

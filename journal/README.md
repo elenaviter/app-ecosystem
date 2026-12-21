@@ -142,6 +142,8 @@ that concern this repository so the history is discoverable from here.
 
 | 2026-10-29 | Staged files keep the owner behind the capability | — |
 
+| 2026-12-21 | Scoped consent for delegated project agent launches | [Connection Hub frontend contract](../docs/connection-hub/frontend/application/README.md#project-agent-launch-consent). |
+
 Entries are listed newest last. The store itself is not public; the
 addresses here are titles, and the decisions that matter to users of this
 repository are always reflected in [`docs/`](../docs/README.md).
