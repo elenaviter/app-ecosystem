@@ -40,6 +40,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
   const [capacity, setCapacity] = useState(1);
   const [expiry, setExpiry] = useState('');
   const [saving, setSaving] = useState(false);
+  const [confirmRevoke, setConfirmRevoke] = useState(false);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -79,6 +80,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
       const reply = await postOp<Reply>(operation, request);
       if (!reply.ok) { setError(message(reply.error)); return; }
       setConsent(reply.consent ?? null);
+      setConfirmRevoke(false);
       setNotice(action === 'grant' ? 'Launch consent saved.' : 'Launch consent revoked.');
     } catch {
       setError(message());
@@ -87,12 +89,21 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
     }
   };
 
+  const revokeControl = consent?.scope && (confirmRevoke
+    ? <span className="revoke-confirm">
+      <span className="revoke-confirm__q">Revoke launch consent?</span>
+      <button type="button" className="btn btn-danger" disabled={saving} onClick={() => void apply('revoke')}>Confirm</button>
+      <button type="button" className="btn btn-ghost" disabled={saving} onClick={() => setConfirmRevoke(false)}>Cancel</button>
+    </span>
+    : <button type="button" className="btn btn-danger" disabled={saving}
+      onClick={() => setConfirmRevoke(true)}>Revoke consent</button>);
+
   return <div className="page claim-page">
     <section className="card claim-card agent-launch-consent">
       <button type="button" className="btn btn-ghost" onClick={onClose}>Back to Connections</button>
       <h1>Delegate agent launches</h1>
       {projectName && <p className="agent-launch-project">{projectName}</p>}
-      {loaded && <p className="agent-launch-status">{consent?.scope ? `Consent version ${consent.version}` : 'No launch consent granted.'}</p>}
+      {loaded && !consent?.scope && <p className="agent-launch-status">No launch consent granted.</p>}
       {loaded && !eligible && <p>Select your KDCube account in the project’s settings to grant consent.</p>}
       {eligible && <form onSubmit={(event) => { event.preventDefault(); void apply('grant'); }}>
         <p>Allow the current coordinator to act within these limits on this project.</p>
@@ -142,14 +153,13 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         </div>
         <div className="agent-launch-actions">
           <button type="submit" className="btn" disabled={saving || !machineIds.length || !actions.length}>Save consent</button>
-          {consent?.scope && <button type="button" className="btn btn-danger" disabled={saving}
-            onClick={() => void apply('revoke')}>Revoke consent</button>}
+          {revokeControl}
         </div>
       </form>}
-      {!eligible && consent?.scope && <button type="button" className="btn btn-danger" disabled={saving}
-        onClick={() => void apply('revoke')}>Revoke consent</button>}
+      {!eligible && revokeControl}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" className="error">{error}</p>}
+      {consent?.scope && <small className="agent-launch-status">Consent version {consent.version}</small>}
     </section>
   </div>;
 }
