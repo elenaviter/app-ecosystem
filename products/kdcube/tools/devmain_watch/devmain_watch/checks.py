@@ -32,6 +32,7 @@ class Config:
     vault_client_cert: Path = Path.home() / ".kdcube/host-vault-identities/demo-tenant__demo-project/host-vault-client.crt"
     docker_backend_log: Path = Path.home() / "Library/Containers/com.docker.docker/Data/log/host/com.docker.backend.log"
     data_volume: Path = Path("/System/Volumes/Data")
+    temp_root: Path = Path("/private/tmp")   # where agents' scratch folders grow (W335)
 
 
 TIMED_OUT = 124       # the command did not finish in time; it and every process it started were killed

@@ -16,6 +16,8 @@ Files under ``--home`` (allow-listed fields only, never log text or values):
                          the watch alerts and still never acts.
 - ``go_cache.json``      the last Go build cache reading and the last trim's time;
 - ``go_cache_trims.jsonl`` one line per Go build cache trim: sizes before and after, exit code, duration.
+- ``temp_folders.json``  the last reading of the largest temporary folders and their owners, taken only while the
+                         disk is low (``disk_low`` or ``vm_disk_low``), at most every ``TEMP_FOLDERS_EVERY_SECONDS``.
 """
 from __future__ import annotations
 
@@ -29,6 +31,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import checks as checks_mod
+from . import space
 from .decide import DISK_BANDS_GIB, GIB, VM_DISK_WARN_GB, Checks, Decision, State, decide, disk_band_lowered
 
 ACTION_COMMANDS = {
@@ -58,6 +61,9 @@ GO_BUILD_PATTERN = r"(^|/)go (build|test|vet|run|install)( |$)"
 # cache only while it compiles, at its start: on 17 Dec 2026 a PM Center viewer had run as `go run` for 3 hours on
 # dev-main, and counting it would have kept the cap from ever trimming.
 GO_BUILD_RECENT_SECONDS = 10 * 60
+# While the disk is low, the largest temporary folders and their owners are read at most this often (one ``du`` over
+# them; W335).
+TEMP_FOLDERS_EVERY_SECONDS = 10 * 60
 # Actions both coordinators hear about before they run, not only after (W129: a Docker Desktop restart also stops the
 # operator's other local stack).
 ANNOUNCED_ACTIONS = {"docker_restart": "about to restart Docker Desktop"}
@@ -191,6 +197,32 @@ def go_cache_reading(observed: Checks, home: Path, *,
     return gb
 
 
+def temp_folders_reading(observed: Checks, decision: Decision, home: Path, *,
+                         measure: Callable[[], Optional[list]]) -> Optional[list]:
+    """The largest temporary folders and their owners (``space.largest_temp_folders``), only while the disk is low
+    (``disk_low`` or ``vm_disk_low``), measured at most every ``TEMP_FOLDERS_EVERY_SECONDS`` and kept in
+    ``temp_folders.json``. Read-only. Taken after the pass's action, so it never delays one; a reading that cannot be
+    saved is still used."""
+    if "disk_low" not in decision.problems and "vm_disk_low" not in decision.warnings:
+        return None
+    path = home / "temp_folders.json"
+    try:
+        last = json.loads(path.read_text())
+        if observed.observed_at - float(last["at"]) < TEMP_FOLDERS_EVERY_SECONDS:
+            return last["folders"]
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    try:
+        folders = measure()
+    except Exception:  # noqa: BLE001 - naming owners is a help; it must never stop the pass
+        folders = None
+    try:
+        save_json(path, {"at": observed.observed_at, "folders": folders})
+    except OSError:
+        pass
+    return folders
+
+
 def _etime_seconds(etime: str) -> Optional[int]:
     """``ps -o etime`` (``[[dd-]hh:]mm:ss``) in seconds; None when it does not parse."""
     days, _, clock = etime.rpartition("-")
@@ -279,8 +311,11 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
              gather: Callable[[checks_mod.Config], Checks] = checks_mod.gather,
              runner: Callable = bounded_runner,
              go_cache: Callable[[], Optional[float]] = checks_mod.go_cache_gb,
-             processes: Callable[[], tuple[int, str]] = process_list) -> Decision:
+             processes: Callable[[], tuple[int, str]] = process_list,
+             temp_folders: Optional[Callable[[], Optional[list]]] = None) -> Decision:
     state_path, active = home / "state.json", home / "ACTIVE"
+    if temp_folders is None:
+        temp_folders = lambda: space.largest_temp_folders(cfg.temp_root)  # noqa: E731
     previous = load_state(state_path)
     observed = gather(cfg)
     observed = dataclasses.replace(observed, go_cache_gb=go_cache_reading(observed, home, measure=go_cache))
@@ -316,6 +351,7 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
                 reason=f"{decision.reason}; {HAND_OFF_ON_TIMEOUT[decision.action]}",
                 state=dataclasses.replace(decision.state, handed_off=True))
 
+    folders = temp_folders_reading(observed, decision, home, measure=temp_folders)
     incident_id = decision.state.incident_id or previous.incident_id
     if incident_id:
         path = home / "incidents" / f"{incident_id}.json"
@@ -326,7 +362,7 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
         record["passes"].append({"observed_at": observed.observed_at, "checks": dataclasses.asdict(observed),
                                  "verdict": decision.verdict, "problems": list(decision.problems),
                                  "warnings": list(decision.warnings), "reason": decision.reason,
-                                 "receipt": receipt})
+                                 "receipt": receipt, "temp_folders": folders})
         record["passes"] = record["passes"][-500:]
         save_json(path, record)
 
@@ -345,6 +381,8 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
                 f"{decision.state.disk_band:.0f} GiB" if deeper and observed.disk_free_gb is not None else "")
         if disk and observed.go_cache_gb is not None:
             disk += f"; Go build cache {observed.go_cache_gb:.1f} GB (go clean -cache: runtime profile, 'After a refresh')"
+        if disk and folders:
+            disk += "; " + space.summary(folders)
         line = (f"{decision.verdict}: {', '.join(decision.problems) or 'recovered'}; {decision.reason}"
                 + (f"; action {receipt['action']} rc={receipt['rc']}" if receipt else "") + disk
                 + (f"; new: {', '.join(appeared)}" if appeared else "")
@@ -368,7 +406,8 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
             details = []
             if "vm_disk_low" in current_warnings and observed.vm_disk_free_gb is not None:
                 details.append(f"Docker's disk {observed.vm_disk_free_gb:.1f} GB free (< {VM_DISK_WARN_GB:.0f} GB, too little "
-                               "for a refresh): reclaim before the next window (runtime profile, 'After a refresh')")
+                               "for a refresh): reclaim before the next window (runtime profile, 'After a refresh')"
+                               + (f"; {space.summary(folders)}" if folders else ""))
             if "window_lock_malformed" in current_warnings:
                 details.append("the WINDOW lock's line is not '<project> <item> <start ISO> <expected-end ISO>'; the "
                                "watch stays observe-only, and takes the lock as ending 4 h after it was written")
