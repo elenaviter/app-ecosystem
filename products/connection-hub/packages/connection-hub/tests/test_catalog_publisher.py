@@ -39,6 +39,9 @@ class _Cache:
     async def read_active(self):
         return self.active
 
+    async def discard_active(self) -> None:
+        self.active = None
+
 
 @pytest.mark.asyncio
 async def test_publication_uses_host_shared_operation_runner(tmp_path):

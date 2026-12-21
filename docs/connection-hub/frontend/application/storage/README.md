@@ -281,6 +281,14 @@ replace it even when the snapshot contains a lexically newer version. Within
 one run, compare-and-set keeps a delayed older publication from replacing a
 newer active catalog. Historical version keys remain immutable by version.
 
+A changed catalog never leaves the previous one serving. Publication drops the
+active row and its check form before it makes the new catalog durable; if that
+drop fails, nothing is published. If installing the new projection then fails,
+publication drops them again and fails; a reader goes to the durable copy,
+which is the new catalog. Before this, a failed install kept the previous
+catalog serving until its residency ran out (300 s by default), a kept answer
+on a guarded surface.
+
 Connection-edge projections use the same live-run boundary and add the
 durable edge store revision. Publications compare revisions within the run;
 authentication reads through to the durable edge under the shared mutation
