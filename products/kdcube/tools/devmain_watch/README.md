@@ -30,12 +30,25 @@ While `disk_low` or `vm_disk_low` is raised, the watch also reads, at most every
 folders, so a coordinator can ask each owner at once instead of searching by hand (on 16 Dec 2026 the disk fell four
 times in a day, each time to agents' folders under `/private/tmp`).
 
-- **What it lists:** the top-level folders of `/private/tmp`. A Claude Code folder is listed by session scratchpad,
-  `claude-*/s/<id>`, since each belongs to one session. The largest 8 are kept, largest first.
-- **For each:** `path`; `gb`, decimal GB, from `du -k -x -d 1` on `/private/tmp` (one argument, however many folders it holds) and on each `claude-*/s`, all within one 60 s deadline; `last_write`, the
-  newest mtime of the folder and its direct entries; `user`, its POSIX owner; and `agents`, the agent aliases its path
-  or a worktree's `.git` gitdir names (`.../pb/workspaces/<alias>/...`), in the folder or one of its direct entries.
-  An owner that can't be read stays empty.
+- **What it lists:** the top-level folders of `/private/tmp`. A Claude Code folder (`claude-<uid>`) is listed by
+  what is inside it: each session scratchpad, `claude-<uid>/s/<id>`, and each other folder (a working folder's task output,
+  `tasks`, `bash-edit-diff`), all sized by one more `du -d 2`. The largest 8 are kept, largest first.
+- **For each:** `path`; `gb`, decimal GB, from `du -k -x -d 1` on `/private/tmp` (one argument, however many folders
+  it holds) and `du -d 2` on each `claude-*`, all within one 60 s deadline; `last_write`, the newest mtime of the
+  folder and its direct entries; `user`, its POSIX owner; and `agents`, the agent aliases it can be traced to, never
+  guessed. An owner that can't be read stays empty.
+- **Who an agent is (W471).** On dev-main every agent runs as one user, so `user` names nobody to ask. An alias comes
+  from, in this order:
+  - **a Claude Code scratchpad:** its `<id>` is derived from its session id (the first 16 hex digits of the
+    session id's SHA-256, as an integer, modulo 10^12). The session folder `claude-<uid>/<cwd slug>/<session id>/`
+    names the session's working folder, as a slug, every character other than a letter or digit turned into `-`.
+    When that slug is a pb workspace's path, under `~/.kdcube/pb/workspaces` or `~/.pb/workspaces`, the workspace
+    folder's name is the agent's alias. The record also carries the scratchpad's `session`;
+  - **a working folder's task output** (`claude-<uid>/<cwd slug>/`), the same way;
+  - **a path or a worktree's `.git` gitdir** that names `.../pb/workspaces/<alias>/`.
+
+  This is Claude Code's own layout, read on 21 Dec 2026, not a documented contract. If it changes, a folder names
+  no agent, never a wrong one. A folder made with `mktemp` names no agent.
 - **Where it goes:** the field `temp_folders` of each incident pass record, the last reading in `temp_folders.json`,
   and the largest three on the `ACTIVE` line of a lower disk band and in the `vm_disk_low` warning.
 - **What it never does:** it is read after the pass's action, so it never delays one; a `du` that times out reads as
