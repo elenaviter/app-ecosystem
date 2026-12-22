@@ -275,7 +275,7 @@ from .surfaces.delegated_gateway import (
 )
 from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
 from .services.durable_authority import ConnectionHubDurableAuthority
-from .services.agent_launch_consent import agent_launch_consent, agent_launch_permission, launch_consent_store, launch_profile_change
+from .services.agent_launch_consent import agent_launch_consent, agent_launch_permission, agent_launch_pool, launch_consent_store, launch_profile_change
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -397,6 +397,7 @@ CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
     "project_owner_github_link_state",
     # Restricted to the authenticated project host.
     "project_agent_launch_authorize",
+    "project_agent_launch_pool",
     "project_agent_launch_approve",
     # W319: read-only, asked by the project host under the person's session.
     "agent_card_shared_with_me",
@@ -5426,6 +5427,14 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         return await agent_launch_permission(
             self, _payload(data, **kwargs), tenant_project=_runtime_tenant_project(self), owner_cards=owner_cards,
         )
+
+    @api(method="POST", alias="project_agent_launch_pool", route="operations",
+         peer_callers=("problem-board@1-0",))
+    async def project_agent_launch_pool(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """W2585: the launch consents in force for the people the project host names; read-only, for that host."""
+        return await agent_launch_pool(self, _payload(data, **kwargs), tenant_project=_runtime_tenant_project(self))
 
     def _launch_peer_request(self, request: Any) -> Any:
         if request is not None:

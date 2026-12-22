@@ -82,3 +82,42 @@ def test_consent_revisions_serialize_and_revocation_survives_restart():
             await pool.close()
 
     asyncio.run(check())
+
+
+def test_the_live_consents_of_several_people_leave_out_the_revoked_the_expired_and_everyone_not_named():
+    dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("requires a disposable PostgreSQL database")
+    import asyncpg
+
+    async def check():
+        pool = await asyncpg.create_pool(dsn)
+        store = PostgresAgentLaunchConsent(pool=pool, tenant=f"launch_test_{uuid.uuid4().hex[:12]}", project="test")
+        one = "work:project:one"
+        try:
+            await store.ensure_schema()
+
+            async def save(owner, project=one, revision=0, **changes):
+                return await store.save(project_ref=project, owner_subject=owner, scope=_scope(**changes),
+                                        expected_revision=revision)
+
+            await save("ana")
+            newest = await save("ana", revision=1, capacity=2)
+            await save("ben")
+            await store.save(project_ref=one, owner_subject="ben", scope=None, expected_revision=1)
+            await save("cleo", expires_at="2999-01-01T00:00:00+00:00")
+            async with pool.acquire() as connection:
+                await connection.execute(
+                    f"""UPDATE {store._table} SET scope = jsonb_set(scope, '{{expires_at}}', '"2020-01-01T00:00:00+00:00"')
+                        WHERE owner_subject='cleo'""")
+            await save("dan")
+            await save("eva", project="work:project:two")
+            live = await store.read_live(project_ref=one, owner_subjects=["ana", "ben", "cleo", "eva", "nobody"])
+            assert live == {"ana": newest}
+            assert await store.read_live(project_ref=one, owner_subjects=[]) == {}
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(f"DROP SCHEMA IF EXISTS {store._schema} CASCADE")
+            await pool.close()
+
+    asyncio.run(check())

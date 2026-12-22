@@ -137,6 +137,24 @@ class PostgresAgentLaunchConsent:
             consent["approval_profile"] = json.loads(profile) if isinstance(profile, str) else profile
         return consent
 
+    async def read_live(self, *, project_ref: str, owner_subjects: list[str]) -> dict[str, dict[str, Any]]:
+        """The consents these people have in force on this project now, by person. One revoked or expired is left out."""
+        async with self._pool.acquire() as connection:
+            rows = await connection.fetch(
+                f"""SELECT DISTINCT ON (owner_subject) owner_subject, grant_id, revision, scope, recorded_at, version_tick
+                    FROM {self._table} WHERE project_ref=$1 AND owner_subject = ANY($2::text[])
+                    ORDER BY owner_subject, revision DESC""", project_ref, owner_subjects,
+            )
+        now, live = datetime.now(timezone.utc), {}
+        for row in rows:
+            consent = _grant_view(row)
+            if consent["scope"] is None:
+                continue
+            scope = AgentLaunchScope.from_input(consent["scope"])
+            if scope.expires_at is None or now < scope.expires_at:
+                live[row["owner_subject"]] = consent
+        return live
+
     async def save(
         self, *, project_ref: str, owner_subject: str, scope: AgentLaunchScope | None, expected_revision: int,
         approval_profile: Mapping[str, Any] | None = None,
