@@ -167,6 +167,17 @@ def _serves_after(entry: Any, receipt: Mapping[str, Any]) -> bool:
                 and change_digest(authority.to_dict()) == receipt["change_digest"])
 
 
+# What a key renewal's transaction may carry beside the Card: the new key's own row, bound to it.
+_RENEWAL_EFFECTS = frozenset({"handle_binding"})
+
+
+def _transaction_only_renews(held: CardAuthority | None, saved: CardAuthority, effects: Any, *, now: Any) -> bool:
+    """``only_renews`` for a Card saved by a transaction, whose effects may change more than the Card says."""
+    if held is None or any(effect.get("kind") not in _RENEWAL_EFFECTS for effect in effects or ()):
+        return False
+    return only_renews(held, saved, now=int(now.timestamp() if isinstance(now, datetime) else now))
+
+
 def transaction_mutation_id(transaction_id: str) -> str:
     """The serving mutation id of one staged transaction: stable across its retries."""
 
@@ -803,7 +814,8 @@ class DelegatedCardService:
                         await self._mark_transaction_updating(
                             access_id=access_id, mutation_id=mutation_id,
                             expected_revision=int(original.card_revision) if original is not None else 0,
-                            card_kind=candidate.card_kind)
+                            card_kind=candidate.card_kind,
+                            renewed=_transaction_only_renews(original, candidate, effects, now=now))
                     except Exception as exc:
                         raise CardServingUnavailable("serving_state_unavailable", access_id=access_id) from exc
                 # W578: a staged write that ADDS a connected account holds its mark
@@ -907,6 +919,7 @@ class DelegatedCardService:
                         await self._cache.commit_projection(
                             authority, mutation_id=mutation_id,
                             ttl_seconds=authority_projection_ttl(authority, moment),
+                            renewed=await self._decided_only_renews(decided, authority, moment=moment),
                         )
                         await self._index(authority=authority, subject_hash=subject_hash, moment=moment)
                 except Exception as exc:
@@ -1356,9 +1369,24 @@ class DelegatedCardService:
         """The hosting composition's idempotent ``apply(kind, key, payload, *, transaction_id)``."""
         self._effect_applier = applier
 
+    async def _decided_only_renews(self, receipt: Mapping[str, Any], saved: CardAuthority, *, moment: int) -> bool:
+        """Whether a committed transaction only renewed its Card's key (W2538: a renewal is not announced).
+
+        It reads the one revision the transaction replaced. When that can't be read, the save counts as a change.
+        """
+        before = receipt.get("before")
+        if not before:
+            return False
+        try:
+            held = await self._store.read_revision(
+                subject_hash=receipt["subject_hash"], access_id=saved.access_id, revision_name=before["revision_name"])
+        except Exception:  # noqa: BLE001 - announcing once too often does no harm; a missed change would
+            return False
+        return _transaction_only_renews(held, saved, receipt.get("effects"), now=moment)
+
     async def _mark_transaction_updating(self, *, access_id: str, mutation_id: str, expected_revision: int,
                                          committing: Mapping[str, Any] | None = None,
-                                         card_kind: str | None = None) -> None:
+                                         card_kind: str | None = None, renewed: bool = False) -> None:
         """Mark updating, or keep the marker this same transaction already holds.
 
         When ``committing`` (the prepared receipt of a recorded COMMITTED), a
@@ -1369,7 +1397,7 @@ class DelegatedCardService:
 
         try:
             await self._mark_updating(access_id=access_id, mutation_id=mutation_id,
-                                      expected_revision=expected_revision, card_kind=card_kind)
+                                      expected_revision=expected_revision, card_kind=card_kind, renewed=renewed)
         except CardConflict:
             entry = await self._cache.read(access_id)
             if entry is not None and entry.is_updating and entry.mutation_id == mutation_id:
