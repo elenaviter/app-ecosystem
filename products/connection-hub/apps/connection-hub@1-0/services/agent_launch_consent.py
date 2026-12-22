@@ -51,8 +51,11 @@ async def agent_launch_consent(
             ))
             if action == "read":
                 eligible = eligibility.get("ok") is True and eligibility.get("owner_subject") == owner
+                # W2579: the board names the agents that hold the launch places now, shown beside the number
+                in_use = eligibility.get("in_use") if eligible and isinstance(eligibility.get("in_use"), list) else None
                 return {"ok": True, "consent": await store.read(project_ref=project_ref, owner_subject=owner),
-                        "eligible": eligible, "machines": eligibility.get("machines", []) if eligible else []}
+                        "eligible": eligible, "machines": eligibility.get("machines", []) if eligible else [],
+                        **({"in_use": in_use} if in_use is not None else {})}
             if eligibility.get("ok") is not True or eligibility.get("owner_subject") != owner:
                 return _refused("agent_launch_consent_selected_owner_required", 403)
             if scope is not None and "approve" in scope.actions:

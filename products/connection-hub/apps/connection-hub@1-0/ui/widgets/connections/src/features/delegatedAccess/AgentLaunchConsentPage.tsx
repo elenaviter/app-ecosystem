@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { postOp } from '../../api/client';
+import { placesInUse, type Place } from './launchPlaces';
 
 const operation = 'project_agent_launch_consent';
 const actionLabels = { run: 'Start agents', approve: 'Approve agent Cards', link: 'Add agents to the project' };
@@ -9,7 +10,8 @@ type Account = { runtime: 'claude-code' | 'codex'; account: string };
 type Scope = { machines: string[]; accounts: Account[]; actions: Action[]; capacity: number; expires_at: string | null };
 type Consent = { revision: number; version: string; scope: Scope | null };
 type Machine = { host_id: string; label: string };
-type Reply = { ok: boolean; consent?: Consent | null; eligible?: boolean; machines?: Machine[]; error?: string };
+type Reply = { ok: boolean; consent?: Consent | null; eligible?: boolean; machines?: Machine[]; in_use?: Place[]; error?: string };
+
 
 function localExpiry(value: string | null): string {
   if (!value) return '';
@@ -34,6 +36,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
   const [loaded, setLoaded] = useState(false);
   const [eligible, setEligible] = useState(false);
   const [machines, setMachines] = useState<Machine[]>([]);
+  const [places, setPlaces] = useState<Place[] | null>(null);
   const [consent, setConsent] = useState<Consent | null>(null);
   const [machineIds, setMachineIds] = useState<string[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([{ runtime: 'codex', account: '' }]);
@@ -55,6 +58,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         setConsent(reply.consent ?? null);
         setEligible(reply.eligible === true);
         setMachines(reply.machines || []);
+        setPlaces(Array.isArray(reply.in_use) ? reply.in_use : null);
         setMachineIds(scope?.machines.filter((id) => reply.machines?.some((machine) => machine.host_id === id)) ?? []);
         setAccounts(scope?.accounts ?? [{ runtime: 'codex', account: '' }]);
         setActions(scope?.actions ?? []);
@@ -71,7 +75,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
     accounts.some(({ account }) => !account.trim()) && 'a runtime account email for each row',
     !actions.length && 'an action',
     (!Number.isInteger(capacity) || (capacity ?? 0) < 1 || (capacity ?? 0) > 2147483647)
-      && 'a maximum number of concurrent agents of at least 1',
+      && 'how many agents the coordinator may have running for you at once (at least 1)',
   ].filter(Boolean) as string[];
   const missingMessage = `Required to save: ${missing.join(', ')}.`;
 
@@ -162,9 +166,14 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
           </label>)}</div>
         </fieldset>
         <div className="agent-launch-limits">
-          <label>Maximum concurrent agents
+          <label>Agents the coordinator may have running for you at once
             <input type="number" min={1} max={2147483647} step={1} required value={capacity ?? ''}
+              aria-describedby="agent-launch-capacity-help"
               disabled={saving} onChange={(event) => setCapacity(event.target.value === '' ? null : event.target.valueAsNumber)} />
+            <small id="agent-launch-capacity-help">
+              Counts every agent the coordinator started for you from the board that still runs, and a start whose
+              sign-in is still open. {placesInUse(places, capacity)}
+            </small>
           </label>
           <label>Expires at (optional, local time)
             <input type="datetime-local" value={expiry} disabled={saving} onChange={(event) => setExpiry(event.target.value)} />
