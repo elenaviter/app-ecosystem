@@ -319,6 +319,43 @@ def test_delegated_approve_in_process_reads_the_active_catalog(monkeypatch):
     assert built == [("tenant", "host")]
 
 
+def test_the_carrier_carries_the_serving_process_app(monkeypatch):
+    """W2437: the carrier's ``request.app`` is the app of the process it runs in.
+
+    What chat-proc installed on its app (here the serving readers) is what the
+    approve reads, so nothing is built for the carrier.
+    """
+    import sys
+    from starlette.datastructures import State
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials import serving
+
+    class Catalog:
+        async def resolve_active(self):
+            return SimpleNamespace(version="c1")
+
+    state = State()
+    setattr(state, serving.SERVING_RESOLVERS_ATTR, serving.DelegatedServingResolvers(catalog=Catalog(), cards=None))
+    app = SimpleNamespace(state=state)
+    monkeypatch.setitem(sys.modules, "kdcube_ai_app.apps.chat.proc.web_app", SimpleNamespace(app=app))
+
+    instance, payload, built = _in_process_launch_setup(monkeypatch, catalog_version="c9")
+    seen = []
+    original = instance._launch_peer_request
+
+    def carrier(request):
+        made = original(request)
+        seen.append(made.app)
+        return made
+
+    instance._launch_peer_request = carrier
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert seen == [app]
+    assert answer == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
+    assert built == []
+
+
 def test_delegated_approve_in_process_refuses_a_changed_catalog(monkeypatch):
     from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
 

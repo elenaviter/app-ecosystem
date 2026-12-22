@@ -3355,6 +3355,23 @@ def _removed_outside_control(payload: Mapping[str, Any]) -> Optional[Dict[str, D
     return out
 
 
+# The web apps that serve bundles in a KDCube process, the processor first. Read from
+# ``sys.modules`` only: a module this process did not load is never imported here.
+_SERVING_APP_MODULES = ("kdcube_ai_app.apps.chat.proc.web_app", "kdcube_ai_app.apps.chat.ingress.web_app")
+
+
+def _serving_process_app() -> Any:
+    """The web app of the process this code runs in, for an in-process carrier (W2437)."""
+    import sys
+    from starlette.datastructures import State
+
+    for name in _SERVING_APP_MODULES:
+        app = getattr(sys.modules.get(name), "app", None)
+        if isinstance(getattr(app, "state", None), State):
+            return app
+    return SimpleNamespace(state=State())
+
+
 def _runtime_tenant_project(entrypoint: Any) -> tuple[str, str]:
     ident = entrypoint.runtime_identity()
     tenant = str(ident.get("tenant") or "default").strip()
@@ -5415,11 +5432,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return request
         # The local bundle bridge has a platform actor but no HTTP request. This
         # carrier supplies OAuth configuration and stores. It carries no credentials.
-        # W2437: the OAuth helpers read ``request.app.state``, and Starlette's
-        # ``Request.app`` is ``scope["app"]``, so the carrier names an app with an
-        # empty state: each bound service reads as absent and the helpers take
-        # their per-request fallbacks, as for an HTTP request that bound none.
-        from starlette.datastructures import State
+        # W2437: the OAuth helpers read ``request.app.state`` for the services the
+        # serving process installed (the delegated serving readers, the stores), and
+        # Starlette's ``Request.app`` is ``scope["app"]``. The carrier names the app
+        # of the process it runs in, so every such read finds what a real request
+        # finds; only a process without one gets an empty state.
         from starlette.requests import Request
         from .surfaces.oauth_original_exchange_host import configured_issuer
 
@@ -5427,7 +5444,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         issuer = urlsplit(configured_issuer((delegated.get("oauth") or {}).get("issuer")))
         return Request({
             "type": "http", "method": "POST", "scheme": issuer.scheme, "path": issuer.path or "/",
-            "root_path": "", "headers": [], "query_string": b"", "app": SimpleNamespace(state=State()),
+            "root_path": "", "headers": [], "query_string": b"", "app": _serving_process_app(),
             "server": (issuer.hostname, issuer.port or (443 if issuer.scheme == "https" else 80)),
         })
 
