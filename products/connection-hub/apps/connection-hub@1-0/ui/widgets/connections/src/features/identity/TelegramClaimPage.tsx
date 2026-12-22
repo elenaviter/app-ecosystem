@@ -188,11 +188,6 @@ export function TelegramClaimPage({ challengeId }: TelegramClaimPageProps) {
                 {kdcubeUserId ? <div className="account-sub">KDCube user id: {kdcubeUserId}</div> : null}
               </div>
             </div>
-            {telegramChallenge?.replaces?.length ? (
-              <div className="notice warning">
-                This replaces {telegramChallenge.replaces.filter(Boolean).join(', ') || 'the Telegram account linked now'}.
-              </div>
-            ) : null}
             <div className="notice">
               After linking, KDCube can recognize the same person when requests
               arrive from this Telegram account. Select exactly what Telegram

@@ -674,8 +674,6 @@ export interface ConnectionEdgeChallengeResult {
   platform_claim_url?: string;
   edge?: ConnectionEdge;
   delegation_options?: DelegationGrantOption[];
-  /** The names of the person's earlier accounts of this provider that this one would replace. */
-  replaces?: string[];
   error?: string;
   message?: string;
 }

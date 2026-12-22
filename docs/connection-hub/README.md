@@ -85,7 +85,6 @@ The package contracts are:
 - [Protect KDCube management on macOS with user presence](macos-user-presence-helper.md)
 - [Connection Hub architecture and semantic requirements](connection-hub-architecture.md)
 - [Delegated authority and admission](package/delegated-authority-and-admission.md)
-- [Connecting an account from the application: the person confirms last](edge-challenge-confirm-last.md)
 - [Identity provider-subject lookup, service-only](identity-provider-subject-lookup.md) (W609: which Telegram account a platform user linked)
 - [Action confirmation, service-only](action-confirmation.md): one named person approves or denies a few sentences on their own device
 - [Project operation for a proven person, service-only](project-operation-for-person.md) (W615: a Telegram reply decided by its sender's own Cards)

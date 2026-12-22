@@ -371,57 +371,6 @@ paths:
         "200":
           description: Claimed challenge, connection edge, and principal envelope.
 
-  /bundles/{tenant}/{project}/{bundle_id}/operations/connection_edge_challenge_answer:
-    post:
-      tags: [Connection Edges]
-      summary: Report which provider account answered a user's own challenge.
-      description: >
-        Server to server. A registered admission service whose resources name
-        urn:kdcube:identity:provider-claim:<provider> runs the provider's bot and
-        reports the account's answer with a signed, one-use service_proof over
-        every field. offer changes nothing, claim puts the account on the
-        challenge once, refuse ends it, and disconnect removes the edge this
-        challenge made. It never creates a connection edge.
-      operationId: connection_edge_challenge_answer
-      x-kdcube-result-alias: connection_edge_challenge_answer
-      parameters:
-        - $ref: "#/components/parameters/Tenant"
-        - $ref: "#/components/parameters/Project"
-        - $ref: "#/components/parameters/BundleId"
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ConnectionEdgeChallengeAnswerEnvelope"
-      responses:
-        "200":
-          description: Whether the answer was taken, and the challenge status.
-
-  /bundles/{tenant}/{project}/{bundle_id}/operations/connection_edge_challenge_confirm:
-    post:
-      tags: [Connection Edges]
-      summary: Connect or refuse the account that claimed the current user's own challenge.
-      description: >
-        Authenticated route, only for a challenge created with
-        data.confirm_last=true, and only for the platform user who created it.
-        The provider account has claimed the challenge, which connected nothing.
-        data.accept=true connects it and replaces that user's earlier account of
-        the same provider; data.accept=false ends the challenge.
-      operationId: connection_edge_challenge_confirm
-      x-kdcube-result-alias: connection_edge_challenge_confirm
-      parameters:
-        - $ref: "#/components/parameters/Tenant"
-        - $ref: "#/components/parameters/Project"
-        - $ref: "#/components/parameters/BundleId"
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ConnectionEdgeChallengeStatusEnvelope"
-      responses:
-        "200":
-          description: The challenge, and the connection edge when accepted.
-
   /bundles/{tenant}/{project}/{bundle_id}/operations/connection_edge_challenge_status:
     post:
       tags: [Connection Edges]
@@ -2597,39 +2546,6 @@ components:
                   type: string
                   enum: [telegram]
                   default: telegram
-                confirm_last:
-                  type: boolean
-                  default: false
-                  description: >
-                    The provider account only claims the challenge; its creator
-                    connects it with connection_edge_challenge_confirm.
-    ConnectionEdgeChallengeAnswerEnvelope:
-      allOf:
-        - $ref: "#/components/schemas/Envelope"
-        - type: object
-          properties:
-            data:
-              type: object
-              required: [action, challenge_id, provider, provider_subject, authority_id, label, service_proof]
-              properties:
-                action:
-                  type: string
-                  enum: [offer, claim, refuse, disconnect]
-                challenge_id:
-                  type: string
-                provider:
-                  type: string
-                provider_subject:
-                  type: string
-                authority_id:
-                  type: string
-                  description: The configured authenticator authority of the reporting bot.
-                label:
-                  type: string
-                  description: The account's name as its user sees it.
-                service_proof:
-                  type: object
-                  required: [service_id, timestamp, nonce, signature]
     ConnectionEdgeChallengeStatusEnvelope:
       allOf:
         - $ref: "#/components/schemas/Envelope"
@@ -2644,9 +2560,6 @@ components:
                 confirmed:
                   type: boolean
                   description: Required only by connection_edge_challenge_claim.
-                accept:
-                  type: boolean
-                  description: Required only by connection_edge_challenge_confirm.
     StartOAuthRequestEnvelope:
       allOf:
         - $ref: "#/components/schemas/Envelope"
