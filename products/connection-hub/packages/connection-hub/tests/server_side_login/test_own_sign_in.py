@@ -362,7 +362,7 @@ async def test_a_listed_provider_goes_straight_to_that_provider():
     redirect = await flow.begin_login("/", identity_provider="LinkedIn")
     query = parse_qs(urlsplit(redirect.redirect_url).query)
     assert query["identity_provider"] == ["LinkedIn"]
-    assert "prompt" not in query
+    assert query["prompt"] == ["select_account"], "the provider is asked to let the person choose the account"
     assert query["code_challenge_method"] == ["S256"] and query["state"] == [redirect.attempt.state]
     plain = parse_qs(urlsplit((await flow.begin_login("/")).redirect_url).query)
     assert "identity_provider" not in plain and plain["prompt"] == ["select_account"]

@@ -221,9 +221,9 @@ class OidcCodeFlow:
             if not self.allows_identity_provider(provider):
                 raise UpstreamRejected("identity_provider_unknown", "this sign-in provider is not offered here")
             # The issuer sends the browser straight to that provider: its own page never shows.
+            # A fixed ``prompt`` stays: the issuer forwards it, and without ``select_account`` a provider such as
+            # Google signs in, unasked, with the account the browser already has.
             params["identity_provider"] = provider
-            # A provider's own account chooser replaces the issuer's.
-            params.pop("prompt", None)
         separator = "&" if "?" in endpoints.authorization_endpoint else "?"
         return f"{endpoints.authorization_endpoint}{separator}{urlencode(params)}"
 
