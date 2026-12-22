@@ -178,8 +178,12 @@ def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch)
     The Hub builds a carrier request, and the SDK's ``approve_board_launch_device``
     reads the device store through ``request.app.state``. A carrier without
     ``scope["app"]`` raised ``KeyError('app')`` there, which the board reported as
-    ``connection_hub_unavailable``. Here the real SDK function runs, and only the
-    store at its end is a fake: a recorded approval replays.
+    ``connection_hub_unavailable``. Here the real SDK function and the real
+    ``get_grant_store`` run with the PostgreSQL authority (dev-main's and aipb.io's):
+    the Hub's request binding puts the resolved grant store on ``request.state``
+    (``_bind_delegated_client_request_config``), so the SDK takes that bound store and
+    never refuses with ``postgresql_store_not_bound``. Only the device store at the
+    end is a fake: a recorded approval replays.
     """
     from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
     from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import device
@@ -193,8 +197,12 @@ def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch)
     instance.runtime_identity = lambda: {"tenant": "tenant", "project": "host"}
     seen = []
 
+    bound = SimpleNamespace(redis=object())
+
     async def bind_config(_entrypoint, request):
-        return None
+        # What the real binding sets for this request, with Redis present.
+        request.state.oauth_authority_backend = "postgresql"
+        request.state.oauth_grant_store = bound
 
     async def permission(_entrypoint, data, *, tenant_project, owner_cards, include_approval_profile):
         return {
@@ -210,16 +218,15 @@ def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch)
             seen.append(receipt)
             return {"actor_principal": "card:coordinator", "grant_version": "v1"}
 
-    def grant_store(request):
-        assert request.app.state is not None
-        return SimpleNamespace(redis=object())
-
     monkeypatch.setattr(module, "_bind_delegated_client_request_config", bind_config)
     monkeypatch.setattr(module, "agent_launch_permission", permission)
     monkeypatch.setattr(module.ConnectionHubEntrypoint, "_launch_owner_cards", owner_cards)
-    monkeypatch.setattr(device, "get_grant_store", grant_store)
     monkeypatch.setattr(device, "oauth_tenant_project", lambda request: ("tenant", "host"))
-    monkeypatch.setattr(device, "DeviceGrantStore", lambda redis, tenant, project: Store())
+    def device_store(redis, tenant, project):
+        assert redis is bound.redis and (tenant, project) == ("tenant", "host")
+        return Store()
+
+    monkeypatch.setattr(device, "DeviceGrantStore", device_store)
     payload = {
         "project_ref": "work:project:one", "machine": "machine-a", "runtime": "codex",
         "runtime_session_id": "session-one", "run_request_id": "run-one",
