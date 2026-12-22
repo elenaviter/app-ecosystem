@@ -35,6 +35,8 @@ bundles:
                 visibility: *default_visibility
               connection_edge_challenge_claim:
                 visibility: *default_visibility
+              connection_edge_challenge_answer:
+                visibility: *default_visibility
               connection_edge_challenge_confirm:
                 visibility: *default_visibility
               connection_edge_challenge_status:
@@ -1764,6 +1766,9 @@ bundles:
                 resources:
                 - "urn:kdcube:identity:provider-subject:telegram"
                 - "urn:kdcube:project-operation:telegram"
+                # Its bot reports which Telegram account answered a person's own link
+                # code (connection_edge_challenge_answer); that person still confirms.
+                - "urn:kdcube:identity:provider-claim:telegram"
                 # W1874: it asks the project's owner to confirm a Reveal on their
                 # own device (action_confirmation_create and _poll); Hub issues nothing.
                 - "urn:kdcube:action-confirmation"

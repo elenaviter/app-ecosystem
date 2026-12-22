@@ -574,11 +574,11 @@ class ConnectionEdgeStore:
         """The provider account's side of a ``confirm_last`` code; nothing here connects anything.
 
         ``offer`` only reads whose account the code belongs to. ``claim`` puts the account on the code, once.
-        ``refuse`` ends the code.
+        ``refuse`` ends the code. ``disconnect`` undoes the connection this very code made, at any time later.
         """
         cid, provider, subject = _clean(challenge_id), _clean(provider).lower(), _clean(provider_subject)
-        if action not in {"offer", "claim", "refuse"}:
-            raise ValueError("action must be offer, claim or refuse")
+        if action not in {"offer", "claim", "refuse", "disconnect"}:
+            raise ValueError("action must be offer, claim, refuse or disconnect")
         if not cid or not provider or not subject:
             raise ValueError("challenge_id, provider and provider_subject are required")
         data = self._read_challenges()
@@ -587,7 +587,13 @@ class ConnectionEdgeStore:
             return {"ok": False, "error": "connection_edge_challenge_not_found"}
         now = _now()
         target_user = _clean(challenge.get("target_user_id"))
-        repeated = challenge.get("status") == "claimed" and _clean(challenge.get("provider_subject")) == subject
+        same_account = _clean(challenge.get("provider_subject")) == subject
+        if action == "disconnect":
+            if challenge.get("status") != "completed" or not same_account:
+                return {"ok": False, "error": "connection_edge_challenge_not_completed"}
+            removed = self.remove_edge(from_provider=provider, from_subject=subject, target_user_id=target_user)
+            return {"ok": True, "status": "disconnected"} if removed.get("ok") else removed
+        repeated = challenge.get("status") == "claimed" and same_account
         if int(challenge.get("expires_at") or 0) < now:
             return {"ok": False, "error": "connection_edge_challenge_expired"}
         if challenge.get("status") != "pending" and not (repeated and action == "claim"):

@@ -1,6 +1,8 @@
 """A person's own code: the provider account claims it, and only that person, signed in, connects it."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from connection_hub.hub import edges as edges_module
@@ -72,6 +74,26 @@ def test_nothing_is_confirmed_before_a_claim_or_after_the_end(store, monkeypatch
     assert store.get_edge_challenge(challenge_id=code)["status"] == "expired"
     ended = store.confirm_claimed_challenge(challenge_id=code, target_user_id="user-a", accept=True)
     assert ended["error"] == "connection_edge_challenge_expired" and _subjects(store) == []
+
+
+def test_the_account_itself_undoes_only_the_connection_its_code_made(store):
+    code = _code(store)
+    _answer(store, code, "claim")
+    assert _answer(store, code, "disconnect")["error"] == "connection_edge_challenge_not_completed"
+    store.confirm_claimed_challenge(challenge_id=code, target_user_id="user-a", accept=True)
+    assert _answer(store, code, "disconnect", subject="200")["error"] == "connection_edge_challenge_not_completed"
+    assert _subjects(store) == ["100"]
+    assert _answer(store, code, "disconnect")["ok"] and _subjects(store) == []
+    # the same account, connected to somebody else later: the old message's button doesn't reach that
+    store.upsert_edge(from_provider="telegram", from_subject="100", to_user_id="user-b")
+    assert _answer(store, code, "disconnect")["error"] == "connection_edge_belongs_to_another_principal"
+    assert _subjects(store, "user-b") == ["100"]
+
+
+def test_the_code_fits_a_telegram_link(store):
+    # Telegram allows 64 characters after ``start=``, of these kinds only
+    for _ in range(50):
+        assert re.fullmatch(r"[A-Za-z0-9_-]{16,50}", _code(store))
 
 
 def test_a_proof_from_the_provider_alone_never_completes_such_a_code(store):
