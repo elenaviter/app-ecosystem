@@ -5415,6 +5415,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return request
         # The local bundle bridge has a platform actor but no HTTP request. This
         # carrier supplies OAuth configuration and stores. It carries no credentials.
+        # W2437: the OAuth helpers read ``request.app.state``, and Starlette's
+        # ``Request.app`` is ``scope["app"]``, so the carrier names an app with an
+        # empty state: each bound service reads as absent and the helpers take
+        # their per-request fallbacks, as for an HTTP request that bound none.
+        from starlette.datastructures import State
         from starlette.requests import Request
         from .surfaces.oauth_original_exchange_host import configured_issuer
 
@@ -5422,7 +5427,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         issuer = urlsplit(configured_issuer((delegated.get("oauth") or {}).get("issuer")))
         return Request({
             "type": "http", "method": "POST", "scheme": issuer.scheme, "path": issuer.path or "/",
-            "root_path": "", "headers": [], "query_string": b"",
+            "root_path": "", "headers": [], "query_string": b"", "app": SimpleNamespace(state=State()),
             "server": (issuer.hostname, issuer.port or (443 if issuer.scheme == "https" else 80)),
         })
 

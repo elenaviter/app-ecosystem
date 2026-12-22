@@ -172,6 +172,76 @@ def test_board_peer_approves_the_exact_device_with_recorded_consent(monkeypatch)
     }]
 
 
+def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch):
+    """W2437: the board calls the Hub in-process, with no HTTP request.
+
+    The Hub builds a carrier request, and the SDK's ``approve_board_launch_device``
+    reads the device store through ``request.app.state``. A carrier without
+    ``scope["app"]`` raised ``KeyError('app')`` there, which the board reported as
+    ``connection_hub_unavailable``. Here the real SDK function and the real
+    ``get_grant_store`` run with the PostgreSQL authority (dev-main's and aipb.io's):
+    the Hub's request binding puts the resolved grant store on ``request.state``
+    (``_bind_delegated_client_request_config``), so the SDK takes that bound store and
+    never refuses with ``postgresql_store_not_bound``. Only the device store at the
+    end is a fake: a recorded approval replays.
+    """
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import device
+
+    module = _entrypoint_module()
+    instance = module.ConnectionHubEntrypoint.__new__(module.ConnectionHubEntrypoint)
+    instance.bundle_props = {
+        "project_membership": {"provider": {"bundle_id": "problem-board@1-0", "operation": "project_membership_resolve"}},
+        "connections": {"delegated_credentials": {"oauth": {"issuer": "https://hub.example/oauth"}}},
+    }
+    instance.runtime_identity = lambda: {"tenant": "tenant", "project": "host"}
+    seen = []
+
+    bound = SimpleNamespace(redis=object())
+
+    async def bind_config(_entrypoint, request):
+        # What the real binding sets for this request, with Redis present.
+        request.state.oauth_authority_backend = "postgresql"
+        request.state.oauth_grant_store = bound
+
+    async def permission(_entrypoint, data, *, tenant_project, owner_cards, include_approval_profile):
+        return {
+            "ok": True, "grant_version": "v1",
+            "approval_profile": {"resource": "problem_board", "catalog_version": "c1", "permissions": ["work:relay"]},
+        }
+
+    async def owner_cards(_entrypoint, request, owner, project, resource, grants):
+        return True
+
+    class Store:
+        async def approval_receipt(self, receipt):
+            seen.append(receipt)
+            return {"actor_principal": "card:coordinator", "grant_version": "v1"}
+
+    monkeypatch.setattr(module, "_bind_delegated_client_request_config", bind_config)
+    monkeypatch.setattr(module, "agent_launch_permission", permission)
+    monkeypatch.setattr(module.ConnectionHubEntrypoint, "_launch_owner_cards", owner_cards)
+    monkeypatch.setattr(device, "oauth_tenant_project", lambda request: ("tenant", "host"))
+    def device_store(redis, tenant, project):
+        assert redis is bound.redis and (tenant, project) == ("tenant", "host")
+        return Store()
+
+    monkeypatch.setattr(device, "DeviceGrantStore", device_store)
+    payload = {
+        "project_ref": "work:project:one", "machine": "machine-a", "runtime": "codex",
+        "runtime_session_id": "session-one", "run_request_id": "run-one",
+        "account_fingerprint": "selected-account", "user_code": "ABCD-EFGH",
+        "owner_subject": "owner", "resource": "problem_board", "delegated": True,
+        "actor_principal": "card:coordinator",
+    }
+
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert answer["ok"] is True and answer["state"] == "approved" and answer["replayed"] is True
+    assert answer["approval"] == {"actor_principal": "card:coordinator", "grant_version": "v1"}
+    assert len(seen) == 1
+
+
 def test_the_operations_pass_the_person_and_the_body_to_the_project_path(monkeypatch):
     module = _entrypoint_module()
     calls = []
