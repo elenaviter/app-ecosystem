@@ -5469,7 +5469,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if resolvers is None:
             tenant, project = _runtime_tenant_project(self)
             resolvers = await build_delegated_serving_resolvers(
-                redis=getattr(self, "redis", None), tenant=tenant, project=project,
+                redis=getattr(self, "redis", None) or get_async_redis_client(get_settings().REDIS_URL),
+                tenant=tenant, project=project,
             )
             if resolvers is None:
                 return
