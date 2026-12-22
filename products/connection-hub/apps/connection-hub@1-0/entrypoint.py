@@ -1033,7 +1033,7 @@ def _protected_lifecycle_actor(entrypoint: Any) -> str:
     if not isinstance(authority, Mapping) or user_type not in ("registered", "privileged"):
         return ""
     if (str(getattr(user, "username", "") or "").startswith("integration:")
-            # W2438: a platform session names its authority as configured (`kdcube.platform` by default), never only
+            # A platform session names its authority as configured (`kdcube.platform` by default), never only
             # "platform"; refusing it answered every signed-in person "Sign in to KDCube" in the launch-consent pane.
             or str(authority.get("authority_id", "platform") or "").strip() not in _platform_authority_ids(entrypoint)
             or any(authority.get(key) for key in ("delegate_identity", "delegated_card_binding", "grantor_user_id"))):

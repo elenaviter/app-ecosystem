@@ -1,4 +1,4 @@
-"""W2438: a signed-in platform person is a lifecycle actor whatever id the platform gives its own authority.
+"""A signed-in platform person is a lifecycle actor whatever id the platform gives its own authority.
 
 dev-main and aipb.io name it `kdcube.platform` (`auth.connection_hub.authority_id`, the platform's default). The check
 accepted only "platform", so the launch-consent pane answered every signed-in person "Sign in to KDCube or reload".
