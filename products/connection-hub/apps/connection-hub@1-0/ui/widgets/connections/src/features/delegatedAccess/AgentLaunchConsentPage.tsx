@@ -49,7 +49,7 @@ function selected<T>(list: T[], value: T, enabled: boolean): T[] {
 
 function message(code?: string): string {
   if (code === 'agent_launch_consent_revision_conflict') return 'Consent changed in another window. Reload and review it before saving.';
-  if (code === 'agent_launch_consent_selected_owner_required') return 'Select your own account in Project Settings to grant launch consent.';
+  if (code === 'agent_launch_consent_selected_owner_required') return 'Open the project\'s settings on the board to lend your machines, then save again.';
   if (code === 'agent_launch_consent_expiry_invalid') return 'Choose a future expiry or leave it blank.';
   return 'Connection Hub could not save launch consent. Check your choices and try again.';
 }
@@ -156,9 +156,10 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
       <h1>Delegate agent launches</h1>
       {projectName && <p className="agent-launch-project">{projectName} project</p>}
       {loaded && !consent?.scope && <p className="agent-launch-status">No launch consent granted.</p>}
-      {loaded && !eligible && <p>Select your KDCube account in the project’s settings to grant consent.</p>}
+      {loaded && !eligible && <p>Open the project’s settings on the board to lend your machines.</p>}
       {eligible && <form onSubmit={(event) => { event.preventDefault(); void apply('grant'); }}>
-        <p>The current coordinator can start, approve, or add agents within the actions and limits you select.</p>
+        <p>The project’s coordinator, which may be another person’s agent, can start agents on your computer and give them work.
+          They run as you: they can open your files there and use your account.</p>
         <fieldset disabled={saving}>
           <legend>Machines on this project<InfoMark text={help.machines} /></legend>
           {machines.length === 0 && <p>Attach one of your machines to the project to continue.</p>}

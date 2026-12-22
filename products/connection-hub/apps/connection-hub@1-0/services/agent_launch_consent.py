@@ -121,6 +121,37 @@ async def agent_launch_permission(
     return result
 
 
+MAX_POOL = 200
+
+
+async def agent_launch_pool(
+    entrypoint: Any, data: Mapping[str, Any], *, tenant_project: tuple[str, str],
+) -> dict[str, Any]:
+    """W2585: the launch consents in force for the people the project host names, for that host only.
+
+    It carries account names, which the host needs to queue a start and never shows to anyone but their owner. It
+    decides nothing: each start still asks ``agent_launch_permission`` for its own machine, account and action.
+    """
+    project_ref, owners = data.get("project_ref"), data.get("owner_subjects")
+    if (not isinstance(project_ref, str) or not project_ref.startswith("work:project:") or len(project_ref) > 256
+            or not isinstance(owners, list) or len(owners) > MAX_POOL
+            or any(not isinstance(owner, str) or not owner for owner in owners)):
+        return _refused("agent_launch_consent_request_invalid", 400)
+    try:
+        provider = project_membership_config(entrypoint)
+        if not provider.provider_bundle_id or current_peer_caller_bundle_id() != provider.provider_bundle_id:
+            return _refused("agent_launch_consent_project_host_required", 403)
+        if entrypoint.pg_pool is None:
+            return _refused("agent_launch_consent_unavailable", 503)
+        live = await launch_consent_store(entrypoint, *tenant_project).read_live(
+            project_ref=project_ref, owner_subjects=owners) if owners else {}
+    except Exception:
+        return _refused("agent_launch_consent_unavailable", 503)
+    return {"ok": True, "consents": [
+        {"owner_subject": owner, "grant_id": consent["grant_id"], "grant_version": consent["version"], **consent["scope"]}
+        for owner, consent in sorted(live.items())]}
+
+
 # W2478: what a launch consent's approval profile actually grants, without prose.
 WORKER_PROFILE_SCOPE = "work:profile:worker"
 
