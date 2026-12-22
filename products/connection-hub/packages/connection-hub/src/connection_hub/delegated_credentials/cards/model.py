@@ -905,6 +905,21 @@ def authority_projection_ttl(
     return max(0, authority.expires_at - int(moment))
 
 
+# What a renewal writes on a Card: the key's own marks, and its end.
+_RENEWED_FACTS = frozenset({"card_revision", "expires_at", "last_issued_at", "last_four"})
+
+
+def only_renews(held: "CardAuthority", saved: "CardAuthority", *, now: int) -> bool:
+    """True when ``saved`` gives ``held``, still usable at ``now``, a new key and a later end, and changes nothing else.
+
+    An ended Card that gets a new key is a change: it allows again what it no longer did.
+    """
+    if held.state != CARD_STATE_ACTIVE or not int(now) < held.expires_at <= saved.expires_at:
+        return False
+    before, after = held.to_dict(), saved.to_dict()
+    return all(before.get(name) == after.get(name) for name in (before.keys() | after.keys()) - _RENEWED_FACTS)
+
+
 def card_revision_name(*, card_revision: int, content_hash: str, updated_at: datetime, txn: str = "") -> str:
     """Timestamp-first, ordered, verifiable immutable revision object name.
 
@@ -1017,4 +1032,5 @@ __all__ = [
     "authority_projection_ttl",
     "card_authority_payload_hash",
     "card_revision_name",
+    "only_renews",
 ]

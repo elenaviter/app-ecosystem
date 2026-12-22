@@ -47,6 +47,7 @@ from connection_hub.delegated_credentials.cards.model import (
     authority_is_usable,
     authority_projection_ttl,
     connector_entry_resource_refusal,
+    only_renews,
 )
 from connection_hub.delegated_credentials.cards.store import (
     BundleStorageDelegatedCardStore,
@@ -714,12 +715,14 @@ class DelegatedCardService:
                 # W578: a write that ADDS a connected account marks it before
                 # the durable commit, so a disconnect fencing that account sees
                 # it (and this write sees the disconnect's fence).
+                renewed = current is not None and only_renews(current[1], authority, now=moment)
                 async with self._account_binding_mark(current, authority, subject_hash=subject_hash):
                     await self._mark_updating(
                         access_id=authority.access_id,
                         mutation_id=mutation_id,
                         expected_revision=expected_revision,
                         card_kind=authority.card_kind,
+                        renewed=renewed,
                     )
                     pointer = await self._commit_durable(
                         authority=authority, subject_hash=subject_hash, mutation_id=mutation_id,
@@ -730,6 +733,7 @@ class DelegatedCardService:
                         authority,
                         mutation_id=mutation_id,
                         ttl_seconds=authority_projection_ttl(authority, moment),
+                        renewed=renewed,
                     )
                     if not installed:
                         self._report_uninstalled(
@@ -1854,7 +1858,8 @@ class DelegatedCardService:
             )
 
     async def _mark_updating(
-        self, *, access_id: str, mutation_id: str, expected_revision: int, card_kind: str | None = None
+        self, *, access_id: str, mutation_id: str, expected_revision: int, card_kind: str | None = None,
+        renewed: bool = False,
     ) -> None:
         """Close readers for the transition. The section already excludes other
         writers, so a refusal here means the live value is a marker or tombstone
@@ -1865,6 +1870,7 @@ class DelegatedCardService:
             expected_revision=expected_revision,
             ttl_seconds=self._settings.updating_marker_seconds,
             card_kind=card_kind,
+            renewed=renewed,
         )
         if claimed:
             return

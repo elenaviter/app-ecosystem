@@ -170,6 +170,20 @@ async def test_the_stream_names_the_card_or_the_control_and_whether_the_access_e
     assert await world.heard() == [{"access_id": "agent-1"}] * 2 + [{"access_id": "agent-2"}] * 2 + [{}, {}]
 
 
+async def test_a_renewal_says_so_in_the_stream_and_is_not_announced(world):
+    """W2538: each agent's key is renewed every hour, and each announcement cost its computer a full report."""
+    await world.cards.commit_projection(_card("agent-1"), mutation_id="m1", ttl_seconds=3600)
+    await world.heard()
+    assert await world.cards.claim_transition(
+        "agent-1", mutation_id="m2", expected_revision=1, ttl_seconds=30, card_kind=CARD_KIND_CONNECTOR, renewed=True)
+    assert await world.cards.commit_projection(_card("agent-1", 2), mutation_id="m2", ttl_seconds=3600, renewed=True)
+    assert (await world.written())[1:] == [{**_change("agent-1"), "renewed": "1"}] * 2
+    assert await world.heard() == []
+    reader = await _reader(world)
+    await world.cards.commit_projection(_card("agent-1", 3), mutation_id="m3", ttl_seconds=3600, renewed=True)
+    assert [change.card for change in (await reader.read(block_ms=50)).changes] == ["agent-1"]  # a connection asks again
+
+
 async def test_a_control_card_s_change_is_written_and_announced_as_a_control_s_and_never_ends_by_itself(world):
     # Ingress renews the pass of every socket of the scope for a Control entry; a Card entry named after the
     # Control Card concerns no socket, so a Control that withdrew a grant would not refuse the next command.
