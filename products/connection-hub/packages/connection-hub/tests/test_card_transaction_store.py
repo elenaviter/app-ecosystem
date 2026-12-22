@@ -399,6 +399,70 @@ async def test_local_decide_never_makes_an_independent_decision(tmp_path, record
 # ── Ops F7 (11:20): finishing COMMITTED always succeeds ─────────────────────
 
 
+def _binding(card, kind):
+    return [{"kind": kind, "key": f"handle:{card.access_id}", "payload": {}}]
+
+
+@pytest.mark.parametrize(("change", "effect", "renews"), [
+    ({"expires_at": NOW + 7200, "last_issued_at": NOW + 60, "last_four": "9f2c"}, None, True),
+    ({"expires_at": NOW + 7200, "last_issued_at": NOW + 60}, "handle_binding", True),
+    ({"expires_at": NOW + 7200, "last_issued_at": NOW + 60}, "invocation_policy", False),
+    ({"expires_at": NOW + 7200, "label": "another name"}, "handle_binding", False),
+    ({"expires_at": NOW + 7200, "resource_grants": {}}, None, False),
+    ({"expires_at": NOW + 1800}, None, False),
+])
+@pytest.mark.asyncio
+async def test_a_key_renewed_by_a_transaction_is_not_announced(tmp_path, change, effect, renews):
+    """W2538: agents' keys are renewed by a transaction; only a save that changes nothing else says so."""
+    from datetime import datetime, timezone
+    store, service, before, _after = await _setup(tmp_path)
+    after = replace(before, card_revision=before.card_revision + 1, **change)
+    said = []
+
+    async def marked(*args, renewed=False, **kwargs):
+        said.append(renewed)
+        return True
+
+    async def applied(*args, **kwargs):
+        return "applied"
+
+    async def prepared(*args, **kwargs):
+        return None
+
+    service._cache.claim_transition = service._cache.commit_projection = marked
+    service.bind_effect_preparer(prepared)
+    service.bind_effect_applier(applied)
+    await service.stage_transaction(transaction_id=TX, intent_digest=INTENT, participant="project",
+                                    subject_hash=SUBJECT_HASH, original=before, candidate=after,
+                                    now=datetime.fromtimestamp(NOW, timezone.utc),
+                                    effects=_binding(before, effect) if effect else ())
+    await _service_decide(store, service, before, "committed")
+    assert said[0] is renews and said[-1] is renews
+
+
+@pytest.mark.asyncio
+async def test_a_renewal_whose_earlier_revision_cannot_be_read_is_announced(tmp_path):
+    from datetime import datetime, timezone
+    store, service, before, _after = await _setup(tmp_path)
+    after = replace(before, card_revision=before.card_revision + 1, expires_at=NOW + 7200)
+    said = []
+
+    async def projection(*args, renewed=False, **kwargs):
+        said.append(renewed)
+        return True
+
+    async def unreadable(**kwargs):
+        raise CardStorageError("unreadable")
+
+    service._cache.commit_projection = projection
+    await service.stage_transaction(transaction_id=TX, intent_digest=INTENT, participant="project",
+                                    subject_hash=SUBJECT_HASH, original=before, candidate=after,
+                                    now=datetime.fromtimestamp(NOW, timezone.utc))
+    store.read_revision = unreadable
+    await _service_decide(store, service, before, "committed")
+    assert said == [False]
+
+
 class _LuaCache:
     """The Redis marker rules, one key per Card: _INSTALL_MARKER_LUA and _FINALIZE_LUA in cards/cache.py."""
 
