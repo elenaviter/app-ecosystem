@@ -275,7 +275,7 @@ from .surfaces.delegated_gateway import (
 )
 from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
 from .services.durable_authority import ConnectionHubDurableAuthority
-from .services.agent_launch_consent import agent_launch_consent, agent_launch_permission, launch_consent_store
+from .services.agent_launch_consent import agent_launch_consent, agent_launch_permission, launch_consent_store, launch_profile_change
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -5477,6 +5477,42 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             self._launch_serving_resolvers = resolvers
         setattr(request.state, SERVING_RESOLVERS_ATTR, resolvers)
 
+    async def _launch_consent_catalog(self, request: Any, profile: Mapping[str, Any], resource: str) -> Dict[str, Any]:
+        """The catalog version a delegated approve may use for this consent (W2478).
+
+        The consent names the catalog version it was saved under. When another version serves now, both are read and
+        the standard worker profile they give the resource is compared without prose: equal, and the consented grants
+        still the profile's, the approve goes on under the active version; otherwise it is refused, naming the change.
+        """
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.serving import (
+            delegated_serving_resolvers,
+        )
+
+        saved = str(profile.get("catalog_version") or "")
+        resolvers = delegated_serving_resolvers(request)
+        if not saved or resolvers is None:
+            return {"ok": True, "catalog_version": saved}
+        try:
+            active = await resolvers.catalog.resolve_active()
+            if not active or not getattr(active, "version", "") or active.version == saved:
+                return {"ok": True, "catalog_version": saved}
+            baseline = await resolvers.catalog.resolve_version(saved)
+        except Exception:  # noqa: BLE001 - an unreadable catalog decides nothing; the approve is not made
+            LOGGER.warning("W2478 launch consent catalog unreadable saved=%s", saved, exc_info=True)
+            return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
+        change = launch_profile_change(
+            saved=getattr(baseline, "connections", None) if baseline is not None else None,
+            active=getattr(active, "connections", None), resource=resource, permissions=profile.get("permissions"),
+        )
+        if change:
+            LOGGER.info("W2478 launch consent catalog changed saved=%s active=%s change=%s", saved, active.version,
+                        json.dumps(change, sort_keys=True))
+            return {"ok": False, "error": "consent_catalog_changed", "status": 409, "change": change,
+                    "saved_catalog_version": saved, "active_catalog_version": active.version}
+        LOGGER.info("W2478 launch consent kept across a wording-only catalog change saved=%s active=%s",
+                    saved, active.version)
+        return {"ok": True, "catalog_version": str(active.version)}
+
     @api(method="POST", alias="project_agent_launch_approve", route="operations",
          peer_callers=("problem-board@1-0",))
     async def project_agent_launch_approve(
@@ -5529,6 +5565,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             # person selected. The live owner Cards and launch grant stood above.
             principal = {"user_id": owner, "permissions": profile.get("permissions") or []}
             grant_version = grant["grant_version"]
+            # W2478: a catalog change that leaves her worker profile's operations and grants as they were (a reworded
+            # description) keeps her consent; one that changes them still asks her, naming what changed.
+            current = await self._launch_consent_catalog(request, profile, resource)
+            if current.get("ok") is not True:
+                return current
+            profile = {**profile, "catalog_version": current["catalog_version"]}
         else:
             required = payload.get("required_grants")
             if (principal_ref != f"user:{owner}" or _protected_lifecycle_actor(self) != owner or not isinstance(required, list)

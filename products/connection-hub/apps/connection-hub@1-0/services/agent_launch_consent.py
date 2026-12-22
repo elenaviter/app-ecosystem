@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
@@ -115,3 +116,108 @@ async def agent_launch_permission(
     if include_approval_profile:
         result["approval_profile"] = consent.get("approval_profile")
     return result
+
+
+# W2478: what a launch consent's approval profile actually grants, without prose.
+WORKER_PROFILE_SCOPE = "work:profile:worker"
+
+
+# Fields that only say how a row is shown; every other field of a resource row, of its tools and profiles, and of the
+# capabilities its grants name decides admission, so it is compared (fail closed: a new field counts until listed here).
+_PRESENTATION_FIELDS = frozenset({
+    "label", "description", "group", "person_card", "operation_groups",
+    "person_card_operations", "person_member_operations", "person_agent_operations",
+})
+
+
+def _without_presentation(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _without_presentation(item) for key, item in value.items()
+                if str(key) not in _PRESENTATION_FIELDS}
+    if isinstance(value, (list, tuple)):
+        return [_without_presentation(item) for item in value]
+    return value
+
+
+def worker_profile_projection(connections: Any, resource: str) -> dict[str, Any] | None:
+    """The standard worker profile one catalog gives ``resource``, and everything about the row that decides admission.
+
+    ``None`` when that catalog declares no such resource or profile. Labels, descriptions and grouping are left out,
+    so a wording change leaves it equal; an operation or grant added, removed or moved changes it, and so does any
+    authority field of the row (``entry_bound``, ``admin_only``, ``identity_scope``, ``managed_grants``, ...) or of a
+    capability its grants name.
+    """
+    import dataclasses
+
+    from connection_hub.delegated_credentials.oauth.config import oauth_delegated_config_from_connections
+    from connection_hub.delegated_credentials.oauth.consent import requested_card_selection
+    from connection_hub.delegated_credentials.resource_operations import resolve_declared_resource
+
+    config = oauth_delegated_config_from_connections(connections or {})
+    entry, _ = resolve_declared_resource(config, resource)
+    if not entry:
+        return None
+    definition = config.resource_config(entry)
+    if definition is None or not any(
+        profile.scope == WORKER_PROFILE_SCOPE for profile in getattr(definition, "authorization_profiles", ())
+    ):
+        return None
+    proposal = requested_card_selection([WORKER_PROFILE_SCOPE], config=config, resource=entry, full_catalog=False)
+    grants = sorted({str(item) for item in proposal["resource_grants"].get(entry) or ()})
+    operations = sorted({str(item) for item in proposal["resource_operations"].get(entry) or ()})
+    row = dataclasses.asdict(definition)
+    # Only what her profile selects: a tool or a profile added beside it is not something she consented to.
+    row["tools"] = [tool for tool in row.get("tools") or () if str(tool.get("name")) in operations]
+    row["authorization_profiles"] = [profile for profile in row.get("authorization_profiles") or ()
+                                     if profile.get("scope") == WORKER_PROFILE_SCOPE]
+    capabilities = config.capability_map()
+    canonical = lambda value: json.loads(json.dumps(_without_presentation(value), sort_keys=True, default=str))
+    return {
+        "resource": entry,
+        "operations": operations,
+        "grants": grants,
+        "named_service_operations": canonical(proposal.get("named_service_operations") or {}),
+        "row": canonical(row),
+        "capabilities": canonical({grant: dataclasses.asdict(capabilities[grant]) if grant in capabilities else None
+                                   for grant in grants}),
+    }
+
+
+def launch_profile_change(*, saved: Any, active: Any, resource: str, permissions: Any) -> dict[str, Any]:
+    """What changed for a consent saved under ``saved`` now that ``active`` serves; ``{}`` when nothing it grants did.
+
+    ``saved`` and ``active`` are the two catalogs' ``connections``; ``saved`` is ``None`` when that version is gone.
+    ``permissions`` are the grants the person consented to. The answer names the operations and grants that differ,
+    so the person is told which part changed.
+    """
+    if saved is None:
+        return {"reason": "baseline_missing"}
+    before = worker_profile_projection(saved, resource)
+    after = worker_profile_projection(active, resource)
+    if before is None or after is None:
+        return {"reason": "worker_profile_missing"}
+    consented = sorted({str(item) for item in permissions or ()})
+    change: dict[str, Any] = {}
+    for key in ("operations", "grants"):
+        added = sorted(set(after[key]) - set(before[key]))
+        removed = sorted(set(before[key]) - set(after[key]))
+        if added or removed:
+            change[key] = {"added": added, "removed": removed}
+    if before["named_service_operations"] != after["named_service_operations"]:
+        change["named_service_operations"] = True
+    row_fields = sorted(key for key in set(before["row"]) | set(after["row"])
+                        if before["row"].get(key) != after["row"].get(key))
+    if row_fields:
+        change["resource_fields"] = row_fields
+    capability_grants = sorted(grant for grant in set(before["capabilities"]) | set(after["capabilities"])
+                               if before["capabilities"].get(grant) != after["capabilities"].get(grant))
+    if capability_grants:
+        change["capabilities"] = capability_grants
+    if before["resource"] != after["resource"]:
+        change["resource"] = {"before": before["resource"], "after": after["resource"]}
+    if consented != after["grants"]:
+        change.setdefault("grants", {"added": sorted(set(after["grants"]) - set(consented)),
+                                     "removed": sorted(set(consented) - set(after["grants"]))})
+    if change:
+        change["reason"] = "worker_profile_changed"
+    return change

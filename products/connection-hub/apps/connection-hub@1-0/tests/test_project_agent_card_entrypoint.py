@@ -106,6 +106,20 @@ def test_the_three_operations_are_csrf_protected_posts():
         assert alias in module.CSRF_PROTECTED_OPERATION_ALIASES
 
 
+def _serve_catalog(monkeypatch, version="c1"):
+    """The serving readers a running chat-proc gives the carrier: here one catalog, unchanged since her consent."""
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials import serving
+
+    class Catalog:
+        async def resolve_active(self):
+            return SimpleNamespace(version=version, connections=None)
+
+    async def build(*, redis, tenant, project):
+        return serving.DelegatedServingResolvers(catalog=Catalog(), cards=None)
+
+    monkeypatch.setattr(serving, "build_delegated_serving_resolvers", build)
+
+
 def test_board_peer_approves_the_exact_device_with_recorded_consent(monkeypatch):
     from starlette.responses import JSONResponse
     from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
@@ -147,6 +161,7 @@ def test_board_peer_approves_the_exact_device_with_recorded_consent(monkeypatch)
     monkeypatch.setattr(module, "agent_launch_permission", permission)
     monkeypatch.setattr(module.ConnectionHubEntrypoint, "_launch_owner_cards", owner_cards)
     monkeypatch.setattr(routes, "approve_board_launch_device", device)
+    _serve_catalog(monkeypatch)
     target = {
         "project_ref": "work:project:one", "machine": "machine-a", "runtime": "codex",
         "runtime_session_id": "session-one", "run_request_id": "run-one",
@@ -227,6 +242,7 @@ def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch)
         return Store()
 
     monkeypatch.setattr(device, "DeviceGrantStore", device_store)
+    _serve_catalog(monkeypatch)
     payload = {
         "project_ref": "work:project:one", "machine": "machine-a", "runtime": "codex",
         "runtime_session_id": "session-one", "run_request_id": "run-one",
@@ -242,7 +258,7 @@ def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch)
     assert len(seen) == 1
 
 
-def _in_process_launch_setup(monkeypatch, *, catalog_version):
+def _in_process_launch_setup(monkeypatch, *, catalog_version, catalogs=None):
     """The in-process approve with the real SDK path up to the device-code read."""
     from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials import serving
     from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import device
@@ -277,9 +293,14 @@ def _in_process_launch_setup(monkeypatch, *, catalog_version):
         async def read_user_code(self, user_code, *, attempt_key):
             return SimpleNamespace(status="not_found", request=None)
 
+    documents = dict(catalogs or {})
+
     class Catalog:
         async def resolve_active(self):
-            return SimpleNamespace(version=catalog_version)
+            return SimpleNamespace(version=catalog_version, connections=documents.get(catalog_version))
+
+        async def resolve_version(self, version):
+            return SimpleNamespace(version=version, connections=documents[version]) if version in documents else None
 
     async def build(*, redis, tenant, project):
         built.append((tenant, project))
@@ -317,6 +338,47 @@ def test_delegated_approve_in_process_reads_the_active_catalog(monkeypatch):
     assert first == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
     assert second == first
     assert built == [("tenant", "host")]
+
+
+def _board_catalog(*, description="Resume or stop a member agent", operations=("worker.publish", "project.agent.control")):
+    return {"delegated_credentials": {"oauth": {
+        "enabled": True,
+        "capabilities": [{"grant": "work:relay", "label": "Relay"}, {"grant": "work:coordinate", "label": "Coordinate"}],
+        "resources": [{
+            "resource": "problem_board", "label": "Problem Board", "grants": ["work:relay", "work:coordinate"],
+            "tools": {
+                "worker.publish": {"label": "Publish", "grants": ["work:relay"]},
+                "project.agent.control": {"label": "Control", "description": description, "grants": ["work:relay"]},
+                "assignment.assign": {"label": "Assign", "grants": ["work:coordinate"]},
+            },
+            "authorization_profiles": {"worker": {"scope": "work:profile:worker", "label": "Worker",
+                                                  "operations": list(operations)}},
+        }],
+    }}}
+
+
+def test_a_reworded_catalog_keeps_her_launch_consent(monkeypatch):
+    """W2478: her consent names catalog c1; c2 only rewords a description, so the approve goes on under c2."""
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(description="Resume, stop or start it fresh")}
+    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c2", catalogs=catalogs)
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert answer == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
+
+
+def test_a_catalog_that_changes_her_worker_profile_asks_her_and_names_it(monkeypatch):
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+
+    catalogs = {"c1": _board_catalog(),
+                "c2": _board_catalog(operations=("worker.publish", "project.agent.control", "assignment.assign"))}
+    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c2", catalogs=catalogs)
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert answer["error"] == "consent_catalog_changed" and answer["status"] == 409
+    assert answer["change"]["operations"] == {"added": ["assignment.assign"], "removed": []}
+    assert (answer["saved_catalog_version"], answer["active_catalog_version"]) == ("c1", "c2")
 
 
 def test_the_carrier_carries_the_serving_process_app(monkeypatch):
@@ -362,7 +424,8 @@ def test_delegated_approve_in_process_refuses_a_changed_catalog(monkeypatch):
     instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c2")
     with bind_peer_caller_bundle_id("problem-board@1-0"):
         answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
-    assert answer == {"ok": False, "error": "consent_catalog_changed", "status": 409}
+    assert (answer["ok"], answer["error"], answer["status"]) == (False, "consent_catalog_changed", 409)
+    assert answer["change"] == {"reason": "baseline_missing"}
 
 
 def test_the_operations_pass_the_person_and_the_body_to_the_project_path(monkeypatch):
