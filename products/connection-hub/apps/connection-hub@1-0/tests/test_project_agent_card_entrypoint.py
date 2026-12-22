@@ -242,6 +242,129 @@ def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch)
     assert len(seen) == 1
 
 
+def _in_process_launch_setup(monkeypatch, *, catalog_version):
+    """The in-process approve with the real SDK path up to the device-code read."""
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials import serving
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import device
+
+    module = _entrypoint_module()
+    instance = module.ConnectionHubEntrypoint.__new__(module.ConnectionHubEntrypoint)
+    instance.bundle_props = {
+        "project_membership": {"provider": {"bundle_id": "problem-board@1-0", "operation": "project_membership_resolve"}},
+        "connections": {"delegated_credentials": {"oauth": {"issuer": "https://hub.example/oauth"}}},
+    }
+    instance.runtime_identity = lambda: {"tenant": "tenant", "project": "host"}
+    bound = SimpleNamespace(redis=object())
+    built = []
+
+    async def bind_config(_entrypoint, request):
+        request.state.oauth_authority_backend = "postgresql"
+        request.state.oauth_grant_store = bound
+
+    async def permission(_entrypoint, data, *, tenant_project, owner_cards, include_approval_profile):
+        return {
+            "ok": True, "grant_version": "v1",
+            "approval_profile": {"resource": "problem_board", "catalog_version": "c1", "permissions": ["work:relay"]},
+        }
+
+    async def owner_cards(_entrypoint, request, owner, project, resource, grants):
+        return True
+
+    class Store:
+        async def approval_receipt(self, receipt):
+            return None
+
+        async def read_user_code(self, user_code, *, attempt_key):
+            return SimpleNamespace(status="not_found", request=None)
+
+    class Catalog:
+        async def resolve_active(self):
+            return SimpleNamespace(version=catalog_version)
+
+    async def build(*, redis, tenant, project):
+        built.append((tenant, project))
+        return serving.DelegatedServingResolvers(catalog=Catalog(), cards=None)
+
+    monkeypatch.setattr(module, "_bind_delegated_client_request_config", bind_config)
+    monkeypatch.setattr(module, "agent_launch_permission", permission)
+    monkeypatch.setattr(module.ConnectionHubEntrypoint, "_launch_owner_cards", owner_cards)
+    monkeypatch.setattr(device, "oauth_tenant_project", lambda request: ("tenant", "host"))
+    monkeypatch.setattr(device, "DeviceGrantStore", lambda redis, tenant, project: Store())
+    monkeypatch.setattr(serving, "build_delegated_serving_resolvers", build)
+    payload = {
+        "project_ref": "work:project:one", "machine": "machine-a", "runtime": "codex",
+        "runtime_session_id": "session-one", "run_request_id": "run-one",
+        "account_fingerprint": "selected-account", "user_code": "ABCD-EFGH",
+        "owner_subject": "owner", "resource": "problem_board", "delegated": True,
+        "actor_principal": "card:coordinator",
+    }
+    return instance, payload, built
+
+
+def test_delegated_approve_in_process_reads_the_active_catalog(monkeypatch):
+    """W2437: the carrier gets the delegated serving readers chat-proc keeps on its own app.
+
+    Without them the active catalog read as "" and every approve was refused with
+    ``consent_catalog_changed``. With them the consent's catalog matches, and the
+    approve goes on to the device-code read (here: no such code).
+    """
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+
+    instance, payload, built = _in_process_launch_setup(monkeypatch, catalog_version="c1")
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        first = asyncio.run(instance.project_agent_launch_approve(data=payload))
+        second = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert first == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
+    assert second == first
+    assert built == [("tenant", "host")]
+
+
+def test_the_carrier_carries_the_serving_process_app(monkeypatch):
+    """W2437: the carrier's ``request.app`` is the app of the process it runs in.
+
+    What chat-proc installed on its app (here the serving readers) is what the
+    approve reads, so nothing is built for the carrier.
+    """
+    import sys
+    from starlette.datastructures import State
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials import serving
+
+    class Catalog:
+        async def resolve_active(self):
+            return SimpleNamespace(version="c1")
+
+    state = State()
+    setattr(state, serving.SERVING_RESOLVERS_ATTR, serving.DelegatedServingResolvers(catalog=Catalog(), cards=None))
+    app = SimpleNamespace(state=state)
+    monkeypatch.setitem(sys.modules, "kdcube_ai_app.apps.chat.proc.web_app", SimpleNamespace(app=app))
+
+    instance, payload, built = _in_process_launch_setup(monkeypatch, catalog_version="c9")
+    seen = []
+    original = instance._launch_peer_request
+
+    def carrier(request):
+        made = original(request)
+        seen.append(made.app)
+        return made
+
+    instance._launch_peer_request = carrier
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert seen == [app]
+    assert answer == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
+    assert built == []
+
+
+def test_delegated_approve_in_process_refuses_a_changed_catalog(monkeypatch):
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+
+    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c2")
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert answer == {"ok": False, "error": "consent_catalog_changed", "status": 409}
+
+
 def test_the_operations_pass_the_person_and_the_body_to_the_project_path(monkeypatch):
     module = _entrypoint_module()
     calls = []

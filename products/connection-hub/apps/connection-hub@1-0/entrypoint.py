@@ -3355,6 +3355,23 @@ def _removed_outside_control(payload: Mapping[str, Any]) -> Optional[Dict[str, D
     return out
 
 
+# The web apps that serve bundles in a KDCube process, the processor first. Read from
+# ``sys.modules`` only: a module this process did not load is never imported here.
+_SERVING_APP_MODULES = ("kdcube_ai_app.apps.chat.proc.web_app", "kdcube_ai_app.apps.chat.ingress.web_app")
+
+
+def _serving_process_app() -> Any:
+    """The web app of the process this code runs in, for an in-process carrier (W2437)."""
+    import sys
+    from starlette.datastructures import State
+
+    for name in _SERVING_APP_MODULES:
+        app = getattr(sys.modules.get(name), "app", None)
+        if isinstance(getattr(app, "state", None), State):
+            return app
+    return SimpleNamespace(state=State())
+
+
 def _runtime_tenant_project(entrypoint: Any) -> tuple[str, str]:
     ident = entrypoint.runtime_identity()
     tenant = str(ident.get("tenant") or "default").strip()
@@ -5415,11 +5432,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return request
         # The local bundle bridge has a platform actor but no HTTP request. This
         # carrier supplies OAuth configuration and stores. It carries no credentials.
-        # W2437: the OAuth helpers read ``request.app.state``, and Starlette's
-        # ``Request.app`` is ``scope["app"]``, so the carrier names an app with an
-        # empty state: each bound service reads as absent and the helpers take
-        # their per-request fallbacks, as for an HTTP request that bound none.
-        from starlette.datastructures import State
+        # W2437: the OAuth helpers read ``request.app.state`` for the services the
+        # serving process installed (the delegated serving readers, the stores), and
+        # Starlette's ``Request.app`` is ``scope["app"]``. The carrier names the app
+        # of the process it runs in, so every such read finds what a real request
+        # finds; only a process without one gets an empty state.
         from starlette.requests import Request
         from .surfaces.oauth_original_exchange_host import configured_issuer
 
@@ -5427,9 +5444,38 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         issuer = urlsplit(configured_issuer((delegated.get("oauth") or {}).get("issuer")))
         return Request({
             "type": "http", "method": "POST", "scheme": issuer.scheme, "path": issuer.path or "/",
-            "root_path": "", "headers": [], "query_string": b"", "app": SimpleNamespace(state=State()),
+            "root_path": "", "headers": [], "query_string": b"", "app": _serving_process_app(),
             "server": (issuer.hostname, issuer.port or (443 if issuer.scheme == "https" else 80)),
         })
+
+    async def _bind_launch_serving_resolvers(self, request: Any) -> None:
+        """Give the in-process carrier the delegated serving readers (W2437).
+
+        chat-proc installs these readers on its own web app's state; the carrier's
+        empty app has none, so the approve read the active catalog as "" and refused
+        every request with ``consent_catalog_changed``. The readers are built by the
+        SDK's own builder, once per entrypoint, and read the catalog fresh each time.
+        A request that already resolves them (a real HTTP request) is left alone.
+        """
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.serving import (
+            SERVING_RESOLVERS_ATTR,
+            build_delegated_serving_resolvers,
+            delegated_serving_resolvers,
+        )
+
+        if delegated_serving_resolvers(request) is not None:
+            return
+        resolvers = getattr(self, "_launch_serving_resolvers", None)
+        if resolvers is None:
+            tenant, project = _runtime_tenant_project(self)
+            resolvers = await build_delegated_serving_resolvers(
+                redis=getattr(self, "redis", None) or get_async_redis_client(get_settings().REDIS_URL),
+                tenant=tenant, project=project,
+            )
+            if resolvers is None:
+                return
+            self._launch_serving_resolvers = resolvers
+        setattr(request.state, SERVING_RESOLVERS_ATTR, resolvers)
 
     @api(method="POST", alias="project_agent_launch_approve", route="operations",
          peer_callers=("problem-board@1-0",))
@@ -5464,6 +5510,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return await self._launch_owner_cards(request, owner, project_ref, resource, required_grants)
 
         await _bind_delegated_client_request_config(self, request)
+        await self._bind_launch_serving_resolvers(request)
         owner, resource = payload["owner_subject"], payload["resource"]
         principal_ref = payload.get("actor_principal")
         if payload.get("delegated") is True:
