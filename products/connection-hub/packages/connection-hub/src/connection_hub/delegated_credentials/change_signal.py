@@ -12,6 +12,9 @@ Every change is said twice:
 - **on a channel**, after the change is readable, as before: at most one Card and never what changed. Nobody has to
   listen, and it may be lost; a failure to publish is logged and never raised, because the change is committed already.
 
+A **renewal** gives a Card a new key and a later end, and no other right. Its entry says ``renewed``, and it is not
+announced on the channel: an open connection still asks again, and nobody else has anything to read anew.
+
 Neither says what a Card allows: the live Card is the only answer.
 """
 
@@ -57,8 +60,8 @@ async def announce_authority_changed(redis: Any, *, tenant: str, project: str, a
 
 
 # Runs a transition script and, when it returns anything but 0, writes its entries in the same step. The stream is the
-# last key. The last arguments are the oldest id to keep, then card, control and ended for each entry, then their
-# number. A value of another type at the stream's key is removed first, so the entry cannot fail after the change.
+# last key. The last arguments are the oldest id to keep, then card, control, ended and renewed for each entry,
+# then their number. A value of another type at the stream's key is removed first, so the entry cannot fail after the change.
 _WITH_ENTRIES_HEAD = """
 local stream = KEYS[#KEYS]
 local found = redis.call('TYPE', stream)['ok']
@@ -70,10 +73,11 @@ end
 local result = transition()
 if tonumber(result) ~= nil and tonumber(result) ~= 0 then
   local count = tonumber(ARGV[#ARGV])
-  local base = #ARGV - 1 - 3 * count
+  local base = #ARGV - 1 - 4 * count
   for i = 0, count - 1 do
-    redis.call('XADD', stream, 'MINID', '~', ARGV[base], '*', 'card', ARGV[base + 1 + 3 * i],
-               'control', ARGV[base + 2 + 3 * i], 'ended', ARGV[base + 3 + 3 * i])
+    local entry = {'card', ARGV[base + 1 + 4 * i], 'control', ARGV[base + 2 + 4 * i], 'ended', ARGV[base + 3 + 4 * i]}
+    if ARGV[base + 4 + 4 * i] == '1' then entry[7], entry[8] = 'renewed', '1' end
+    redis.call('XADD', stream, 'MINID', '~', ARGV[base], '*', unpack(entry))
   end
 end
 return result
@@ -90,14 +94,17 @@ def with_change_entries(script: str) -> str:
     return _WITH_ENTRIES_HEAD + script + _WITH_ENTRIES_TAIL
 
 
-def change_entry_args(entries: Iterable[tuple[str, str, bool]], *, now: float | None = None) -> list[str]:
+def change_entry_args(entries: Iterable[tuple[str, str, bool]], *, now: float | None = None,
+                      renewed: bool = False) -> list[str]:
     """The arguments ``with_change_entries`` reads: one ``(card, control, ended)`` for each entry.
 
     ``card`` names the Card concerned, ``control`` the Control; with neither, any Card may be. ``ended`` says no usable
     Card is left (revoked, retired or deleted so that the durable read denies), so its connections close without asking.
+    ``renewed``: every entry is of a renewal (see the module).
     """
     oldest = int((time.time() if now is None else now) * 1000) - CHANGES_KEPT_SECONDS * 1000
-    found = [(str(card or ""), str(control or ""), "1" if ended else "0") for card, control, ended in entries]
+    found = [(str(card or ""), str(control or ""), "1" if ended else "0", "1" if renewed else "0")
+             for card, control, ended in entries]
     return [f"{oldest}-0", *(value for entry in found for value in entry), str(len(found))]
 
 

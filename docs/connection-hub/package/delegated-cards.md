@@ -541,14 +541,19 @@ listen, and Redis may lose it, so no decision may depend on hearing it: a guard
 still reads the live Card for every request. A failure to publish is logged and
 does not fail the change. A read that only refills the cache announces nothing.
 
+**A renewal is not announced.** When a usable Card only gets a new key and a later
+end, it allows what it did before, so there is nothing to read anew. A Card that
+had already ended is announced: its new key allows again what it no longer did.
+
 **The same change also goes into a stream,**
-`<tenant>:<project>:kdcube:delegated-access:changes`, with three fields:
+`<tenant>:<project>:kdcube:delegated-access:changes`, with these fields:
 
 | Field | Holds |
 | --- | --- |
 | `card` | the access id of the Card, or empty |
 | `control` | the id of the Control, or empty |
 | `ended` | `1` when no usable Card is left (revoked, retired together with another, or deleted so that the durable read denies), else `0` |
+| `renewed` | `1` on a renewal, absent on every other change. An open connection still asks again |
 
 A change with neither `card` nor `control` may concern any Card of the scope.
 **The entry is written by the change's own Redis script,** so a change exists

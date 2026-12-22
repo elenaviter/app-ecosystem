@@ -605,13 +605,14 @@ class DelegatedCardRuntimeCache:
         expected_revision: int,
         ttl_seconds: int,
         card_kind: str | None = None,
+        renewed: bool = False,
     ) -> bool:
         """Install the updating marker so requests fail closed during a mutation.
 
         Its stream entry is written in the same step: a connection drops its pass as the change begins, and its commands
         are checked on the Card until the change's last step gives it a new one. A change that stops before that step
         (its marker runs out and a read fills the cache, so the last step and the repair write nothing) is still in the
-        stream. ``card_kind`` as for ``commit_tombstone``.
+        stream. ``card_kind`` as for ``commit_tombstone``, ``renewed`` as for ``commit_projection``.
         """
         marker = {
             "kind": CARD_CACHE_KIND_UPDATING,
@@ -623,7 +624,7 @@ class DelegatedCardRuntimeCache:
             encode_cache_value(marker),
             str(int(expected_revision)),
             str(max(1, int(ttl_seconds))),
-            *change_entry_args(_change_entries(access_id, ended=False, card_kind=card_kind)))
+            *change_entry_args(_change_entries(access_id, ended=False, card_kind=card_kind), renewed=renewed))
         return bool(int(result or 0))
 
     async def commit_projection(
@@ -632,9 +633,13 @@ class DelegatedCardRuntimeCache:
         *,
         mutation_id: str,
         ttl_seconds: int | None,
+        renewed: bool = False,
     ) -> bool:
         """Install the committed live projection over this mutation's marker, or
-        over the revision it supersedes if a read-through refilled the key."""
+        over the revision it supersedes if a read-through refilled the key.
+
+        ``renewed``: the Card got a new key and a later end and nothing else, so its entry says so and nobody is told.
+        """
         if ttl_seconds is not None and ttl_seconds <= 0:
             return await self.finalize_removal(
                 authority.access_id, mutation_id=mutation_id
@@ -647,6 +652,7 @@ class DelegatedCardRuntimeCache:
             "" if ttl_seconds is None else str(max(1, int(ttl_seconds))),
             str(int(authority.card_revision)),
             card_kind=authority.card_kind,
+            renewed=renewed,
         )
 
     async def commit_tombstone(
@@ -793,19 +799,20 @@ class DelegatedCardRuntimeCache:
 
     async def _changed(
         self, script: str, access_id: str, *args: str, ended: bool = False, card_kind: str | None = None,
+        renewed: bool = False,
     ) -> bool:
         """Run a transition that changes what this Card allows, with its stream entry in the same step, and publish it
         once it is readable.
 
         ``ended``: the transition leaves no usable Card (revoked, or deleted so that the durable read denies).
-        ``card_kind``: see ``_change_entries``.
+        ``card_kind``: see ``_change_entries``. ``renewed``: see ``commit_projection``; not published.
         """
         entries = _change_entries(access_id, ended=ended, card_kind=card_kind)
         result = await self._redis.eval(
             with_change_entries(script), 2, self.card_key(access_id), self.changes_stream_key(), *args,
-            *change_entry_args(entries))
+            *change_entry_args(entries, renewed=renewed))
         installed = bool(int(result or 0))
-        if installed:
+        if installed and not renewed:
             for card, _control, _ended in entries:
                 # A Control's change is announced as concerning any Card, as the Control cache announces it.
                 await self._announce(card)
