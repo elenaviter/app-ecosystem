@@ -103,6 +103,9 @@ async def test_the_whole_way_and_what_each_side_sees(world):
     assert [edge["from"]["subject"] for edge in store.list_edges()] == ["100"]
     assert (await hub.connection_edge_challenge_answer(data=_report(code, "disconnect")))["status"] == "disconnected"
     assert forgotten == ["1", "100"] and store.list_edges() == []
+    store.upsert_edge(from_provider="telegram", from_subject="100", from_authority_id=BOT, to_user_id="user-b")
+    seen = await hub.connection_edge_challenge_status(challenge_id=code, user_id="user-a")
+    assert "edge" not in seen and "user-b" not in str(seen), "never whose it became"
 
 
 @pytest.mark.asyncio

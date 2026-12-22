@@ -537,7 +537,8 @@ class ConnectionEdgeStore:
 
     def replaced_edges(self, *, target_user_id: str, provider: str, provider_subject: str) -> list[dict[str, Any]]:
         """The person's other accounts of this provider, which connecting this one replaces."""
-        if _clean(provider).lower() not in ONE_ACCOUNT_PROVIDERS:
+        # No person is nobody's: an empty filter would list everybody's.
+        if _clean(provider).lower() not in ONE_ACCOUNT_PROVIDERS or not _clean(target_user_id):
             return []
         return [edge for edge in self.list_edges(target_user_id=target_user_id, source_provider=provider)
                 if _clean(edge_actor(edge).get("subject")) != _clean(provider_subject)]
@@ -613,6 +614,15 @@ class ConnectionEdgeStore:
         return {"ok": True, "status": challenge["status"], "target_user_id": target_user,
                 "expires_at": challenge.get("expires_at")}
 
+    def _finished(self, challenge: dict[str, Any]) -> dict[str, Any]:
+        """A finished code asked again: its connection only while it is still that person's, never whose it became."""
+        edge = self.resolve_edge(
+            from_authority_id=_clean(_safe_mapping(challenge.get("metadata")).get("authority_id")),
+            from_provider=_clean(challenge.get("provider")), from_subject=_clean(challenge.get("provider_subject")))
+        if not edge or _clean(edge_target(edge).get("user_id")) != _clean(challenge.get("target_user_id")):
+            return {"ok": False, "error": "connection_edge_challenge_not_connected"}
+        return {"ok": True, "challenge": challenge, "edge": edge}
+
     def confirm_claimed_challenge(self, *, challenge_id: str, target_user_id: str, accept: bool) -> dict[str, Any]:
         """The person who made the code sees which account claimed it, and connects it or refuses it."""
         cid, target_user = _clean(challenge_id), _clean(target_user_id)
@@ -623,8 +633,7 @@ class ConnectionEdgeStore:
         provider, subject = _clean(challenge.get("provider")), _clean(challenge.get("provider_subject"))
         authority_id = _clean(_safe_mapping(challenge.get("metadata")).get("authority_id")) or provider
         if accept and challenge.get("status") == "completed" and challenge.get("confirm_last") is True:
-            edge = self.resolve_edge(from_authority_id=authority_id, from_provider=provider, from_subject=subject)
-            return {"ok": True, "challenge": challenge, "edge": edge}
+            return self._finished(challenge)
         if challenge.get("status") != "claimed":
             return {"ok": False, "error": "connection_edge_challenge_not_claimed", "challenge": challenge}
         now = _now()
@@ -673,12 +682,7 @@ class ConnectionEdgeStore:
         if status == "completed":
             if _clean(challenge.get("target_user_id")) != target_user:
                 return {"ok": False, "error": "connection_edge_challenge_cross_user_access_denied", "challenge": challenge}
-            edge = self.resolve_edge(
-                from_authority_id=_clean(_safe_mapping(challenge.get("metadata")).get("authority_id")),
-                from_provider=_clean(challenge.get("provider")),
-                from_subject=_clean(challenge.get("provider_subject")),
-            )
-            return {"ok": True, "challenge": challenge, "edge": edge}
+            return self._finished(challenge)
         if status != "pending_target_claim":
             return {"ok": False, "error": "connection_edge_challenge_not_claimable", "challenge": challenge}
         if int(challenge.get("expires_at") or 0) < now:
@@ -773,11 +777,11 @@ class ConnectionEdgeStore:
         if metadata is not None:
             merged_metadata.update(_safe_mapping(metadata))
         try:
-            edge = self.upsert_edge(
-                from_provider=expected_provider,
-                from_subject=subject,
+            edge = self._connect(
+                provider=expected_provider,
+                provider_subject=subject,
                 from_authority_id=_clean(merged_metadata.get("authority_id")) or expected_provider,
-                to_user_id=target_user,
+                target_user_id=target_user,
                 label=_clean(label) or subject,
                 created_by=_clean(completed_by) or expected_provider,
                 grants=_safe_list(grants) or _safe_list(challenge.get("grants")),

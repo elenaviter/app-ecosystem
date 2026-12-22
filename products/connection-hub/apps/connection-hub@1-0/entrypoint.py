@@ -1262,14 +1262,16 @@ async def _remove_connection_edge_projection(
                 await cache.remove(authority_id=authority_id, subject=subject)
 
 
-async def _forget_replaced_edges(entrypoint: Any, challenge_id: str, target_user_id: str) -> None:
+async def _forget_replaced_edges(entrypoint: Any, challenge_id: str, target_user_id: str = "",
+                                 provider_subject: str = "") -> None:
     """Before a code connects: drop the cached accounts it replaces. A cache miss waits on the same lock, then reads
     the durable store, so a code that connects nothing loses nothing."""
     store = _edge_store(entrypoint)
     challenge = store.get_edge_challenge(challenge_id=challenge_id) or {}
     await _remove_connection_edge_projection(entrypoint, store.replaced_edges(
-        target_user_id=target_user_id, provider=str(challenge.get("provider") or ""),
-        provider_subject=str(challenge.get("provider_subject") or "")))
+        target_user_id=target_user_id or str(challenge.get("target_user_id") or ""),
+        provider=str(challenge.get("provider") or ""),
+        provider_subject=provider_subject or str(challenge.get("provider_subject") or "")))
 
 
 def _authenticator_store(entrypoint: Any) -> AuthenticatorStore:
@@ -10326,7 +10328,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 from_provider=str(challenge.get("provider") or ""),
                 from_subject=provider_subject,
             )
-            if edge:
+            # Never whose connection it is now: the account may have moved to somebody else since.
+            if edge and _edge_platform_user_id(edge) == current_user:
                 response["edge"] = edge
             response["replaces"] = [str(row.get("label") or "") for row in _edge_store(self).replaced_edges(
                 target_user_id=current_user, provider=str(challenge.get("provider") or ""),
@@ -10734,6 +10737,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         )
         try:
             async with _edge_mutation(self):
+                await _forget_replaced_edges(self, str(payload.get("challenge_id") or ""),
+                                             provider_subject=telegram_user_id)
                 result = _edge_store(self).complete_edge_challenge(
                     challenge_id=str(payload.get("challenge_id") or ""),
                     provider="telegram",

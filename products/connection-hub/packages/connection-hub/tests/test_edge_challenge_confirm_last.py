@@ -90,6 +90,39 @@ def test_the_account_itself_undoes_only_the_connection_its_code_made(store):
     assert _subjects(store, "user-b") == ["100"]
 
 
+def test_a_finished_code_never_answers_whose_the_account_is_now(store):
+    code = _code(store)
+    _answer(store, code, "claim")
+    store.confirm_claimed_challenge(challenge_id=code, target_user_id="user-a", accept=True)
+    _answer(store, code, "disconnect")
+    for owner in ("", "user-b"):   # connected to nobody, then to somebody else
+        if owner:
+            store.upsert_edge(from_provider="telegram", from_subject="100", from_authority_id="telegram.bot",
+                              to_user_id=owner)
+        again = store.confirm_claimed_challenge(challenge_id=code, target_user_id="user-a", accept=True)
+        assert again == {"ok": False, "error": "connection_edge_challenge_not_connected"}
+
+
+def test_no_person_has_no_accounts_to_replace(store):
+    store.upsert_edge(from_provider="telegram", from_subject="1", to_user_id="user-b")
+    assert store.replaced_edges(target_user_id="", provider="telegram", provider_subject="2") == []
+
+
+def test_a_code_finished_in_telegram_also_keeps_one_account_and_takes_nobodys(store):
+    store.upsert_edge(from_provider="telegram", from_subject="1", from_authority_id="telegram.old", to_user_id="user-a")
+    store.upsert_edge(from_provider="telegram", from_subject="3", from_authority_id="telegram.old", to_user_id="user-b")
+
+    def finish(subject):
+        code = store.create_edge_challenge(provider="telegram", target_user_id="user-a",
+                                           created_by="user-a")["challenge_id"]
+        return store.complete_edge_challenge(challenge_id=code, provider="telegram", provider_subject=subject,
+                                             metadata={"authority_id": "telegram.bot"})
+
+    assert finish("3")["error"] == "connection_edge_conflict"
+    assert (_subjects(store), _subjects(store, "user-b")) == (["1"], ["3"])
+    assert finish("2")["ok"] and _subjects(store) == ["2"]
+
+
 def test_the_code_fits_a_telegram_link(store):
     # Telegram allows 64 characters after ``start=``, of these kinds only
     for _ in range(50):

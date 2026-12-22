@@ -14,6 +14,8 @@ confirms the account they are shown.
 
 `connection_edge_challenge_status` shows the person who made the code its state,
 the account's name after a claim, and in `replaces` the accounts it would replace.
+A finished code asked again answers its connection only while it is still that
+person's (`connection_edge_challenge_not_connected` otherwise), never whose it became.
 At any later time the account itself can undo the connection its code made, with
 `action: disconnect`.
 
@@ -31,8 +33,8 @@ For Telegram, whose user ids are the same for every bot:
 
 - an account that belongs to another person is refused
   (`connection_edge_belongs_to_another_principal`), whichever bot proved it;
-- connecting another account replaces the person's earlier one, here and in the
-  way that starts in Telegram.
+- connecting another account replaces the person's earlier one, in every way a
+  code can be finished.
 
 An OIDC subject is unique only within its issuer, so neither rule applies to it.
 
