@@ -171,8 +171,8 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
               aria-describedby="agent-launch-capacity-help"
               disabled={saving} onChange={(event) => setCapacity(event.target.value === '' ? null : event.target.valueAsNumber)} />
             <small id="agent-launch-capacity-help">
-              Counts every agent the coordinator started for you from the board that still runs, and a start whose
-              sign-in is still open. {placesInUse(places, capacity)}
+              Counts every agent the coordinator started for you from the board that still runs, and a start that
+              waits for your sign-in or approval. {placesInUse(places, capacity)}
             </small>
           </label>
           <label>Expires at (optional, local time)

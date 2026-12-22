@@ -1,10 +1,11 @@
-export type Place = { alias: string; state: 'running' | 'starting' | 'signing_in'; until?: string };
+export type Place = { alias: string; state: 'running' | 'starting' | 'signing_in' | 'waiting_approval'; until?: string };
 
 // W2579: the number says what it counts, and beside it which agents hold its places now and how many are free.
 export function placeName(place: Place): string {
-  if (place.state === 'signing_in') {
+  const waits = place.state === 'signing_in' ? 'sign-in open' : place.state === 'waiting_approval' ? 'waits for your approval' : '';
+  if (waits) {
     const until = (place.until || '').slice(11, 16);
-    return `${place.alias} (sign-in open${until ? ` until ${until}Z` : ''})`;
+    return `${place.alias} (${waits}${until ? ` until ${until}Z` : ''})`;
   }
   return place.state === 'starting' ? `${place.alias} (starting)` : place.alias;
 }

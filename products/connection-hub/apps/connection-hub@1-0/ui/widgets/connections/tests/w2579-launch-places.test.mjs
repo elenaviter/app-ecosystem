@@ -11,6 +11,8 @@ test('the launch number shows its places in use, by name, and how many are free'
     { alias: 'ben', state: 'running' },
     { alias: 'cleo', state: 'signing_in', until: '2026-12-22T17:33:00+00:00' },
   ], 3), '3 in use now (ana, ben, cleo (sign-in open until 17:33Z)), 0 free.')
+  assert.equal(placesInUse([{ alias: 'dan', state: 'waiting_approval', until: '2026-12-22T17:41:00+00:00' }], 2),
+    '1 in use now (dan (waits for your approval until 17:41Z)), 1 free.')
   assert.equal(placesInUse([], 2), '0 in use now, 2 free.')
   assert.equal(placesInUse([{ alias: 'ana', state: 'starting' }], null), '1 in use now (ana (starting)).')
   assert.equal(placesInUse(null, 3), '')
