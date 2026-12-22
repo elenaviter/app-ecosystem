@@ -86,3 +86,45 @@ def test_consented_grants_that_no_longer_match_the_profile_ask_her():
     change = launch_profile_change(saved=_connections(), active=_connections(), resource=BOARD,
                                    permissions=[GRANT, "work:coordinate"])
     assert change["grants"] == {"added": [], "removed": ["work:coordinate"]}
+
+
+def _with_row(connections: dict, **fields) -> dict:
+    changed = copy.deepcopy(connections)
+    changed["delegated_credentials"]["oauth"]["resources"][0].update(fields)
+    return changed
+
+
+def test_an_authority_field_flipped_with_a_reworded_description_asks_her():
+    """claude-ui's HOLD: entry_bound true to false, operations and grants equal, must not keep her consent."""
+    saved = _with_row(_connections(), entry_bound=True)
+    active = _with_row(_connections(description="Reworded"), entry_bound=False)
+    change = launch_profile_change(saved=saved, active=active, resource=BOARD, permissions=[GRANT])
+    assert change["reason"] == "worker_profile_changed"
+    assert change["resource_fields"] == ["entry_bound"]
+
+
+def test_every_admission_field_of_the_row_is_compared():
+    for field, before, after in (("admin_only", False, True), ("identity_scope", "grantor", "family"),
+                                 ("managed_grants", [], [GRANT])):
+        change = launch_profile_change(saved=_with_row(_connections(), **{field: before}),
+                                       active=_with_row(_connections(), **{field: after}),
+                                       resource=BOARD, permissions=[GRANT])
+        assert change.get("resource_fields") == [field], field
+
+
+def test_a_capability_her_grants_name_that_changes_asks_her():
+    saved = _connections()
+    active = copy.deepcopy(saved)
+    active["delegated_credentials"]["oauth"]["capabilities"][0]["delegable_roles"] = ["admin"]
+    change = launch_profile_change(saved=saved, active=active, resource=BOARD, permissions=[GRANT])
+    assert change["capabilities"] == [GRANT]
+
+
+def test_a_new_operation_outside_her_profile_and_regrouping_keep_her_consent():
+    saved = _connections()
+    active = copy.deepcopy(saved)
+    row = active["delegated_credentials"]["oauth"]["resources"][0]
+    row["tools"]["project.new_thing"] = {"label": "New", "grants": ["work:coordinate"]}
+    row["tools"]["worker.publish"]["group"] = "Publishing"
+    row["label"] = "The board"
+    assert launch_profile_change(saved=saved, active=active, resource=BOARD, permissions=[GRANT]) == {}
