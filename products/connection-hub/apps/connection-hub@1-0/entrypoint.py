@@ -275,7 +275,7 @@ from .surfaces.delegated_gateway import (
 )
 from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
 from .services.durable_authority import ConnectionHubDurableAuthority
-from .services.agent_launch_consent import agent_launch_consent, agent_launch_permission, launch_consent_store
+from .services.agent_launch_consent import agent_launch_consent, agent_launch_permission, launch_consent_store, launch_profile_change
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -5484,7 +5484,6 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         the standard worker profile they give the resource is compared without prose: equal, and the consented grants
         still the profile's, the approve goes on under the active version; otherwise it is refused, naming the change.
         """
-        from connection_hub.delegated_credentials.agent_launch_consent import launch_profile_change
         from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.serving import (
             delegated_serving_resolvers,
         )

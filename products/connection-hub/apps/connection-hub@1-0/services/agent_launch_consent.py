@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Awaitable, Callable, Mapping
 from datetime import datetime, timezone
 from typing import Any
@@ -115,3 +116,66 @@ async def agent_launch_permission(
     if include_approval_profile:
         result["approval_profile"] = consent.get("approval_profile")
     return result
+
+
+# W2478: what a launch consent's approval profile actually grants, without prose.
+WORKER_PROFILE_SCOPE = "work:profile:worker"
+
+
+def worker_profile_projection(connections: Any, resource: str) -> dict[str, Any] | None:
+    """The standard worker profile one catalog gives ``resource``: its operations and grants, never prose.
+
+    ``None`` when that catalog declares no such resource or profile. Labels and descriptions are not part of it, so a
+    wording change leaves it equal; an operation or grant added, removed or moved changes it.
+    """
+    from connection_hub.delegated_credentials.oauth.config import oauth_delegated_config_from_connections
+    from connection_hub.delegated_credentials.oauth.consent import requested_card_selection
+    from connection_hub.delegated_credentials.resource_operations import resolve_declared_resource
+
+    config = oauth_delegated_config_from_connections(connections or {})
+    entry, _ = resolve_declared_resource(config, resource)
+    if not entry:
+        return None
+    definition = config.resource_config(entry)
+    if not any(profile.scope == WORKER_PROFILE_SCOPE for profile in getattr(definition, "authorization_profiles", ())):
+        return None
+    proposal = requested_card_selection([WORKER_PROFILE_SCOPE], config=config, resource=entry, full_catalog=False)
+    named = proposal.get("named_service_operations") or {}
+    return {
+        "resource": entry,
+        "operations": sorted({str(item) for item in proposal["resource_operations"].get(entry) or ()}),
+        "grants": sorted({str(item) for item in proposal["resource_grants"].get(entry) or ()}),
+        "named_service_operations": json.loads(json.dumps(named, sort_keys=True, default=str)),
+    }
+
+
+def launch_profile_change(*, saved: Any, active: Any, resource: str, permissions: Any) -> dict[str, Any]:
+    """What changed for a consent saved under ``saved`` now that ``active`` serves; ``{}`` when nothing it grants did.
+
+    ``saved`` and ``active`` are the two catalogs' ``connections``; ``saved`` is ``None`` when that version is gone.
+    ``permissions`` are the grants the person consented to. The answer names the operations and grants that differ,
+    so the person is told which part changed.
+    """
+    if saved is None:
+        return {"reason": "baseline_missing"}
+    before = worker_profile_projection(saved, resource)
+    after = worker_profile_projection(active, resource)
+    if before is None or after is None:
+        return {"reason": "worker_profile_missing"}
+    consented = sorted({str(item) for item in permissions or ()})
+    change: dict[str, Any] = {}
+    for key in ("operations", "grants"):
+        added = sorted(set(after[key]) - set(before[key]))
+        removed = sorted(set(before[key]) - set(after[key]))
+        if added or removed:
+            change[key] = {"added": added, "removed": removed}
+    if before["named_service_operations"] != after["named_service_operations"]:
+        change["named_service_operations"] = True
+    if before["resource"] != after["resource"]:
+        change["resource"] = {"before": before["resource"], "after": after["resource"]}
+    if consented != after["grants"]:
+        change.setdefault("grants", {"added": sorted(set(after["grants"]) - set(consented)),
+                                     "removed": sorted(set(consented) - set(after["grants"]))})
+    if change:
+        change["reason"] = "worker_profile_changed"
+    return change

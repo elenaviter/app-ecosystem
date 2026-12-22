@@ -3,8 +3,15 @@
 from __future__ import annotations
 
 import copy
+import sys
+from pathlib import Path
 
-from connection_hub.delegated_credentials.agent_launch_consent import launch_profile_change, worker_profile_projection
+from kdcube_ai_app.apps.chat.sdk.runtime.dynamic_module_loader import load_dynamic_module_for_path
+
+BUNDLE_ROOT = Path(__file__).resolve().parents[1]
+_name, _entrypoint = load_dynamic_module_for_path(BUNDLE_ROOT / "entrypoint.py")
+launch_profile_change = _entrypoint.launch_profile_change
+worker_profile_projection = sys.modules[launch_profile_change.__module__].worker_profile_projection
 
 GRANT = "work:relay"
 BOARD = "*/api/bundles/*/problem-board/public/mcp/problem_board*"
