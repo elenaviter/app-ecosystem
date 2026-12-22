@@ -627,7 +627,9 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
   serve the new Card while an effect is unrecorded. Current reads, history
   reads and ready-cache resolution consult the durable transaction binding;
   an unfinished new version is hidden from history and current resolution
-  refuses `card_version_effects_pending`. This requires direct current/version/
+  refuses `card_version_effects_pending`. That refusal is temporary: it is in
+  `AUTHORITY_UPDATE_REASONS`, so a guarded surface answers it as
+  `agent_authority_updating`, retryable. This requires direct current/version/
   marker reads on cache hits, never a history scan or coordinator decision
   call. The immutable version record also fences recovery of older publishers
   that deleted a sidecar before effects. Publication retains sidecars until

@@ -148,7 +148,8 @@ async def test_a_call_outside_any_conversation_gets_the_cards_defaults_not_every
 def test_the_fence_reasons_answer_one_retryable_authority_update_reason():
     from connection_hub.delegated_credentials.live_grant import AUTHORITY_UPDATING, authority_update_reason
 
-    for reason in ("card_updating", "control_card_updating", "card_transaction_undecided", "card_effects_pending"):
+    for reason in ("card_updating", "control_card_updating", "card_transaction_undecided", "card_effects_pending",
+                   "card_version_effects_pending"):
         assert authority_update_reason(reason) == AUTHORITY_UPDATING
     for reason in ("source_invalid", "access_id_mismatch", ""):
         assert authority_update_reason(reason) is None
