@@ -59,6 +59,8 @@ AUTHORITY_UPDATING = "agent_authority_updating"
 AUTHORITY_UPDATE_REASONS = frozenset({
     "card_updating", "control_card_updating", "card_projection_reconciling",
     "card_transaction_undecided", "card_effects_pending", "conversation_slice_prepared",
+    # A published Card version whose effects are not all recorded yet (assert_current_version_readable).
+    "card_version_effects_pending",
 })
 # The longest a crashed transaction can keep a Card fenced: its 60 s intent
 # lifetime plus one run of the per-minute recovery cron.
