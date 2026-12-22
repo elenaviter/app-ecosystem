@@ -5431,6 +5431,34 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             "server": (issuer.hostname, issuer.port or (443 if issuer.scheme == "https" else 80)),
         })
 
+    async def _bind_launch_serving_resolvers(self, request: Any) -> None:
+        """Give the in-process carrier the delegated serving readers (W2437).
+
+        chat-proc installs these readers on its own web app's state; the carrier's
+        empty app has none, so the approve read the active catalog as "" and refused
+        every request with ``consent_catalog_changed``. The readers are built by the
+        SDK's own builder, once per entrypoint, and read the catalog fresh each time.
+        A request that already resolves them (a real HTTP request) is left alone.
+        """
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.serving import (
+            SERVING_RESOLVERS_ATTR,
+            build_delegated_serving_resolvers,
+            delegated_serving_resolvers,
+        )
+
+        if delegated_serving_resolvers(request) is not None:
+            return
+        resolvers = getattr(self, "_launch_serving_resolvers", None)
+        if resolvers is None:
+            tenant, project = _runtime_tenant_project(self)
+            resolvers = await build_delegated_serving_resolvers(
+                redis=getattr(self, "redis", None), tenant=tenant, project=project,
+            )
+            if resolvers is None:
+                return
+            self._launch_serving_resolvers = resolvers
+        setattr(request.state, SERVING_RESOLVERS_ATTR, resolvers)
+
     @api(method="POST", alias="project_agent_launch_approve", route="operations",
          peer_callers=("problem-board@1-0",))
     async def project_agent_launch_approve(
@@ -5464,6 +5492,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return await self._launch_owner_cards(request, owner, project_ref, resource, required_grants)
 
         await _bind_delegated_client_request_config(self, request)
+        await self._bind_launch_serving_resolvers(request)
         owner, resource = payload["owner_subject"], payload["resource"]
         principal_ref = payload.get("actor_principal")
         if payload.get("delegated") is True:
