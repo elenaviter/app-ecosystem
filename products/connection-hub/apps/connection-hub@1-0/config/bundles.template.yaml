@@ -35,6 +35,8 @@ bundles:
                 visibility: *default_visibility
               connection_edge_challenge_claim:
                 visibility: *default_visibility
+              connection_edge_challenge_confirm:
+                visibility: *default_visibility
               connection_edge_challenge_status:
                 visibility: *default_visibility
               identity_resolve:

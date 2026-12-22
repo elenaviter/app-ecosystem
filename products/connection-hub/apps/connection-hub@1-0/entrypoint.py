@@ -315,6 +315,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "authority_provider_set",
     "platform_sign_in_set",
     "connection_edge_challenge_claim",
+    "connection_edge_challenge_confirm",
     "connection_edge_challenge_create",
     "connection_edge_remove",
     "connection_edge_upsert",
@@ -1256,6 +1257,16 @@ async def _remove_connection_edge_projection(
             subject = str(source.get("subject") or "").strip()
             if authority_id and subject:
                 await cache.remove(authority_id=authority_id, subject=subject)
+
+
+async def _forget_replaced_edges(entrypoint: Any, challenge_id: str, target_user_id: str) -> None:
+    """Before a code connects: drop the cached accounts it replaces. A cache miss waits on the same lock, then reads
+    the durable store, so a code that connects nothing loses nothing."""
+    store = _edge_store(entrypoint)
+    challenge = store.get_edge_challenge(challenge_id=challenge_id) or {}
+    await _remove_connection_edge_projection(entrypoint, store.replaced_edges(
+        target_user_id=target_user_id, provider=str(challenge.get("provider") or ""),
+        provider_subject=str(challenge.get("provider_subject") or "")))
 
 
 def _authenticator_store(entrypoint: Any) -> AuthenticatorStore:
@@ -4440,6 +4451,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "connection_edge_remove": {"visibility": {"user_types": []}},
                             "connection_edge_challenge_create": {"visibility": {"user_types": []}},
                             "connection_edge_challenge_claim": {"visibility": {"user_types": []}},
+                            "connection_edge_challenge_confirm": {"visibility": {"user_types": []}},
                             "connection_edge_challenge_status": {"visibility": {"user_types": []}},
                             "authority_provider_resolve": {"visibility": {"user_types": []}},
                             "authority_provider_entrypoint_resolve": {"visibility": {"user_types": []}},
@@ -10060,6 +10072,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     created_by=current_user,
                     ttl_seconds=ttl_seconds,
                     metadata={"source": "connection_hub.widget"},
+                    confirm_last=payload.get("confirm_last") is True,
                 )
         except ConnectionEdgeRuntimeCacheError as exc:
             return _edge_coordination_unavailable(exc)
@@ -10129,6 +10142,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             }
         try:
             async with _edge_mutation(self):
+                await _forget_replaced_edges(self, str(payload.get("challenge_id") or ""), current_user)
                 result = _edge_store(self).claim_provider_challenge(
                     challenge_id=str(payload.get("challenge_id") or ""),
                     target_user_id=current_user,
@@ -10174,6 +10188,44 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             "message": "Telegram identity proof connected to the authenticated platform user.",
         }
 
+    @api(
+        method="POST",
+        alias="connection_edge_challenge_confirm",
+        route="operations",
+        csrf=True,
+        **_api_visibility("connection_edge_challenge_confirm"),
+    )
+    async def connection_edge_challenge_confirm(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        challenge_id: str = "",
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """The person who made a ``confirm_last`` code connects the account that claimed it, or refuses it."""
+        payload = _payload(data, challenge_id=challenge_id, **kwargs)
+        current_user = _platform_user_id(self, user_id=user_id)
+        if not current_user or current_user == "anonymous":
+            return {"ok": False, "error": "connection_edge_challenge_requires_authenticated_user"}
+        accept = payload.get("accept")
+        if not isinstance(accept, bool):
+            return {"ok": False, "error": "connection_edge_challenge_confirmation_required"}
+        cid = str(payload.get("challenge_id") or "")
+        try:
+            async with _edge_mutation(self):
+                if accept:
+                    await _forget_replaced_edges(self, cid, current_user)
+                result = _edge_store(self).confirm_claimed_challenge(
+                    challenge_id=cid, target_user_id=current_user, accept=accept)
+                if result.get("ok") and result.get("edge"):
+                    await _project_connection_edge(self, result["edge"])
+        except ConnectionEdgeRuntimeCacheError as exc:
+            return _edge_coordination_unavailable(exc)
+        LOGGER.info("[connection-hub.identity] challenge_confirm accept=%s ok=%s error=%s",
+                    accept, result.get("ok"), result.get("error") or "")
+        return result
+
     @api(method="POST", alias="connection_edge_challenge_status", route="operations", **_api_visibility("connection_edge_challenge_status"))
     async def connection_edge_challenge_status(
         self,
@@ -10217,6 +10269,9 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             )
             if edge:
                 response["edge"] = edge
+            response["replaces"] = [str(row.get("label") or "") for row in _edge_store(self).replaced_edges(
+                target_user_id=current_user, provider=str(challenge.get("provider") or ""),
+                provider_subject=provider_subject)]
         return response
 
     @api(method="POST", alias="federated_data_bus_claim", route="public")

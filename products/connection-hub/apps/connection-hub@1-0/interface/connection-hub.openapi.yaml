@@ -371,6 +371,31 @@ paths:
         "200":
           description: Claimed challenge, connection edge, and principal envelope.
 
+  /bundles/{tenant}/{project}/{bundle_id}/operations/connection_edge_challenge_confirm:
+    post:
+      tags: [Connection Edges]
+      summary: Connect or refuse the account that claimed the current user's own challenge.
+      description: >
+        Authenticated route, only for a challenge created with
+        data.confirm_last=true, and only for the platform user who created it.
+        The provider account has claimed the challenge, which connected nothing.
+        data.accept=true connects it and replaces that user's earlier account of
+        the same provider; data.accept=false ends the challenge.
+      operationId: connection_edge_challenge_confirm
+      x-kdcube-result-alias: connection_edge_challenge_confirm
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ConnectionEdgeChallengeStatusEnvelope"
+      responses:
+        "200":
+          description: The challenge, and the connection edge when accepted.
+
   /bundles/{tenant}/{project}/{bundle_id}/operations/connection_edge_challenge_status:
     post:
       tags: [Connection Edges]
@@ -2546,6 +2571,12 @@ components:
                   type: string
                   enum: [telegram]
                   default: telegram
+                confirm_last:
+                  type: boolean
+                  default: false
+                  description: >
+                    The provider account only claims the challenge; its creator
+                    connects it with connection_edge_challenge_confirm.
     ConnectionEdgeChallengeStatusEnvelope:
       allOf:
         - $ref: "#/components/schemas/Envelope"
@@ -2560,6 +2591,9 @@ components:
                 confirmed:
                   type: boolean
                   description: Required only by connection_edge_challenge_claim.
+                accept:
+                  type: boolean
+                  description: Required only by connection_edge_challenge_confirm.
     StartOAuthRequestEnvelope:
       allOf:
         - $ref: "#/components/schemas/Envelope"
