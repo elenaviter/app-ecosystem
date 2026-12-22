@@ -1010,6 +1010,20 @@ def _platform_user_payload(entrypoint: Any, *, user_id: Optional[str] = None) ->
     }
 
 
+def _platform_authority_ids(entrypoint: Any) -> set[str]:
+    """The authority ids that name KDCube's own sign-in: `platform`, `kdcube.platform` (the platform's default,
+    `auth.connection_hub.authority_id`), and any registry authority marked `platform: true`."""
+    ids = {"platform", "kdcube.platform"}
+    registry_authorities = _authority_registry_config(entrypoint).get("authorities")
+    if isinstance(registry_authorities, Mapping):
+        ids.update(
+            str(configured_id).strip()
+            for configured_id, configured in registry_authorities.items()
+            if isinstance(configured, Mapping) and _bool(configured.get("platform"), False)
+        )
+    return ids
+
+
 def _protected_lifecycle_actor(entrypoint: Any) -> str:
     """Positive platform-human context, never a grantor/metadata fallback."""
     user = getattr(getattr(entrypoint, "comm_context", None), "user", None)
@@ -1019,7 +1033,9 @@ def _protected_lifecycle_actor(entrypoint: Any) -> str:
     if not isinstance(authority, Mapping) or user_type not in ("registered", "privileged"):
         return ""
     if (str(getattr(user, "username", "") or "").startswith("integration:")
-            or authority.get("authority_id", "platform") != "platform"
+            # W2438: a platform session names its authority as configured (`kdcube.platform` by default), never only
+            # "platform"; refusing it answered every signed-in person "Sign in to KDCube" in the launch-consent pane.
+            or str(authority.get("authority_id", "platform") or "").strip() not in _platform_authority_ids(entrypoint)
             or any(authority.get(key) for key in ("delegate_identity", "delegated_card_binding", "grantor_user_id"))):
         return ""
     actor = str(getattr(user, "user_id", "") or "").strip()
@@ -3647,14 +3663,7 @@ def _authenticated_platform_request_context(entrypoint: Any) -> Dict[str, Any]:
     if user_type not in {"registered", "paid", "privileged"}:
         return {}
 
-    platform_authority_ids = {"platform", "kdcube.platform"}
-    registry_authorities = _authority_registry_config(entrypoint).get("authorities")
-    if isinstance(registry_authorities, Mapping):
-        platform_authority_ids.update(
-            str(configured_id).strip()
-            for configured_id, configured in registry_authorities.items()
-            if isinstance(configured, Mapping) and _bool(configured.get("platform"), False)
-        )
+    platform_authority_ids = _platform_authority_ids(entrypoint)
     comm = getattr(entrypoint, "comm", None)
     platform_user_id = str(
         authority.get("platform_user_id")
