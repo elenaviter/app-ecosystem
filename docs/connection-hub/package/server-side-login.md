@@ -102,8 +102,10 @@ cookie while the server decides. Nothing in the browser renews anything.
   OIDC provider's name such as `LinkedIn`). `begin_login(next,
   identity_provider="Google")` stores the name on the attempt and the redirect
   carries `identity_provider=Google`, so the issuer sends the browser straight
-  to that provider and its own page never shows; a fixed `prompt` is dropped
-  for that redirect. A name not on the list is refused (`identity_provider_unknown`)
+  to that provider and its own page never shows. A fixed `prompt` stays on that
+  redirect: with `select_account`, Cognito managed login forwards it and Google
+  lets the person choose the account; without it Google may sign in the account
+  the browser already has. A name not on the list is refused (`identity_provider_unknown`)
   before anything is stored, and `identity_provider` may not be fixed in the
   extras. Empty list: no direct provider sign-in.
 - `google_identity.GoogleIdentityUpstream`: the Google Identity Services
