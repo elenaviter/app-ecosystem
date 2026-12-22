@@ -731,6 +731,15 @@ h2 {
 }
 .icon-btn:hover { color: var(--teal-dark); border-color: var(--teal); background: var(--surface-2); }
 .icon-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.icon-btn:disabled { opacity: .5; cursor: not-allowed; }
+.icon-btn--danger { color: var(--danger-text); }
+.icon-btn--danger:hover:not(:disabled) {
+  color: var(--danger-text);
+  background: rgba(var(--danger-rgb), 0.08);
+  border-color: rgba(var(--danger-rgb), 0.4);
+}
+.icon-btn--save { color: #fff; background: var(--blue); border-color: transparent; }
+.icon-btn--save:hover:not(:disabled) { color: #fff; background: var(--blue-dark); border-color: transparent; }
 
 /* The card's action column. Without an explicit basis the text column
    (flex: 1 1 240px) crushes it and the armed revoke row overlaps the buttons
@@ -1491,8 +1500,12 @@ code {
   align-items: start;
   gap: 8px;
 }
-.agent-launch-account { margin-bottom: 8px; }
-.agent-launch-limits label { display: grid; gap: 5px; font-weight: 500; }
+.agent-launch-account { display: flex; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+.agent-launch-account select { flex: 1 1 130px; }
+.agent-launch-account input { flex: 3 1 170px; }
+.agent-launch-consent .icon-btn { width: 32px; height: 32px; }
+.agent-launch-field { display: grid; gap: 5px; align-content: start; }
+.agent-launch-field label { font-weight: 500; }
 .agent-launch-account input, .agent-launch-account select, .agent-launch-limits input {
   box-sizing: border-box;
   width: 100%;
@@ -1504,7 +1517,7 @@ code {
   border: 1px solid var(--line-strong);
   border-radius: 7px;
 }
-.agent-launch-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.agent-launch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 .grant-list {
   display: grid;

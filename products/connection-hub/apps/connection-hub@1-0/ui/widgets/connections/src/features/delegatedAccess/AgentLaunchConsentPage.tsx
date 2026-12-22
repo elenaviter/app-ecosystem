@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { postOp } from '../../api/client';
+import { ConfirmDialog } from '../../components/ConfirmDialog';
+import { InfoMark } from '../../components/InfoMark';
 import { placesInUse, type Place } from './launchPlaces';
 
 const operation = 'project_agent_launch_consent';
@@ -12,6 +14,28 @@ type Consent = { revision: number; version: string; scope: Scope | null };
 type Machine = { host_id: string; label: string };
 type Reply = { ok: boolean; consent?: Consent | null; eligible?: boolean; machines?: Machine[]; in_use?: Place[]; error?: string };
 
+// W2438: every field says what it does behind an info mark, and the form's own small acts are icons with a tooltip.
+const help = {
+  machines: 'The coordinator may start agents for you only on the machines you tick.',
+  accounts: 'The AI accounts your agents may use, each with its program and its email. An agent on any other account is refused.',
+  actions: 'Start runs a new agent. Approve gives it the standard Project Board worker Card. Add puts it in the project. '
+    + 'Tick all three and a started agent joins with nothing for you to press.',
+  capacity: 'Counts every agent the coordinator started for you from the board that still runs, and a start that '
+    + 'waits for your sign-in or approval. When all places are taken, the coordinator can start no more until one is free.',
+  expires: 'From this time the coordinator can no longer start, approve or add agents for you. Agents already running keep '
+    + 'running. Leave it blank for no end.',
+};
+const icons = {
+  trash: 'M3 4.5h10M6.5 4.5V3h3v1.5M4.5 4.5l.5 8.5h6l.5-8.5M7 7v3.5M9 7v3.5',
+  tick: 'M3.5 8.5l3 3 6-6',
+  plus: 'M8 3.5v9M3.5 8h9',
+};
+
+function Icon({ name }: { name: keyof typeof icons }) {
+  return <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+    <path d={icons[name]} fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
+  </svg>;
+}
 
 function localExpiry(value: string | null): string {
   if (!value) return '';
@@ -45,6 +69,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
   const [expiry, setExpiry] = useState('');
   const [saving, setSaving] = useState(false);
   const [confirmRevoke, setConfirmRevoke] = useState(false);
+  const [removing, setRemoving] = useState<number | null>(null);
   const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
 
@@ -78,6 +103,11 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
       && 'how many agents the coordinator may have running for you at once (at least 1)',
   ].filter(Boolean) as string[];
   const missingMessage = `Required to save: ${missing.join(', ')}.`;
+
+  const removeAccount = (index: number) => {
+    setAccounts(accounts.filter((_item, at) => at !== index));
+    setRemoving(null);
+  };
 
   const apply = async (action: 'grant' | 'revoke') => {
     if (action === 'grant' && missing.length) return;
@@ -130,7 +160,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
       {eligible && <form onSubmit={(event) => { event.preventDefault(); void apply('grant'); }}>
         <p>The current coordinator can start, approve, or add agents within the actions and limits you select.</p>
         <fieldset disabled={saving}>
-          <legend>Machines on this project</legend>
+          <legend>Machines on this project<InfoMark text={help.machines} /></legend>
           {machines.length === 0 && <p>Attach one of your machines to the project to continue.</p>}
           <div className="agent-launch-options">{machines.map((machine) => <label key={machine.host_id}>
             <input type="checkbox" checked={machineIds.includes(machine.host_id)}
@@ -139,7 +169,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
           </label>)}</div>
         </fieldset>
         <fieldset disabled={saving}>
-          <legend>Runtime accounts</legend>
+          <legend>Runtime accounts<InfoMark text={help.accounts} /></legend>
           {accounts.map((account, index) => <div key={index} className="agent-launch-account">
             <select aria-label={`Runtime ${index + 1}`} value={account.runtime}
               onChange={(event) => setAccounts(accounts.map((item, at) => at === index
@@ -150,15 +180,15 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
             <input type="email" aria-label={`Account email ${index + 1}`} placeholder="Account email" required value={account.account}
               onChange={(event) => setAccounts(accounts.map((item, at) => at === index
                 ? { ...item, account: event.target.value } : item))} />
-            {accounts.length > 1 && <button type="button" className="btn btn-ghost"
-              onClick={() => setAccounts(accounts.filter((_item, at) => at !== index))}>Remove account</button>}
+            {accounts.length > 1 && <button type="button" className="icon-btn icon-btn--danger"
+              title="Remove account" aria-label={`Remove account ${account.account.trim() || index + 1}`}
+              onClick={() => (account.account.trim() ? setRemoving(index) : removeAccount(index))}><Icon name="trash" /></button>}
           </div>)}
-          <button type="button" className="btn btn-ghost" disabled={accounts.length >= 100}
-            onClick={() => setAccounts([...accounts, { runtime: 'codex', account: '' }])}>Add account</button>
+          <button type="button" className="icon-btn" title="Add account" aria-label="Add account" disabled={accounts.length >= 100}
+            onClick={() => setAccounts([...accounts, { runtime: 'codex', account: '' }])}><Icon name="plus" /></button>
         </fieldset>
         <fieldset disabled={saving}>
-          <legend>Allowed actions</legend>
-          {actions.includes('approve') && <p>Card approvals use the standard Project Board worker role.</p>}
+          <legend>Allowed actions<InfoMark text={help.actions} /></legend>
           <div className="agent-launch-options">{(Object.keys(actionLabels) as Action[]).map((action) => <label key={action}>
             <input type="checkbox" checked={actions.includes(action)}
               onChange={(event) => setActions(selected(actions, action, event.target.checked))} />
@@ -166,26 +196,33 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
           </label>)}</div>
         </fieldset>
         <div className="agent-launch-limits">
-          <label>Agents the coordinator may have running for you at once
-            <input type="number" min={1} max={2147483647} step={1} required value={capacity ?? ''}
-              aria-describedby="agent-launch-capacity-help"
+          <div className="agent-launch-field">
+            <span><label htmlFor="agent-launch-capacity">Agents the coordinator may have running for you at once</label>
+              <InfoMark text={help.capacity} /></span>
+            <input id="agent-launch-capacity" type="number" min={1} max={2147483647} step={1} required value={capacity ?? ''}
+              aria-describedby={places ? 'agent-launch-capacity-places' : undefined}
               disabled={saving} onChange={(event) => setCapacity(event.target.value === '' ? null : event.target.valueAsNumber)} />
-            <small id="agent-launch-capacity-help">
-              Counts every agent the coordinator started for you from the board that still runs, and a start that
-              waits for your sign-in or approval. {placesInUse(places, capacity)}
-            </small>
-          </label>
-          <label>Expires at (optional, local time)
-            <input type="datetime-local" value={expiry} disabled={saving} onChange={(event) => setExpiry(event.target.value)} />
-          </label>
+            {places && <small id="agent-launch-capacity-places">{placesInUse(places, capacity)}</small>}
+          </div>
+          <div className="agent-launch-field">
+            <span><label htmlFor="agent-launch-expires">Expires at (optional, local time)</label>
+              <InfoMark text={help.expires} /></span>
+            <input id="agent-launch-expires" type="datetime-local" value={expiry} disabled={saving}
+              onChange={(event) => setExpiry(event.target.value)} />
+          </div>
         </div>
         {missing.length > 0 && <p id="agent-launch-required">{missingMessage}</p>}
         <div className="agent-launch-actions">
-          <button type="submit" className="btn" disabled={saving || missing.length > 0}
-            aria-describedby={missing.length ? 'agent-launch-required' : undefined}>Save consent</button>
+          <button type="submit" className="icon-btn icon-btn--save" title="Save consent" aria-label="Save consent"
+            disabled={saving || missing.length > 0}
+            aria-describedby={missing.length ? 'agent-launch-required' : undefined}><Icon name="tick" /></button>
           {revokeControl}
         </div>
       </form>}
+      <ConfirmDialog open={removing !== null} tone="danger" confirmLabel="Remove"
+        title={`Remove ${removing === null ? 'this account' : accounts[removing]?.account.trim() || 'this account'}?`}
+        body="The coordinator can no longer start agents on it once you save."
+        onConfirm={() => { if (removing !== null) removeAccount(removing); }} onCancel={() => setRemoving(null)} />
       {!eligible && revokeControl}
       {notice && <p role="status">{notice}</p>}
       {error && <p role="alert" className="error">{error}</p>}
