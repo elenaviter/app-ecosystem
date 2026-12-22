@@ -146,9 +146,9 @@ export function TelegramMiniAppLinkPanel() {
                 This Telegram account is linked to your KDCube user.
               </p>
             ) : (
-              <p className="notice warning">
-                This Telegram account is linked, but no KDCube capabilities are delegated.
-                Unlink and link again to choose what Telegram may use.
+              <p className="notice success">
+                This Telegram account is linked to your KDCube user. It receives messages;
+                to also act from Telegram, unlink and link again here.
               </p>
             )}
             <div className="account account-compact">
