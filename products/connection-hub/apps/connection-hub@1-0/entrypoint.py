@@ -95,6 +95,7 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.hub.authenticators 
     matching_authenticator_rows,
     supported_authenticator_providers,
 )
+from connection_hub.hub import challenge_answers
 from connection_hub.hub.edges import (
     ConnectionEdgeStore,
     edge_actor,
@@ -315,6 +316,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "authority_provider_set",
     "platform_sign_in_set",
     "connection_edge_challenge_claim",
+    "connection_edge_challenge_confirm",
     "connection_edge_challenge_create",
     "connection_edge_remove",
     "connection_edge_upsert",
@@ -410,6 +412,8 @@ CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
     "delegated_to_kdcube_resolve",
     "economic_usage",
     "identity_family_resolve",
+    # Server-to-server, admission-proof-gated: it can claim or end a code, or undo its connection, never connect.
+    "connection_edge_challenge_answer",
     # W609: server-to-server, admission-proof-gated, read-only; no browser form.
     "identity_provider_subject_resolve",
     "project_operation_authorize_for_person",
@@ -1256,6 +1260,18 @@ async def _remove_connection_edge_projection(
             subject = str(source.get("subject") or "").strip()
             if authority_id and subject:
                 await cache.remove(authority_id=authority_id, subject=subject)
+
+
+async def _forget_replaced_edges(entrypoint: Any, challenge_id: str, target_user_id: str = "",
+                                 provider_subject: str = "") -> None:
+    """Before a code connects: drop the cached accounts it replaces. A cache miss waits on the same lock, then reads
+    the durable store, so a code that connects nothing loses nothing."""
+    store = _edge_store(entrypoint)
+    challenge = store.get_edge_challenge(challenge_id=challenge_id) or {}
+    await _remove_connection_edge_projection(entrypoint, store.replaced_edges(
+        target_user_id=target_user_id or str(challenge.get("target_user_id") or ""),
+        provider=str(challenge.get("provider") or ""),
+        provider_subject=provider_subject or str(challenge.get("provider_subject") or "")))
 
 
 def _authenticator_store(entrypoint: Any) -> AuthenticatorStore:
@@ -3875,20 +3891,31 @@ async def _action_confirmation_service(entrypoint: Any, raw_proof: Any, *, opera
                                        now: int | None = None) -> tuple[str, Dict[str, Any] | None]:
     """The proven service id, or a refusal: the same checks as the provider-subject lookup."""
 
+    return await _proven_service(
+        entrypoint, raw_proof, name="action_confirmation", resource=action_confirmations.RESOURCE,
+        expected=lambda **proof: action_confirmations.signature(operation=operation, digest=digest, **proof),
+        audit=lambda service_id, outcome: _action_confirmation_audit(service_id, operation, outcome), now=now)
+
+
+async def _proven_service(entrypoint: Any, raw_proof: Any, *, name: str, resource: str,
+                          expected: Callable[..., str], audit: Callable[[str, str], None],
+                          now: int | None = None) -> tuple[str, Dict[str, Any] | None]:
+    """A registered admission service, proven by its own one-use signature, or a refusal named ``<name>_...``."""
+
     proof = {key: str((raw_proof or {}).get(key) or "") for key in ("service_id", "timestamp", "nonce", "signature")} \
         if isinstance(raw_proof, Mapping) else {"service_id": "", "timestamp": "", "nonce": "", "signature": ""}
     service_id = proof["service_id"]
     if not service_id or not proof["signature"] or not proof["nonce"]:
-        _action_confirmation_audit(service_id, operation, "no_service_proof")
-        return service_id, {"ok": False, "error": "action_confirmation_requires_service_proof", "status": 403}
+        audit(service_id, "no_service_proof")
+        return service_id, {"ok": False, "error": f"{name}_requires_service_proof", "status": 403}
     config = AdmissionConfig.from_connections(_connections_config(entrypoint))
     service = config.service(service_id) if config.enabled else None
-    if service is None or not service.allows_resource(action_confirmations.RESOURCE):
-        _action_confirmation_audit(service_id, operation, "not_permitted")
-        return service_id, {"ok": False, "error": "action_confirmation_not_permitted", "status": 403}
+    if service is None or not service.allows_resource(resource):
+        audit(service_id, "not_permitted")
+        return service_id, {"ok": False, "error": f"{name}_not_permitted", "status": 403}
     secret = await _bundle_secret_value(
         entrypoint, secret_path=service.secret_ref,
-        trace_scope=f"action_confirmation.service.{service.service_id}", warn_missing=True)
+        trace_scope=f"{name}.service.{service.service_id}", warn_missing=True)
     reason = ""
     try:
         issued_at = int(proof["timestamp"])
@@ -3900,21 +3927,58 @@ async def _action_confirmation_service(entrypoint: Any, raw_proof: Any, *, opera
     elif not reason and abs(current - issued_at) > max(1, config.max_clock_skew_seconds):
         reason = "timestamp_outside_window"
     elif not reason:
-        expected = action_confirmations.signature(
-            secret=secret, service_id=service_id, timestamp=proof["timestamp"], nonce=proof["nonce"],
-            operation=operation, digest=digest)
-        if not hmac.compare_digest(expected, proof["signature"]):
+        signed = expected(secret=secret, service_id=service_id, timestamp=proof["timestamp"], nonce=proof["nonce"])
+        if not hmac.compare_digest(signed, proof["signature"]):
             reason = "signature_invalid"
     if reason:
-        _action_confirmation_audit(service_id, operation, f"proof_refused:{reason}")
-        return service_id, {"ok": False, "error": "action_confirmation_proof_invalid", "reason": reason,
+        audit(service_id, f"proof_refused:{reason}")
+        return service_id, {"ok": False, "error": f"{name}_proof_invalid", "reason": reason,
                             "status": 403}
     redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
-    if not await redis.set(f"connection_hub:action_confirmation_nonce:{service_id}:{proof['nonce']}", "1",
+    if not await redis.set(f"connection_hub:{name}_nonce:{service_id}:{proof['nonce']}", "1",
                            nx=True, ex=config.nonce_ttl_seconds):
-        _action_confirmation_audit(service_id, operation, "proof_replayed")
-        return service_id, {"ok": False, "error": "action_confirmation_proof_replayed", "status": 403}
+        audit(service_id, "proof_replayed")
+        return service_id, {"ok": False, "error": f"{name}_proof_replayed", "status": 403}
     return service_id, None
+
+
+async def _connection_edge_challenge_answer(entrypoint: Any, payload: Mapping[str, Any],
+                                            *, now: int | None = None) -> Dict[str, Any]:
+    """A provider account's answer to a person's code, reported by the application whose bot received it."""
+    signed = challenge_answers.request(payload)
+
+    def audit(service_id: str, outcome: str) -> None:
+        # Never the code or the provider account.
+        LOGGER.info("[connection-hub.identity] challenge_answer service=%s provider=%s action=%s outcome=%s",
+                    service_id, signed["provider"], signed["action"], outcome)
+
+    if signed["action"] not in {"offer", "claim", "refuse", "disconnect"} or not all(
+            signed[name] for name in ("challenge_id", "provider", "provider_subject", "authority_id", "label")):
+        return {"ok": False, "error": "connection_edge_challenge_answer_invalid", "status": 400}
+    service_id, refused = await _proven_service(
+        entrypoint, payload.get("service_proof"), name="connection_edge_challenge_answer",
+        resource=challenge_answers.resource(signed["provider"]),
+        expected=lambda **proof: challenge_answers.signature(signed=signed, **proof), audit=audit, now=now)
+    if refused:
+        return refused
+    if not any(row.get("enabled") is not False for row in matching_authenticator_rows(
+            _identity_config(entrypoint), signed["provider"], authority_id=signed["authority_id"],
+            stored_rows=await _cached_authenticator_rows(entrypoint))):
+        audit(service_id, "authority_not_configured")
+        return {"ok": False, "error": "connection_edge_challenge_answer_authority_unknown", "status": 403}
+    try:
+        async with _edge_mutation(entrypoint):
+            store = _edge_store(entrypoint)
+            if signed["action"] == "disconnect":
+                # The cached copy first, as for every removal; one that isn't removed is read again from the store.
+                await _remove_connection_edge_projection(entrypoint, store.list_edges(
+                    source_provider=signed["provider"], source_subject=signed["provider_subject"]))
+            result = store.answer_edge_challenge(**signed)
+    except ConnectionEdgeRuntimeCacheError as exc:
+        return _edge_coordination_unavailable(exc)
+    audit(service_id, str(result.get("status") or result.get("error") or ""))
+    # The application learns whether it worked, not whose code it is.
+    return {key: result[key] for key in ("ok", "status", "error", "expires_at") if key in result}
 
 
 def _action_confirmation_refusal(exc: Exception) -> Dict[str, Any]:
@@ -4440,6 +4504,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "connection_edge_remove": {"visibility": {"user_types": []}},
                             "connection_edge_challenge_create": {"visibility": {"user_types": []}},
                             "connection_edge_challenge_claim": {"visibility": {"user_types": []}},
+                            "connection_edge_challenge_answer": {"visibility": {"user_types": []}},
+                            "connection_edge_challenge_confirm": {"visibility": {"user_types": []}},
                             "connection_edge_challenge_status": {"visibility": {"user_types": []}},
                             "authority_provider_resolve": {"visibility": {"user_types": []}},
                             "authority_provider_entrypoint_resolve": {"visibility": {"user_types": []}},
@@ -10060,6 +10126,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     created_by=current_user,
                     ttl_seconds=ttl_seconds,
                     metadata={"source": "connection_hub.widget"},
+                    confirm_last=payload.get("confirm_last") is True,
                 )
         except ConnectionEdgeRuntimeCacheError as exc:
             return _edge_coordination_unavailable(exc)
@@ -10129,6 +10196,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             }
         try:
             async with _edge_mutation(self):
+                await _forget_replaced_edges(self, str(payload.get("challenge_id") or ""), current_user)
                 result = _edge_store(self).claim_provider_challenge(
                     challenge_id=str(payload.get("challenge_id") or ""),
                     target_user_id=current_user,
@@ -10174,6 +10242,51 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             "message": "Telegram identity proof connected to the authenticated platform user.",
         }
 
+    @api(method="POST", alias="connection_edge_challenge_answer", route="operations",
+         **_api_visibility("connection_edge_challenge_answer"))
+    async def connection_edge_challenge_answer(self, data: Optional[Dict[str, Any]] = None,
+                                               **kwargs: Any) -> Dict[str, Any]:
+        """A proven application reports a provider account's answer to a code; it connects nothing."""
+        return await _connection_edge_challenge_answer(self, _payload(data, **kwargs))
+
+    @api(
+        method="POST",
+        alias="connection_edge_challenge_confirm",
+        route="operations",
+        csrf=True,
+        **_api_visibility("connection_edge_challenge_confirm"),
+    )
+    async def connection_edge_challenge_confirm(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        challenge_id: Optional[str] = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """The person who made a ``confirm_last`` code connects the account that claimed it, or refuses it."""
+        payload = _payload(data, challenge_id=challenge_id, **kwargs)
+        current_user = _platform_user_id(self, user_id=user_id)
+        if not current_user or current_user == "anonymous":
+            return {"ok": False, "error": "connection_edge_challenge_requires_authenticated_user"}
+        accept = payload.get("accept")
+        if not isinstance(accept, bool):
+            return {"ok": False, "error": "connection_edge_challenge_confirmation_required"}
+        cid = str(payload.get("challenge_id") or "")
+        try:
+            async with _edge_mutation(self):
+                if accept:
+                    await _forget_replaced_edges(self, cid, current_user)
+                result = _edge_store(self).confirm_claimed_challenge(
+                    challenge_id=cid, target_user_id=current_user, accept=accept)
+                if result.get("ok") and result.get("edge"):
+                    await _project_connection_edge(self, result["edge"])
+        except ConnectionEdgeRuntimeCacheError as exc:
+            return _edge_coordination_unavailable(exc)
+        LOGGER.info("[connection-hub.identity] challenge_confirm accept=%s ok=%s error=%s",
+                    accept, result.get("ok"), result.get("error") or "")
+        return result
+
     @api(method="POST", alias="connection_edge_challenge_status", route="operations", **_api_visibility("connection_edge_challenge_status"))
     async def connection_edge_challenge_status(
         self,
@@ -10215,8 +10328,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 from_provider=str(challenge.get("provider") or ""),
                 from_subject=provider_subject,
             )
-            if edge:
+            # Never whose connection it is now: the account may have moved to somebody else since.
+            if edge and _edge_platform_user_id(edge) == current_user:
                 response["edge"] = edge
+            response["replaces"] = [str(row.get("label") or "") for row in _edge_store(self).replaced_edges(
+                target_user_id=current_user, provider=str(challenge.get("provider") or ""),
+                provider_subject=provider_subject)]
         return response
 
     @api(method="POST", alias="federated_data_bus_claim", route="public")
@@ -10620,6 +10737,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         )
         try:
             async with _edge_mutation(self):
+                await _forget_replaced_edges(self, str(payload.get("challenge_id") or ""),
+                                             provider_subject=telegram_user_id)
                 result = _edge_store(self).complete_edge_challenge(
                     challenge_id=str(payload.get("challenge_id") or ""),
                     provider="telegram",
