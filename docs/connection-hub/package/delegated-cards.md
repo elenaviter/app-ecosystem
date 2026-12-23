@@ -404,6 +404,12 @@ look for a second Card with the same identity; the next consent does, and
 refuses it. The cost of an hourly refresh
 does not grow with the number of Cards its owner has.
 
+A refresh names a Card that must still be active. When the Card is not, or
+cannot be read at that moment, the refresh is refused (`card_not_active`), the
+Card stays as it is, and the token route withdraws the access key it had just
+made. Only a reviewed consent makes such a Card active again. A Card that was
+only unreadable for a moment renews at the next try, with the same key.
+
 Pre-v7 revisions remain readable through bounded compatibility
 classification. New revisions require `card_kind`. The reviewed migration
 below rewrites retained history to v7 and removes runtime dependence on that

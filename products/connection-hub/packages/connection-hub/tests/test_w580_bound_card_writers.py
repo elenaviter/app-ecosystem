@@ -572,9 +572,10 @@ async def test_a_token_rotation_on_a_staged_oauth_card_is_refused_with_no_effect
         _stage_before(h, "_load_record", card)
     # The token route catches CardConflict and withholds or keeps its tokens.
     # W713: since AE #714 (W676) the owner's Card listing reads a staged Card as its last committed revision,
-    # so the rotation reaches the Card's own pre-write fence, which refuses with the specific reason in both
-    # stages. The refusal still comes before any write.
-    with pytest.raises(CardConflict, match=r"\Acard_transaction_unresolved\Z"):
+    # so a Card staged before the rotation reaches the Card's own pre-write fence. One staged just before the
+    # rotation reads it is refused at that read, with the read's reason. Both come before any write.
+    reason = "card_transaction_unresolved" if stage == "before" else "card_transaction_undecided"
+    with pytest.raises(CardConflict, match=rf"\A{reason}\Z"):
         await _rotate(h)
     if stage == "before":
         # No effect: the Card's current pointer document and every version file (names and bytes) are exactly
