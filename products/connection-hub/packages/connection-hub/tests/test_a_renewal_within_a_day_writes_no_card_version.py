@@ -151,7 +151,8 @@ async def test_a_card_with_a_policy_of_its_own_is_asked_every_time(clock) -> Non
     cards.persist_guarded = guarded
     clock["now"] += HOUR
     await _renew(service)
-    assert asked and cards.writes == 2
+    assert len(asked) == 1, "one renewal is one decision"
+    assert cards.writes == 2
 
 
 @pytest.mark.asyncio

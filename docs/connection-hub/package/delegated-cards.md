@@ -557,7 +557,7 @@ refresh past that limit moves the end. This means:
 - the Card's end can be up to a day earlier than now plus its full life, never later;
 - `last_issued_at` can be up to a day old;
 - ending or changing the Card still ends or changes both keys at their next use;
-- a Card whose store keeps the key itself, and a Card with a write policy of its own, are written every time.
+- a Card whose store holds the key itself, and a Card with a write policy of its own, are written every time.
 
 **A renewal is not announced.** When a usable Card only gets a new key and a later
 end, it allows what it did before, so there is nothing to read anew. A Card that
