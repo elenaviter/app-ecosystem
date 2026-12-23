@@ -177,6 +177,19 @@ def parse_rss_mb(ps_rss_lines: str) -> Optional[float]:
     return max(values) / 1024 if values else None
 
 
+FILE_TABLE_KEYS = ("kern.num_files", "kern.maxfiles", "kern.free_vnodes", "kern.maxvnodes")
+
+
+def parse_sysctl_ints(text: str) -> dict[str, int]:
+    """``sysctl name name ...`` lines (``name: 123``) -> {name: value}; a line that is not a number is left out."""
+    found = {}
+    for line in text.splitlines():
+        name, _, value = line.partition(":")
+        if value.strip().isdigit():
+            found[name.strip()] = int(value)
+    return found
+
+
 def memory_state(swap: Optional[tuple[float, float]], fseventsd_mb: Optional[float], level: Optional[int],
                  free_mb: Optional[float]) -> tuple[Optional[bool], tuple]:
     """(pressure: True, False, or None when nothing could be read; the readings, numbers only)."""
@@ -273,6 +286,9 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
     fsevents_mb = parse_rss_mb(_run(["ps", "-o", "rss=", "-p", ",".join(pid_list)], timeout=5)[1]) if pid_list else None
     pressure, readings = memory_state(parse_swapusage(swap_text), fsevents_mb, level, parse_vm_free_mb(vm))
 
+    # The system's open files and free file entries. Read whatever the exit code: one unknown name must not hide the rest.
+    table = parse_sysctl_ints(_run(["sysctl", *FILE_TABLE_KEYS], timeout=5)[1])
+
     return Checks(
         observed_at=now,
         engine_answers=engine,
@@ -288,4 +304,8 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
         vm_disk_free_gb=vm_free_gb,
         memory_pressure=pressure,
         memory_readings=readings,
+        open_files=table.get("kern.num_files"),
+        max_files=table.get("kern.maxfiles"),
+        free_vnodes=table.get("kern.free_vnodes"),
+        max_vnodes=table.get("kern.maxvnodes"),
     )

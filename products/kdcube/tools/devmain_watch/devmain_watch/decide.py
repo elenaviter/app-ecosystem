@@ -41,6 +41,15 @@ GIB = 2 ** 30
 # runtime profile's pre-refresh gate, in decimal GB (a package refresh peaked at about 10.7 GB on 2026-12-06, and the
 # gate keeps the bottom of such a build above the 3 GB roll-back line).
 VM_DISK_WARN_GB = 14.0
+# The system's open files and its table of file entries (vnodes). On 22 Dec 2026 "too many open files in system" came
+# at 232,000 of 368,640 open files (63 %), so the first limit alone gives almost no warning: macOS answers the same
+# error when no vnode can be reused, and there are only 263,168. ``kern.num_vnodes`` sits at its maximum on a healthy
+# Mac (unused entries stay as a cache), so only the free ones say anything.
+FILE_HANDLES_HIGH_PCT = 60.0
+VNODES_FREE_LOW_PCT = 20.0
+# Either one clears only this many points past its threshold, so a reading at a threshold does not flap.
+FILE_TABLE_HYSTERESIS_PCT = 5.0
+FILE_TABLE_PROBLEMS = ("file_handles_high", "vnodes_low")
 
 
 @dataclass(frozen=True)
@@ -60,6 +69,10 @@ class Checks:
     vm_disk_free_gb: Optional[float] = None # Docker's own disk, read inside chat-proc; None: not readable
     memory_pressure: Optional[bool] = False # swap >= 90 %, fseventsd >= 2 GB resident, or kernel level warning+; None: unread
     memory_readings: tuple = ()             # e.g. ("swap_used_pct=92", "fseventsd_mb=7100", "free_mb=50", "pressure_level=4")
+    open_files: Optional[int] = None        # kern.num_files
+    max_files: Optional[int] = None         # kern.maxfiles
+    free_vnodes: Optional[int] = None       # kern.free_vnodes: entries that can be reused
+    max_vnodes: Optional[int] = None        # kern.maxvnodes
     go_cache_gb: Optional[float] = None     # the shared Go build cache (`go env GOCACHE`), decimal GB; read every 10 min
 
 
@@ -108,7 +121,25 @@ def disk_band_lowered(previous: Optional[float], current: Optional[float]) -> bo
     return current is not None and (previous is None or current < previous)
 
 
-def problems_of(c: Checks, band: Optional[float] = None) -> list[str]:
+def _pct(part: Optional[int], whole: Optional[int]) -> Optional[float]:
+    return 100 * part / whole if part is not None and whole else None
+
+
+def file_table_problems(c: Checks, previous: tuple = ()) -> list[str]:
+    """``file_handles_high`` and ``vnodes_low``. ``previous`` is the last pass's problems: one that was raised stays
+    until its reading is clearly better, and also while it cannot be read, since a full table stops the reading too."""
+    found = []
+    used, free = _pct(c.open_files, c.max_files), _pct(c.free_vnodes, c.max_vnodes)
+    held = "file_handles_high" in previous
+    if held if used is None else used >= FILE_HANDLES_HIGH_PCT - (FILE_TABLE_HYSTERESIS_PCT if held else 0.0):
+        found.append("file_handles_high")
+    held = "vnodes_low" in previous
+    if held if free is None else free < VNODES_FREE_LOW_PCT + (FILE_TABLE_HYSTERESIS_PCT if held else 0.0):
+        found.append("vnodes_low")
+    return found
+
+
+def problems_of(c: Checks, band: Optional[float] = None, previous: tuple = ()) -> list[str]:
     """Problem codes, most severe first. Each maps to at most one safe action."""
     found = []
     if not c.engine_answers or c.vm_network_hung:
@@ -126,6 +157,7 @@ def problems_of(c: Checks, band: Optional[float] = None) -> list[str]:
             found.append("board_down")
     if c.cert_days_left is not None and c.cert_days_left <= CERT_CRIT_DAYS:
         found.append("vault_cert_critical")
+    found += file_table_problems(c, previous)
     if band is not None:
         found.append("disk_low")
     return found
@@ -146,17 +178,17 @@ def _action_for(problem: str, c: Checks, consecutive: dict) -> Optional[str]:
     if problem == "docker_unreachable" and consecutive.get(problem, 0) >= DOCKER_DOWN_PASSES:
         # Memory first (Quickstart's condition 1): under memory pressure, or with memory unread, alert, never restart.
         return "docker_restart" if c.memory_pressure is False else None
-    return None   # service_unhealthy, redis_pool_exhausted, board_down, vault_cert_critical, disk_low: alert only
+    return None   # service_unhealthy, redis_pool_exhausted, board_down, vault_cert_critical, disk_low, the file table: alert only
 
 
 # Problems that keep an incident open but have no safe action. A pass where only these remain counts, for the action
 # limits, as recovered: a disk that stays low for days must not carry Docker restarts from one outage into the next.
-NO_ACTION_PROBLEMS = ("disk_low",)
+NO_ACTION_PROBLEMS = ("disk_low",) + FILE_TABLE_PROBLEMS
 
 
 def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
     band = disk_band(c, s.disk_band)
-    problems = problems_of(c, band)
+    problems = problems_of(c, band, s.problems)
     warnings = warnings_of(c)
     consecutive = {p: s.consecutive.get(p, 0) + 1 for p in problems}
     if s.incident_id and not [p for p in problems if p not in NO_ACTION_PROBLEMS]:
@@ -232,6 +264,14 @@ def _no_action_reason(problems: list[str], consecutive: dict, c: Checks, band: O
             go_cache = f"; Go build cache {c.go_cache_gb:.1f} GB" if c.go_cache_gb is not None else ""
             none.append(f"disk_low ({c.disk_free_gb * 1e9 / GIB:.1f} GiB free on the host, under {band:.0f} GiB{go_cache}: "
                         f"{DISK_STEPS}; the watch frees no disk for this beyond its Go build cache cap)")
+            continue
+        if problem == "file_handles_high" and c.open_files is not None and c.max_files:
+            none.append(f"file_handles_high ({c.open_files} of {c.max_files} open files, "
+                        f"{_pct(c.open_files, c.max_files):.0f} %)")
+            continue
+        if problem == "vnodes_low" and c.free_vnodes is not None and c.max_vnodes:
+            none.append(f"vnodes_low ({c.free_vnodes} of {c.max_vnodes} file entries free, "
+                        f"{_pct(c.free_vnodes, c.max_vnodes):.0f} %)")
             continue
         pending = _PENDING_ACTIONS.get(problem)
         if problem == "docker_unreachable" and c.memory_pressure is not False:
