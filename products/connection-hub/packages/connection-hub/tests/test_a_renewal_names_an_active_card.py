@@ -60,8 +60,9 @@ async def test_a_renewal_that_cannot_read_the_card_changes_nothing_and_the_next_
 
     with monkeypatch.context() as moment:
         moment.setattr(service, "_load_record", unreadable)
-        with pytest.raises(CardConflict):
+        with pytest.raises(CardConflict) as refused:
             await _renew(service, card)
+    assert refused.value.reason == "cache_unavailable"  # why it could not be read, not that it ended
     assert cards.cards[card.access_id] == before
 
     renewed = await _renew(service, card)
