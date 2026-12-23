@@ -53,6 +53,23 @@ class DecideTest(unittest.TestCase):
         both = decide(replace(FAILED, free_vnodes=40_000), State()).state
         self.assertEqual(decide(unread, both).problems, ("file_handles_high", "vnodes_low"))
 
+    def test_no_safe_action_while_the_file_table_is_short(self):
+        """docker info cannot start on a full table: that is no evidence that Docker is down."""
+        for down, action in ((dict(engine_answers=False), "docker_restart"),
+                             (dict(app_containers_running=False), "kdcube_start")):
+            for short in (dict(free_vnodes=100), dict(open_files=230_000), {}):
+                with self.subTest(action=action, short=short):
+                    state, actions = State(), []
+                    for i in range(6):
+                        d = decide(replace(HEALTHY, observed_at=HEALTHY.observed_at + 60 * i, **down, **short), state)
+                        state = d.state
+                        actions.append(d.action)
+                    if short:
+                        self.assertEqual(actions, [None] * 6)
+                        self.assertIn(f"no {action} while the file table is short", d.reason)
+                    else:
+                        self.assertEqual(actions[:3], [None, None, action])     # unchanged on a healthy table
+
     def test_it_never_carries_restarts_from_one_outage_into_the_next(self):
         acted = State(incident_id="x", attempts=3, handed_off=True, problems=("stack_down", "file_handles_high"))
         self.assertEqual(decide(FAILED, acted).state.attempts, 0)

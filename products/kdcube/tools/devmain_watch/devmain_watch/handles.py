@@ -4,7 +4,7 @@ On 22 Dec 2026 dev-main answered "too many open files in system" with 63 % of ``
 later macOS panicked and restarted. Nobody had recorded who held the files.
 
 ``holders`` asks libproc for each process's list of descriptors and counts them. It reads no path and no content, and
-starts one bounded ``ps`` for the names. ``lsof`` is not used: it stopped at 10,000 descriptors for one process.
+starts one bounded ``ps`` for the names. ``lsof`` is not used: it looks up every file, and takes far longer.
 """
 from __future__ import annotations
 

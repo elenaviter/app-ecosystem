@@ -67,6 +67,8 @@ While `file_handles_high` or `vnodes_low` is raised, every pass also counts the 
   counted, and `unread_processes`. The largest three are on the `ACTIVE` line.
 - **What it cannot see:** another user's processes, the system's own among them. They are counted in
   `unread_processes`, so compare `counted` with `open_files` before naming a culprit.
+- **What it holds back:** both safe actions, `kdcube start` and the Docker restart, for as long as either problem is
+  raised. With the table full, `docker info` cannot even start, which looks the same as a Docker that does not answer.
 - **What it never does:** it reads no file name and no content, and it ends no process. A Docker restart, which
   releases what Docker's virtual machine holds, stays a person's decision: it stops the board for every project.
 

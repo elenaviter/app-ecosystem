@@ -172,7 +172,15 @@ def warnings_of(c: Checks) -> list[str]:
     return found
 
 
+def _file_table_short(problems) -> bool:
+    """With the file table short, a command that cannot even start reads as "Docker does not answer" or "no container
+    runs". Neither reading is evidence then, so no safe action follows from it: a person decides."""
+    return any(p in problems for p in FILE_TABLE_PROBLEMS)
+
+
 def _action_for(problem: str, c: Checks, consecutive: dict) -> Optional[str]:
+    if _file_table_short(consecutive):
+        return None
     if problem == "stack_down" and consecutive.get(problem, 0) >= STACK_DOWN_PASSES:
         return "kdcube_start"
     if problem == "docker_unreachable" and consecutive.get(problem, 0) >= DOCKER_DOWN_PASSES:
@@ -216,7 +224,7 @@ def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
         return Decision("handed_off", tuple(problems), tuple(warnings), None,
                         "stopped after repeated failure; a person has the diagnosis", base)
 
-    if ("docker_unreachable" in problems and consecutive.get("docker_unreachable", 0) >= DOCKER_DOWN_PASSES
+    if (not _file_table_short(problems) and "docker_unreachable" in problems and consecutive.get("docker_unreachable", 0) >= DOCKER_DOWN_PASSES
             and c.memory_pressure is not False):
         readings = ", ".join(c.memory_readings) or "memory could not be read"
         return Decision("incident", tuple(problems), tuple(warnings), None,
@@ -274,6 +282,9 @@ def _no_action_reason(problems: list[str], consecutive: dict, c: Checks, band: O
                         f"{_pct(c.free_vnodes, c.max_vnodes):.0f} %)")
             continue
         pending = _PENDING_ACTIONS.get(problem)
+        if pending and _file_table_short(problems):
+            none.append(f"{problem} (no {pending[0]} while the file table is short: the check itself may have failed)")
+            continue
         if problem == "docker_unreachable" and c.memory_pressure is not False:
             # Under memory pressure (or with memory unread) the restart never comes: say so, don't count toward it.
             none.append(problem + " (no Docker restart while memory is under pressure or unread)")
