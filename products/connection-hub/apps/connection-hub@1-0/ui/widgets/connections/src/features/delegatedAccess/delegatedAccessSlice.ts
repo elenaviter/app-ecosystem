@@ -462,7 +462,7 @@ export const returnControlToDescriptor = createAsyncThunk<
 );
 
 export const PERSON_REMOVAL_GUIDANCE =
-  'Remove this person in Project Board (Team). Their Control Card and access stay as they are until then.';
+  'Remove this person in the project, under Team. Their Control Card and access stay as they are until then.';
 
 export const revokeDelegatedAccess = createAsyncThunk<
   DelegatedAccessRevokeResult,

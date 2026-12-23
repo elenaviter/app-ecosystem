@@ -584,17 +584,17 @@ def _grantor_edit(raw: Mapping[str, Any]) -> dict[str, Any]:
 _BOARD_DRIFT_OPERATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
 
 
-async def _board_stage_drift(
+async def _app_stage_drift(
     host: Any,
+    app: str,
     active: CatalogDocument,
     originals: Mapping[tuple[str, str], Mapping[str, Any] | None],
 ) -> dict[tuple[str, str], dict[str, Any]]:
-    """Read only the Board resource's proven drift on each exact original."""
+    """The proven drift of the app's own MCP resource, and of nothing else, on each exact original."""
     config = oauth_delegated_config_from_connections(active.connections)
-    board_suffix = "/problem-board@1-0/public/mcp/problem_board"
     resources = {
         row.resource for row in config.resources
-        if row.resource.rstrip("*").endswith(board_suffix)
+        if row.resource.rstrip("*").rpartition("/")[0].endswith(f"/{app}/public/mcp")
     }
     baselines: dict[str, tuple[CatalogDocument | None, str]] = {}
     evidence = {}
@@ -663,7 +663,7 @@ async def plan_card_lifecycle(
     actor_kind: str,
     request_id: str,
     authorization: LifecyclePlanAuthorization,
-    include_board_drift: bool = False,
+    drift_of_app: str = "",
     construction_at: int | None = None,
     save_observation: bool = False,
 ) -> dict[str, Any]:
@@ -1554,8 +1554,8 @@ async def plan_card_lifecycle(
         }
         if save_observation:
             plan["save_observation"] = {"originals": originals}
-        if include_board_drift:
-            plan["board_drift"] = await _board_stage_drift(host, active, originals)
+        if drift_of_app:
+            plan["board_drift"] = await _app_stage_drift(host, drift_of_app, active, originals)
         return {"ok": True, "plan": plan}
     except CardLifecyclePlanRefused as exc:
         return {"ok": False, "error": exc.reason, "status": exc.status}

@@ -61,13 +61,13 @@ def _role(card, *, add_grants=(), add_operations=(), remove_operations=(), opera
             "remove_operations": list(remove_operations), "operation_grants": operation_grants, **override}
 
 
-async def _plan(host, updates, *, include_board_drift=False):
+async def _plan(host, updates, *, drift_of_app=""):
     data = {"scope": PROJECT, "request_id": REQUEST, "actor_subject": ACTOR, "delegable_grants": ["work:admin"],
             "project_control": None, "creations": [], "updates": updates}
     return await plan_card_lifecycle(host, project_ref=PROJECT, creations=[], updates=updates, actor_subject=ACTOR,
                                      actor_kind="caller", request_id=REQUEST,
                                      authorization=stage_authorization(data, "d" * 64),
-                                     include_board_drift=include_board_drift)
+                                     drift_of_app=drift_of_app)
 
 
 def _after(plan):
@@ -301,7 +301,7 @@ async def test_plan_captures_original_board_drift_against_the_planning_catalog(a
             return before, ""
 
     update = {**_role(control, add_operations=["project.new"]), "resource": board}
-    plan = await _plan(DriftHost(project, control), [update], include_board_drift=True)
+    plan = await _plan(DriftHost(project, control), [update], drift_of_app="problem-board@1-0")
     assert plan["ok"] is True, plan
     after = _after(plan)[control.access_id][1]
     assert after.catalog_version == active.version
@@ -311,3 +311,6 @@ async def test_plan_captures_original_board_drift_against_the_planning_catalog(a
         "accepted_resource_revision": "older-descriptor" if acceptance else None,
         "drift_added": ["project.new"]}}
     assert plan["plan"]["board_drift"] == (expected if baseline_kind == "verified" else {})
+    for app in ("another-app@1-0", "board@1-0", "problem-board@1-0/public/mcp"):
+        other_app = await _plan(DriftHost(project, control), [update], drift_of_app=app)
+        assert other_app["plan"]["board_drift"] == {}

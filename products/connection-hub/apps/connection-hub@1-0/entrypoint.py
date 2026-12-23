@@ -393,7 +393,7 @@ CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
     "action_confirmation_poll",
     # Read-only: the named person reads what they are asked to confirm.
     "action_confirmation_read",
-    # Read-only, for the peer app named in its declaration.
+    # Read-only, for the configured project host.
     "project_owner_github_link_state",
     # Restricted to the authenticated project host.
     "project_agent_launch_authorize",
@@ -5423,8 +5423,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         )
         return answer.get("ok") is True and answer.get("allowed") is True
 
-    @api(method="POST", alias="project_agent_launch_authorize", route="operations",
-         peer_callers=("problem-board@1-0",))
+    @api(method="POST", alias="project_agent_launch_authorize", route="operations")
     async def project_agent_launch_authorize(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
     ) -> Dict[str, Any]:
@@ -5435,8 +5434,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             self, _payload(data, **kwargs), tenant_project=_runtime_tenant_project(self), owner_cards=owner_cards,
         )
 
-    @api(method="POST", alias="project_agent_launch_pool", route="operations",
-         peer_callers=("problem-board@1-0",))
+    @api(method="POST", alias="project_agent_launch_pool", route="operations")
     async def project_agent_launch_pool(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
     ) -> Dict[str, Any]:
@@ -5529,8 +5527,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     saved, active.version)
         return {"ok": True, "catalog_version": str(active.version)}
 
-    @api(method="POST", alias="project_agent_launch_approve", route="operations",
-         peer_callers=("problem-board@1-0",))
+    @api(method="POST", alias="project_agent_launch_approve", route="operations")
     async def project_agent_launch_approve(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
     ) -> Dict[str, Any]:
@@ -5611,13 +5608,17 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
     # ── an attending agent's GitHub token (W371) ────────────────────────────
 
-    @api(method="POST", alias="project_owner_github_link_state", route="operations",
-         peer_callers=("problem-board@1-0",))
+    @api(method="POST", alias="project_owner_github_link_state", route="operations")
     async def project_owner_github_link_state(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
     ) -> Dict[str, Any]:
-        """The Board supplies the verified grantor from its serving Card."""
+        """The configured project host supplies the verified grantor from its serving Card; nobody else may ask."""
+        from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import current_peer_caller_bundle_id
+        from .services.project_membership import project_membership_config
 
+        provider = project_membership_config(self)
+        if not provider.provider_bundle_id or current_peer_caller_bundle_id() != provider.provider_bundle_id:
+            return {"ok": False, "error": "project_github_link_state_project_host_required", "status": 403}
         payload = _payload(data, **kwargs)
         owner = str(payload.get("owner_subject") or "").strip()
         project_ref = str(payload.get("project_ref") or "").strip()

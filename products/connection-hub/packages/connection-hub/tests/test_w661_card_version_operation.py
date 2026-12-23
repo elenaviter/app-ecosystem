@@ -266,13 +266,13 @@ async def test_opt_in_stage_binds_drift_to_the_signed_member_and_preserves_old_s
     request = _request(STAGE_WITH_DRIFT)
     result = _verified(await operation.answer(request), request)
     assert result == {"kind": "staged", "members": [link], "drift_evidence": [{**link, **drift}]}
-    assert planner.calls[-1]["include_board_drift"] is True
+    assert planner.calls[-1]["drift_of_app"] == "problem-board@1-0"
 
     replay = _request(STAGE_WITH_DRIFT)
     assert _verified(await operation.answer(replay), replay) == result
     legacy = _request()
     assert _verified(await operation.answer(legacy), legacy) == {"kind": "staged", "members": [link]}
-    assert "include_board_drift" not in planner.calls[-1]
+    assert "drift_of_app" not in planner.calls[-1]
     assert len(store.staged) == 1
 
     publish = _request("publish")
@@ -289,14 +289,13 @@ async def test_opt_in_stage_without_board_evidence_keeps_the_member_link():
 
 
 @pytest.mark.asyncio
-async def test_drift_stage_refuses_other_participant_audiences_without_staging():
+async def test_a_drift_stage_reads_the_callers_own_app_only():
+    """The app is the audience of the authenticated caller, never a field of the request."""
     audience = "another-app@1-0"
-    operation, planner, store = _operation(audience=audience)
+    operation, planner, _store = _operation(audience=audience)
     request = _request(STAGE_WITH_DRIFT)
-    assert _verified(await operation.answer(request), request, audience=audience) == {
-        "kind": "refused", "code": "request_scope_invalid", "status": 403,
-    }
-    assert not planner.calls and not store.staged
+    assert _verified(await operation.answer(request), request, audience=audience)["kind"] == "staged"
+    assert planner.calls[-1]["drift_of_app"] == audience
 
 
 @pytest.mark.asyncio

@@ -27,25 +27,20 @@ APP_NAMES = re.compile(r"problem[ _.-]?board|project[ _.-]?board", re.I)
 PRODUCT_WORDS = re.compile(APP_NAMES.pattern + r"|(?<![a-z_])coordinator(?![a-z])|\bwork:[a-z]", re.I)
 
 KNOWN: dict[str, int] = {
-    f"{APP}/entrypoint.py": 4,
     f"{APP}/services/agent_launch_consent.py": 3,
     f"{UI}/AgentLaunchConsentPage.tsx": 15,
-    f"{UI}/DelegatedAccessPanel.tsx": 3,
-    f"{UI}/accessCardFocus.ts": 2,
+    f"{UI}/DelegatedAccessPanel.tsx": 2,
+    f"{UI}/accessCardFocus.ts": 1,
     f"{UI}/cardEditability.ts": 1,
     f"{UI}/cardLabels.ts": 3,
-    f"{UI}/delegatedAccessSlice.ts": 1,
     f"{UI}/projectNames.ts": 1,
     f"{UI}/projectPersonControl.ts": 1,
     f"{PACKAGE}/card_save_codes.py": 1,
     f"{CARDS}/agent_lifecycle_plan.py": 1,
     f"{CARDS}/automation_access.py": 1,
-    f"{CARDS}/card_lifecycle_plan.py": 1,
-    f"{CARDS}/cards/participant_card_version.py": 1,
     f"{CARDS}/cards/save_preview.py": 11,
     f"{CARDS}/controls/project_mcp_family.py": 1,
     f"{CARDS}/legacy_binding_repair.py": 1,
-    f"{CARDS}/managed_card_edit_forward.py": 4,
     f"{CARDS}/project_authorization.py": 3,
 }
 

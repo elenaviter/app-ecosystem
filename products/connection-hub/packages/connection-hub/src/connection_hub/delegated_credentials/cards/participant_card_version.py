@@ -554,10 +554,8 @@ class CardVersionOperation:
         if data["schema"] == REQUEST_SCHEMA_V2:
             return await SavePreview(self).dispatch(caller, data)
         if data["op"] in _STAGE_OPS:
-            if data["op"] == STAGE_WITH_DRIFT and caller.audience != "problem-board@1-0":
-                raise CardVersionRefused("request_scope_invalid")
             try:
-                return await self._stage(data, binding)
+                return await self._stage(data, binding, app=caller.audience)
             except _AlreadyApplied:
                 # v6.3 item 6: every update already holds; nothing staged, nothing written, no txn marker.
                 return {"kind": "already_applied"}
@@ -585,7 +583,7 @@ class CardVersionOperation:
             raise CardVersionRefused("storage_unavailable")
         return {"kind": "rollback", "state": state}
 
-    async def _stage(self, data: Mapping[str, Any], binding: Mapping[str, str]) -> dict[str, Any]:
+    async def _stage(self, data: Mapping[str, Any], binding: Mapping[str, str], *, app: str) -> dict[str, Any]:
         txn, digest = data["txn"], stage_digest(data)
         with_drift = data["op"] == STAGE_WITH_DRIFT
         try:
@@ -597,7 +595,7 @@ class CardVersionOperation:
                                       updates=list(data["updates"]), actor_subject=data["actor_subject"],
                                       actor_kind=data["actor_kind"], request_id=data["request_id"],
                                       authorization=authorization,
-                                      **({"include_board_drift": True} if with_drift else {}))
+                                      **({"drift_of_app": app} if with_drift else {}))
         if not isinstance(planned, Mapping) or planned.get("ok") is not True:
             code = planned.get("error") if isinstance(planned, Mapping) else None
             if code in _CARD_CHANGED:
