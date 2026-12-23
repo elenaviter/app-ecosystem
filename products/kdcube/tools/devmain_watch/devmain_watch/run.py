@@ -31,8 +31,8 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import checks as checks_mod
-from . import space
-from .decide import DISK_BANDS_GIB, GIB, VM_DISK_WARN_GB, Checks, Decision, State, decide, disk_band_lowered
+from . import handles, space
+from .decide import DISK_BANDS_GIB, FILE_TABLE_PROBLEMS, GIB, VM_DISK_WARN_GB, Checks, Decision, State, decide, disk_band_lowered
 
 ACTION_COMMANDS = {
     "kdcube_start": lambda cfg: ["kdcube", "start", "--workdir", str(cfg.workdir)],
@@ -223,6 +223,17 @@ def temp_folders_reading(observed: Checks, decision: Decision, home: Path, *,
     return folders
 
 
+def file_holders_reading(decision: Decision, *, measure: Callable[[], Optional[dict]]) -> Optional[dict]:
+    """Who holds the most open files (``handles.holders``), on every pass while the file table is a problem, so the
+    incident shows who grew. Read-only, and taken after the pass's action, so it never delays one."""
+    if not any(p in decision.problems for p in FILE_TABLE_PROBLEMS):
+        return None
+    try:
+        return measure()
+    except Exception:  # noqa: BLE001 - naming holders is a help; it must never stop the pass
+        return None
+
+
 def _etime_seconds(etime: str) -> Optional[int]:
     """``ps -o etime`` (``[[dd-]hh:]mm:ss``) in seconds; None when it does not parse."""
     days, _, clock = etime.rpartition("-")
@@ -312,7 +323,8 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
              runner: Callable = bounded_runner,
              go_cache: Callable[[], Optional[float]] = checks_mod.go_cache_gb,
              processes: Callable[[], tuple[int, str]] = process_list,
-             temp_folders: Optional[Callable[[], Optional[list]]] = None) -> Decision:
+             temp_folders: Optional[Callable[[], Optional[list]]] = None,
+             file_holders: Callable[[], Optional[dict]] = handles.holders) -> Decision:
     state_path, active = home / "state.json", home / "ACTIVE"
     if temp_folders is None:
         temp_folders = lambda: space.largest_temp_folders(  # noqa: E731
@@ -353,6 +365,7 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
                 state=dataclasses.replace(decision.state, handed_off=True))
 
     folders = temp_folders_reading(observed, decision, home, measure=temp_folders)
+    holding = file_holders_reading(decision, measure=file_holders)
     incident_id = decision.state.incident_id or previous.incident_id
     if incident_id:
         path = home / "incidents" / f"{incident_id}.json"
@@ -363,7 +376,7 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
         record["passes"].append({"observed_at": observed.observed_at, "checks": dataclasses.asdict(observed),
                                  "verdict": decision.verdict, "problems": list(decision.problems),
                                  "warnings": list(decision.warnings), "reason": decision.reason,
-                                 "receipt": receipt, "temp_folders": folders})
+                                 "receipt": receipt, "temp_folders": folders, "file_holders": holding})
         record["passes"] = record["passes"][-500:]
         save_json(path, record)
 
@@ -386,6 +399,7 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
             disk += "; " + space.summary(folders)
         line = (f"{decision.verdict}: {', '.join(decision.problems) or 'recovered'}; {decision.reason}"
                 + (f"; action {receipt['action']} rc={receipt['rc']}" if receipt else "") + disk
+                + (f"; {handles.summary(holding)}" if holding else "")
                 + (f"; new: {', '.join(appeared)}" if appeared else "")
                 + (f"; recovered: {', '.join(cleared)}; still: {', '.join(decision.problems)}" if cleared else "")
                 + (" (dry run)" if dry_run else ""))

@@ -94,6 +94,29 @@ class TodaysOutagesTest(unittest.TestCase):
         self.assertEqual((d.verdict, d.problems, d.action), ("incident", ("tunnel_down",), None))
         self.assertEqual(decide(replace(HEALTHY, tunnel_up=None), State()).verdict, "ok")
 
+    def test_a_tunnel_that_stays_down_does_not_use_up_the_actions_of_a_later_outage(self):
+        no_tunnel = replace(HEALTHY, tunnel_up=False)
+        off = replace(no_tunnel, engine_answers=False, board_answers=False)
+        down = replace(no_tunnel, app_containers_running=False, board_answers=False)
+        now, state, acted = 0.0, State(), []
+        for outage in range(5):   # each outage takes one action, then only the tunnel stays down for an hour
+            for c in [off if outage % 2 else down] * 3 + [no_tunnel] * 2:
+                now += 60
+                d = decide(replace(c, observed_at=now), state)
+                state = d.state
+                acted.append(d.action)
+            self.assertEqual((d.verdict, d.problems), ("incident", ("tunnel_down",)))
+            now += 3600
+        self.assertEqual([a for a in acted if a], ["kdcube_start", "docker_restart"] * 2 + ["kdcube_start"])
+
+    def test_with_the_file_table_short_no_outage_leads_to_an_action(self):
+        short = dict(open_files=230_000, max_files=368_640, tunnel_up=False, board_answers=False)
+        for broken in (dict(engine_answers=False), dict(app_containers_running=False),
+                       dict(engine_answers=False, app_containers_running=False)):
+            passes = run([replace(HEALTHY, **short, **broken)] * 6)
+            self.assertEqual([d.action for d in passes], [None] * 6)
+            self.assertIn("file_handles_high", passes[-1].problems)
+
     def test_memory_pressure_alerts_and_never_restarts_docker(self):
         """Quickstart's condition 1, the 2-3 Dec case: about 50 MB free, swap 18 of 19.5 GB, fseventsd at 7 GB. A Docker
         restart did not relieve it; a person restarts fseventsd."""
