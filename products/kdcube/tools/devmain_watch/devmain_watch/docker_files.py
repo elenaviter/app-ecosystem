@@ -23,14 +23,17 @@ from .handles import open_file_counter, parse_processes
 LINE = 120_000
 EVERY_SECONDS = 3600
 SETTLE_SECONDS = 60
+LATE_SECONDS = 5 * 60               # a count later than this says nothing about the run
 LITTLE = 10_000
 TIMEOUT = 60
 SWITCH, STATE, LOG = "DOCKER_FILES_ON", "docker_files.json", "docker_files.jsonl"
 STOPPED = "docker_files_stopped"
 MACHINE = "com.apple.Virtualization.VirtualMachine"
-# An image that is on dev-main already; it is never fetched.
+# One exact image that is on dev-main already, by its digest: it runs with full rights, so no newer `alpine` may take
+# its place. It is never fetched.
 COMMAND = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--privileged", "--entrypoint", "sh",
-           "alpine:latest", "-c", "echo 2 > /proc/sys/vm/drop_caches"]
+           "alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e",
+           "-c", "echo 2 > /proc/sys/vm/drop_caches"]
 
 
 def docker_open_files(*, run: Callable = bounded_run,
@@ -68,10 +71,11 @@ def keep_low(home: Path, *, now: float, total: Optional[int], blocked: Optional[
         if now - pending["at"] < SETTLE_SECONDS:
             return None
         after = measure()
-        freed = 0 if pending["rc"] != 0 else None if after is None else pending["before"] - after
+        late = now - pending["at"] > LATE_SECONDS        # the Mac slept, or the watch stood still
+        freed = 0 if pending["rc"] != 0 else None if after is None or late else pending["before"] - after
         line = {**pending, "after": after, "freed": freed}
         state["pending"] = None
-        if freed is not None:                            # Docker gone within the minute says nothing about the run
+        if freed is not None:                            # a late count, or Docker gone, says nothing about the run
             state["little"] = state.get("little", 0) + 1 if freed < LITTLE else 0
         state["stopped"] = line["stopped"] = state.get("little", 0) >= 2
     elif not state.get("stopped") and total is not None and total >= LINE \

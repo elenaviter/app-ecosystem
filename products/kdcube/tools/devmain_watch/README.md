@@ -95,10 +95,11 @@ deleted and nothing stops. On 23 Dec 2026 it took dev-main from 165,733 to 127,0
 - **At most once an hour, and never** while a window is open, in a pass that ran a safe action, or while Docker does not
   answer. It writes the reason once.
 - **The record:** one line for each run in `docker_files.jsonl`: time, count before, count at least a minute after,
-  seconds, exit code.
+  seconds, exit code. A count more than 5 minutes late is written down, but judges nothing.
 - **It stops itself** when two runs in a row freed less than 10,000, with the warning `docker_files_stopped`. To let it
   try again, remove `docker_files.json`.
-- **The image** `alpine:latest` has to be on the machine; it is never fetched.
+- **The image** is one exact `alpine`, named by its digest in `docker_files.py`, because it runs with full rights. It has
+  to be on the machine and is never fetched; without it a run fails, and two of those stop it.
 - **It ends** when fewer folders are shared with the containers. It is not the repair.
 
 ## Limits
@@ -157,6 +158,11 @@ python3 install.py --apply --live  # allow the safe actions
 python3 install.py --remove        # uninstall; records stay
 python3 -m devmain_watch.run --dry-run --home /tmp/watch   # one pass by hand
 ```
+
+**On a Mac, from an agent that Project Board started, the installer changes nothing and says so.** macOS lets such a
+program unload a start item, but not load one, so the watch would stay off. To give a running watch new code there,
+keep a copy of the folder its start item names, put the new files into that folder, and write the commit into `VERSION`
+beside `install.py`. The next pass, within a minute, uses them.
 
 ## Tests
 

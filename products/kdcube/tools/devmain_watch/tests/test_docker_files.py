@@ -58,7 +58,8 @@ class DockerFilesTest(unittest.TestCase):
 
     def test_the_command_is_the_approved_one(self):
         self.assertEqual(" ".join(docker_files.COMMAND),
-                         "docker run --rm --pull=never --network none --privileged --entrypoint sh alpine:latest -c "
+                         "docker run --rm --pull=never --network none --privileged --entrypoint sh "
+                         "alpine@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e -c "
                          "echo 2 > /proc/sys/vm/drop_caches")
 
     def test_nothing_without_the_switch_or_under_the_line(self):
@@ -111,6 +112,15 @@ class DockerFilesTest(unittest.TestCase):
         self.count = None
         self.at(60)
         self.assertEqual((self.log()[0]["freed"], docker_files.load(self.home).get("little", 0)), (None, 0))
+
+    def test_a_count_hours_later_is_written_down_but_judges_nothing(self):
+        for night in range(2):
+            self.count = 125_000
+            self.at(night * 36_000)
+            self.count = 128_000
+            self.at(night * 36_000 + 10_800, open_files=100_000)
+        self.assertEqual([(x["after"], x["freed"], x["stopped"]) for x in self.log()], [(128_000, None, False)] * 2)
+        self.assertEqual((len(self.calls), docker_files.warnings(self.home)), (2, set()))
 
     def test_a_failing_count_never_stops_the_pass(self):
         def broken():
