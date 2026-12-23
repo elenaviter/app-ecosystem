@@ -24,6 +24,30 @@ hold before it is switched on. Everything here is **off by default**:
 | Decision routing | `RoutedDecisionPort` | A Card staged by another application's transaction reads its decision from that application's authority. |
 | Recovery | cron `card-transaction-recover` | Finishes or presumes-aborts in-doubt Hub transactions, page by page, with the cursor kept in Redis. |
 
+### Calls made while a Card is reserved
+
+A change reserves its Card from prepare until the decision, and a reserved
+Card is refused everywhere. A change may run inside a request made with that
+same Card (an agent joining a project, for example), so the calls between the
+two applications during that time must not be checked against it. These
+operations therefore declare `caller_proof="service"`: the platform makes the
+call as the calling application, with no surrounding user or Card, and the
+signature in the body is what authenticates it.
+
+| Operation | Called while the Card is reserved |
+|---|---|
+| `card_transaction_participant` | yes: `prepare`'s re-read, `read_pending`, `finish` |
+| `card_census_read` | yes: the check repeated before the decision |
+| `card_candidate_set_read_prepared` | yes: the prepared set is read back |
+| the coordinator's decision read (Project Board: `project_card_transaction_authority`) | yes: the Hub asks for the intent and the decision |
+| `card_lifecycle_plan`, `card_invitation_census_read` | no: both run before anything is reserved |
+| `card_version` | no: it reserves the Card only inside one PUBLISH, never between two calls |
+
+An operation that is not in the first group stays checked against the
+surrounding request. An older platform can't load an app that uses the
+argument: deploy the platform first, and go back in the opposite order. The
+platform's rule is in its "Calls An App Makes As Itself" documentation.
+
 ### Who releases a catalog fence
 
 A transaction that names a catalog version holds its fence until it is decided

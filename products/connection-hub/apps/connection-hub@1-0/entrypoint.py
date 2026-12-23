@@ -5702,7 +5702,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
     # ── direct protected-service admission ──────────────────────────────────
 
-    @api(method="POST", alias="card_transaction_participant", route="public")
+    @api(method="POST", alias="card_transaction_participant", route="public", caller_proof="service")
     @request_counters.counted("card_transaction_participant")
     async def card_transaction_participant(
         self,
@@ -5798,7 +5798,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             nonce_prefix=f"connection-hub:{tenant}:{project}:card-invitation-census:nonce:")
         return await operation.answer(payload)
 
-    @api(method="POST", alias="card_census_read", route="public")
+    @api(method="POST", alias="card_census_read", route="public", caller_proof="service")
     @request_counters.counted("card_census_read")
     async def card_census_read(
         self,
@@ -5882,7 +5882,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         del request
         return await self._candidate_set_operation(_payload(data, **kwargs), read_prepared=False)
 
-    @api(method="POST", alias="card_candidate_set_read_prepared", route="public")
+    @api(method="POST", alias="card_candidate_set_read_prepared", route="public", caller_proof="service")
     @request_counters.counted("card_candidate_set_read_prepared")
     async def card_candidate_set_read_prepared(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
