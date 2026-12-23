@@ -114,6 +114,18 @@ class DeviceAuthorizationGrant:
     token: OAuthTokenSet
 
 
+# While the server is away the client asks less and less often, up to this wait (RFC 8628, section 3.5).
+MAX_AWAY_WAIT_SECONDS = 30.0
+
+
+def _server_away(details: Mapping[str, Any]) -> bool:
+    """Whether a poll got no answer from the token endpoint itself: the connection failed, or a gateway answered for a
+    server that restarts. It decides nothing about the request, which the server still holds, so the client goes on
+    asking until the request expires."""
+    status = details.get("status")
+    return status in (502, 503, 504) if status else bool(details.get("failure_kind"))
+
+
 class DeviceAuthorizationFlow:
     def __init__(
         self,
@@ -170,6 +182,7 @@ class DeviceAuthorizationFlow:
         )
         presenter(prompt)
         interval = prompt.interval
+        wait = float(interval)
         deadline = self._monotonic() + prompt.expires_in
         if timeout_seconds is not None:
             deadline = min(deadline, self._monotonic() + max(1.0, timeout_seconds))
@@ -180,7 +193,7 @@ class DeviceAuthorizationFlow:
                     "oauth_device_expired",
                     "The device authorization request expired before approval.",
                 )
-            await self._sleep(min(float(interval), remaining))
+            await self._sleep(min(wait, remaining))
             if self._monotonic() >= deadline:
                 raise AuthorizationError(
                     "oauth_device_expired",
@@ -194,11 +207,17 @@ class DeviceAuthorizationFlow:
                     scope=scope,
                 )
             except AuthorizationError as exc:
-                oauth_error = str(getattr(exc, "details", {}).get("oauth_error") or "")
+                details = getattr(exc, "details", {})
+                oauth_error = str(details.get("oauth_error") or "")
+                if not oauth_error and _server_away(details):
+                    wait = min(wait * 2, max(float(interval), MAX_AWAY_WAIT_SECONDS))
+                    continue
                 if oauth_error == "authorization_pending":
+                    wait = float(interval)
                     continue
                 if oauth_error == "slow_down":
                     interval += 5
+                    wait = float(interval)
                     continue
                 code = {
                     "access_denied": "oauth_device_access_denied",
