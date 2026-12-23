@@ -6,6 +6,7 @@ Parsers never keep or return log text: they reduce output to booleans, counts an
 from __future__ import annotations
 
 import datetime as dt
+import json
 import os
 import re
 import shutil
@@ -31,6 +32,10 @@ class Config:
     vault_server_cert: Path = Path.home() / ".kdcube/host-vault/demo-functional/tls/server.crt"
     vault_client_cert: Path = Path.home() / ".kdcube/host-vault-identities/demo-tenant__demo-project/host-vault-client.crt"
     docker_backend_log: Path = Path.home() / "Library/Containers/com.docker.docker/Data/log/host/com.docker.backend.log"
+    # The public tunnel: Caddy on this port, and ngrok, which carries it. Checked only where this Caddyfile exists.
+    tunnel_config: Path = Path.home() / ".kdcube/ngrok/site-app.Caddyfile"
+    tunnel_port: int = 18080
+    ngrok_api: str = "http://127.0.0.1:4040/api/tunnels"
     data_volume: Path = Path("/System/Volumes/Data")
     temp_root: Path = Path("/private/tmp")   # where agents' scratch folders grow (W335)
     workspace_roots: tuple = (Path.home() / ".kdcube/pb/workspaces", Path.home() / ".pb/workspaces")  # W471
@@ -140,6 +145,30 @@ def board_answer_from_status(code: Optional[int]) -> Optional[bool]:
     if code is None:
         return None
     return code in BOARD_UP_CODES
+
+
+def ngrok_carries(tunnels_json: str, port: int) -> bool:
+    """ngrok's own local list of open tunnels names one that leads to ``port`` on this machine."""
+    try:
+        tunnels = json.loads(tunnels_json).get("tunnels") or []
+        return any(str((t.get("config") or {}).get("addr", "")).rstrip("/").endswith(f":{port}") for t in tunnels)
+    except (ValueError, AttributeError):
+        return False
+
+
+def tunnel_up(cfg: Config) -> Optional[bool]:
+    """Caddy answers on its port and ngrok has its tunnel open, both asked on this machine, so the check costs the
+    board nothing. None where no tunnel is set up, or without curl."""
+    if not cfg.tunnel_config.exists():
+        return None
+    rc, code = _run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "5",
+                     f"http://127.0.0.1:{cfg.tunnel_port}/"], timeout=8)
+    if rc == NOT_RUN:
+        return None
+    if code.strip() in ("", "000"):
+        return False
+    _, tunnels = _run(["curl", "-s", "--max-time", "5", cfg.ngrok_api], timeout=8)
+    return ngrok_carries(tunnels, cfg.tunnel_port)
 
 
 def window_process_running(ps_lines: str) -> bool:
@@ -281,6 +310,7 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
         chat_proc_healthy=engine and is_healthy(states.get("chat-proc")),
         secrets_healthy=engine and is_healthy(states.get("kdcube-secrets")),
         board_answers=board_answer_from_status(board_code),
+        tunnel_up=tunnel_up(cfg),
         window_process=window_process_running(procs),
         pool_exhaustion=pool,
         cert_days_left=min(days) if days else None,

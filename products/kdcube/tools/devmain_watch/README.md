@@ -16,6 +16,7 @@ It also keeps the shared Go build cache under its cap (below). Docker's build ca
 | chat-proc and kdcube-secrets are healthy | `service_unhealthy` | none: a person decides |
 | No Redis `Too many connections` in chat-ingress over the last two minutes | `redis_pool_exhausted` | none: alert |
 | The board answers: its public endpoint, asked without credentials, returns the board's own 401 (no worker session needed) | `board_down` | none: alert |
+| The public tunnel, where one is set up (`~/.kdcube/ngrok/site-app.Caddyfile` exists): Caddy answers on port 18080 and ngrok's local list (`127.0.0.1:4040`) has the tunnel to it. Both are asked on this machine, so the check costs the board nothing | `tunnel_down` | none: alert. macOS brings the tunnel back when it runs as services |
 | Host-vault certificates: critical at 7 days or less | `vault_cert_critical` | none: renewal is a person's step |
 | Host-vault certificates: 8 to 30 days left | warning `vault_cert_expiring` | none, ever |
 | Free space on the host's data volume below 20 GiB (2^30 bytes) | `disk_low`, an incident in `ACTIVE` for both coordinators, raised again each time free space crosses a lower band (10 GiB, then 5 GiB) and never on a pass that stays in its band; cleared when free space is back above 20 GiB (a band is left only 1 GiB above its threshold, so a reading at a threshold does not flap) | none, ever (the Go build cache cap below is separate): free space is a person's step, by the runtime profile's "After a refresh: reclaim and record". While free space is under 20 GiB the alert names the shared Go build cache's size (`go env GOCACHE`, read with `du` at most every 10 minutes): on 14 Dec 2026 the disk filled and cleaning that cache freed about 15 GiB (never a git tree a runtime's `install-meta.json` names as `repo_root`). Below 10 GiB the runtime profile's pre-refresh gate refuses a window. On 13 Dec 2026 the disk filled while this was a warning raised once, on the watch's first pass (W288) |
@@ -66,7 +67,9 @@ restart (Docker Desktop itself is the one restart, as above). Those are runtime 
 
 ## Limits
 
-- At most one action per pass, and none within 15 minutes of the last one.
+- At most one action per pass, and never the same action again within 15 minutes. Another action may follow at once: after
+  a restart of the host, the Docker restart is followed by `kdcube start` as soon as the stack has been down for three
+  passes (22 Dec 2026: a cooldown shared by both kept the stack down for 13 minutes, until a person started it).
 - After three actions in one incident it stops and hands the incident to a person (`handed_off`).
 - A Docker Desktop restart is bounded at 150 s (a restart that works takes under a minute). When it runs out of time
   the watch hands the incident to a person at once (`handed_off` in `ACTIVE`, with "timed out"), and never restarts
@@ -124,7 +127,7 @@ python3 -m devmain_watch.run --dry-run --home /tmp/watch   # one pass by hand
 python3 -m unittest discover -s tests
 ```
 
-The tests replay three real outages: expired host-vault certificates, and a Docker VM network hang followed by
+The tests replay four real outages: a restart of the host after which Docker came back and the stack did not, expired host-vault certificates, and a Docker VM network hang followed by
 exited app containers and a relay in backoff, and a Docker that hangs (a fake Docker CLI on `PATH` that answers
 `info` and then hangs with a grandchild holding its output, and a restart that runs out of time). They also cover the limits, the window lock, the warning alerts, the Go build cache cap (and that this README and the runtime profile name the same cap) and
 the safe-action set, and that the temporary-folder reading names owners, is bounded and changes nothing.

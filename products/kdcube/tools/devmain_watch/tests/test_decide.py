@@ -57,6 +57,34 @@ class TodaysOutagesTest(unittest.TestCase):
         self.assertEqual([d.action for d in decisions], [None, None, "docker_restart"])
         self.assertEqual(decisions[-1].problems[0], "docker_unreachable")
 
+    def test_after_a_host_restart_docker_comes_back_and_then_the_stack(self):
+        """22 Dec 2026, 23:49Z: the watch started Docker on its third pass, then refused to start the stack, because one
+        cooldown covered both actions."""
+        off = replace(HEALTHY, engine_answers=False, board_answers=False, tunnel_up=False)
+        down = replace(HEALTHY, app_containers_running=False, board_answers=False, tunnel_up=False)
+        decisions = run([off] * 3 + [down] * 4)
+        self.assertEqual([d.action for d in decisions],
+                         [None, None, "docker_restart", None, None, "kdcube_start", None])
+        self.assertIn("kdcube_start ran 60 s ago", decisions[-1].reason)
+        self.assertEqual(decisions[-1].state.attempts, 2)
+
+    def test_docker_is_not_restarted_again_soon_because_the_stack_was_started_between(self):
+        off = replace(HEALTHY, engine_answers=False)
+        down = replace(HEALTHY, app_containers_running=False)
+        decisions = run([off] * 3 + [down] * 3 + [off] * 4)
+        self.assertEqual([d.action for d in decisions if d.action], ["docker_restart", "kdcube_start"])
+        self.assertIn("docker_restart ran", decisions[-1].reason)
+
+    def test_a_state_saved_before_the_change_keeps_its_cooldown(self):
+        old = State(incident_id="devmain-1", incident_opened_at=T0 - 60, consecutive={"docker_unreachable": 5},
+                    attempts=1, last_action="docker_restart", last_action_at=T0 - 60)
+        self.assertIn("cooling down", run([replace(HEALTHY, engine_answers=False)], state=old)[0].reason)
+
+    def test_a_tunnel_that_is_down_alerts_and_never_acts(self):
+        d = run([replace(HEALTHY, tunnel_up=False)] * 5)[-1]
+        self.assertEqual((d.verdict, d.problems, d.action), ("incident", ("tunnel_down",), None))
+        self.assertEqual(decide(replace(HEALTHY, tunnel_up=None), State()).verdict, "ok")
+
     def test_memory_pressure_alerts_and_never_restarts_docker(self):
         """Quickstart's condition 1, the 2-3 Dec case: about 50 MB free, swap 18 of 19.5 GB, fseventsd at 7 GB. A Docker
         restart did not relieve it; a person restarts fseventsd."""
