@@ -3,7 +3,7 @@
    cards with very subtle borders and kind-colored dots, JetBrains Mono
    entity names, uppercase micro-labels, pill badges. Status colors come from the
    website status palette (success/warn/danger). */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap');
+@import './fonts/fonts.css';
 
 :root {
   color-scheme: light;
