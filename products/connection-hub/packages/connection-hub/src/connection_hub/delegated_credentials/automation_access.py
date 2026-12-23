@@ -2507,6 +2507,52 @@ class AutomationAccessService:
             if not authority_is_credentialless(authority)
         ]
 
+    async def _refreshed_card_identity(
+        self, *, grantor_subject: str, client_id: str, card_kind: str, entry_resource: str, access_id: str,
+    ) -> dict[str, Any] | None:
+        """The identity of the Card a refresh already names, from that one Card.
+
+        Why: an agent refreshes every hour, and the search below reads every Card its owner ever had, so its
+        cost grows with the owner's agents. The consent that bound the refresh token to this Card made that
+        search and refused a collision. ``None`` (no such Card, or its stored tuple is another one) leaves the
+        answer to the full search, so a Card is never used on its id alone.
+        """
+        read_listed = getattr(self._cards(), "read_listed", None)
+        if not callable(read_listed):
+            return None
+        try:
+            authority = await read_listed(access_id, subject_hash=_subject_key(grantor_subject))
+        except CardUnavailable as exc:
+            return {
+                "ok": False,
+                "error": "delegated_cards_unavailable",
+                "reason": exc.reason,
+                "retryable": True,
+                "status": 503,
+            }
+        if authority is None or authority_is_credentialless(authority):
+            return None
+        record = record_from_card(authority)
+        if (
+            record.access_id != access_id
+            or record.client_id != client_id
+            or record.card_kind != card_kind
+            or (card_kind == CARD_KIND_CONNECTOR and _clean(record.entry_resource) != entry_resource)
+        ):
+            return None
+        return {
+            "ok": True,
+            "access_id": record.access_id,
+            "card_kind": card_kind,
+            "existing": True,
+            "canonical_access_id": stable_card_access_id(
+                card_kind=card_kind,
+                grantor_subject=grantor_subject,
+                client_id=client_id,
+                entry_resource=entry_resource,
+            ),
+        }
+
     async def resolve_card_identity(
         self,
         *,
@@ -2514,6 +2560,7 @@ class AutomationAccessService:
         client_id: str,
         card_kind: str,
         entry_resource: str = "",
+        refreshed_access_id: str = "",
     ) -> dict[str, Any]:
         """Find a Card by its persisted identity tuple before deriving an id.
 
@@ -2521,6 +2568,9 @@ class AutomationAccessService:
         non-canonical Cards keep being addressed by their stored tuple until
         the migration moves them. Multiple pair Cards are an explicit
         collision; no runtime path merges their authority.
+
+        ``refreshed_access_id`` names the Card a refresh rotation belongs to: when its stored tuple is the
+        one asked for, only that Card is read.
         """
         grantor = _clean(grantor_subject)
         client = _clean(client_id)
@@ -2534,6 +2584,12 @@ class AutomationAccessService:
             return {"ok": False, "error": "card_identity_incomplete", "status": 400}
         if kind == CARD_KIND_CONNECTOR and not entry:
             return {"ok": False, "error": "card_identity_entry_resource_missing", "status": 400}
+        refreshed = _clean(refreshed_access_id)
+        if refreshed:
+            known = await self._refreshed_card_identity(
+                grantor_subject=grantor, client_id=client, card_kind=kind, entry_resource=entry, access_id=refreshed)
+            if known is not None:
+                return known
         try:
             records = await self._list_all_owner_records(grantor)
         except CardUnavailable as exc:
@@ -11676,6 +11732,8 @@ class AutomationAccessService:
                 client_id=client,
                 card_kind=selected_kind,
                 entry_resource=resource_value,
+                # A reviewed consent searches all of the owner's Cards; a refresh names its own.
+                refreshed_access_id="" if replace_authority else _clean(access_id),
             )
             if selected_kind
             else await self.resolve_oauth_card_identity(
