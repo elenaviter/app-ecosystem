@@ -6689,7 +6689,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                                 idle client with a valid token reads the same. */}
                             {item.source === 'oauth' && item.last_issued_at ? (
                               item.last_issued_at === item.created_at
-                                ? <> · not renewed since consent</>
+                                // A renewal is written on the Card once a day, so the first day says nothing yet.
+                                ? (Date.now() / 1000 - item.last_issued_at > 24 * 3600 ? <> · not renewed since consent</> : null)
                                 : <> · credentials last issued {formatDate(item.last_issued_at)}</>
                             ) : null}
                           </Field>

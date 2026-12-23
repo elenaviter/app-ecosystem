@@ -67,7 +67,7 @@ async def test_a_renewal_that_cannot_read_the_card_changes_nothing_and_the_next_
 
     renewed = await _renew(service, card)
     assert (renewed.operations, renewed.resource_grants) == (card.operations, card.resource_grants)
-    assert renewed.card_revision == card.card_revision + 1
+    assert cards.cards[card.access_id] == before  # within a day of the last write a renewal writes no version
 
 
 @pytest.mark.asyncio

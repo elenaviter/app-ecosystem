@@ -148,6 +148,7 @@ from connection_hub.delegated_credentials.cards.model import (
     ControlCardBinding,
     NamedServiceSelection,
     authority_is_credentialless,
+    only_renews,
 )
 from connection_hub.delegated_credentials.controls.project_person_composition import (
     compose_with_project_held_control,
@@ -1643,6 +1644,24 @@ def card_handles_from_record(record: AutomationAccessRecord) -> CardCredentialHa
         refresh_token=record.refresh_token,
         session_id=record.session_id,
     )
+
+
+# A renewal that moves the Card's end by less than this writes no Card version; the next one past it does.
+RENEWAL_CARD_WRITE_SECONDS = 24 * 3600
+
+
+def renewal_needs_no_card_version(held: AutomationAccessRecord, renewed: AutomationAccessRecord) -> bool:
+    """Whether a key renewal leaves the Card as it is but for an end that moves by less than a day.
+
+    A quarter of the life is the limit when that is shorter than a day, so a Card with a short life is still
+    prolonged by use. A Card whose store keeps the key itself is written while it holds one, or the new key would
+    be lost; once such a handle is gone, the next daily write restores it, and every use still reads the live Card.
+    """
+    life = renewed.expires_at - renewed.last_issued_at
+    return (renewed.expires_at - held.expires_at < min(RENEWAL_CARD_WRITE_SECONDS, life // 4)
+            and card_handles_unchanged(card_handles_from_record(held), renewed)
+            and only_renews(card_authority_from_record(held), card_authority_from_record(renewed),
+                            now=renewed.last_issued_at))
 
 
 def card_handles_unchanged(stored: CardCredentialHandles, record: AutomationAccessRecord) -> bool:
@@ -11705,8 +11724,8 @@ class AutomationAccessService:
         expected_card_revision: int | None = None,
         now: int | None = None,
         _application_write: bool = False,
-    ) -> tuple[AutomationAccessRecord, int, bool, dict[str, Any]] | None:
-        """The Card ``record_oauth_grant`` writes: (record, committed revision, initial consent, account scope).
+    ) -> tuple[AutomationAccessRecord, int, AutomationAccessRecord | None, dict[str, Any]] | None:
+        """The Card ``record_oauth_grant`` writes: (record, committed revision, the Card held before, account scope).
 
         Computed, not written. W603's original issuance plans the same candidate
         from the same inputs, so both paths grant exactly the same authority.
@@ -12006,7 +12025,7 @@ class AutomationAccessService:
             if (self._resource_grants(dict(record.resource_grants)) != held_grants
                     or self._resource_grants(dict(record.resource_operations)) != held_operations):
                 raise ManagedGrantsUnknown()
-        return record, existing_card_revision, is_initial_consent, merged_account_scope
+        return record, existing_card_revision, existing_card, merged_account_scope
 
     async def record_oauth_grant(
         self,
@@ -12075,8 +12094,20 @@ class AutomationAccessService:
         )
         if built is None:
             return None
-        record, existing_card_revision, is_initial_consent, merged_account_scope = built
+        record, existing_card_revision, held, merged_account_scope = built
         grantor, client, access_id = record.grantor_subject, record.client_id, record.access_id
+        pre_gate = None
+        if not replace_authority and held is not None and held.card_revision == existing_card_revision \
+                and renewal_needs_no_card_version(held, record):
+            pre_gate = await self._enlisted_gate(card_authority_from_record(record),
+                                                 expected_revision=existing_card_revision,
+                                                 caller_write=CallerWrite("oauth_grant", grantor))
+            if pre_gate[0] is None:
+                # The keys only name this Card, and every use of either reads it live: it is still the committed
+                # one, says the same, and ends within a day of what this renewal would write. Ending or changing
+                # the Card therefore ends or changes these keys too. A Card with a policy of its own is written,
+                # on this one decision: its policy is asked once and told the outcome once.
+                return held
         # Raises CallerWriteRefused when the binding's policy refuses. The SDK
         # OAuth route then withholds the tokens but does NOT yet revoke them:
         # its _issue_tokens has already bound the access grant and created the
@@ -12086,11 +12117,11 @@ class AutomationAccessService:
         # registry: a refused grant would leave live, unreturned tokens, and a
         # refresh rotation's withheld grant still resolves to the active Card.
         await self._persist_record(record, expected_revision=existing_card_revision,
-                                   caller_write=CallerWrite("oauth_grant", grantor))
+                                   caller_write=CallerWrite("oauth_grant", grantor), pre_gate=pre_gate)
         _LOGGER.info(
             "[automation-access] oauth grant recorded card=%s client=%s initial=%s "
             "account_scope_providers=%s",
-            access_id, client, is_initial_consent,
+            access_id, client, held is None,
             sorted(merged_account_scope.keys()) or "-",
         )
         await self.notify_change(grantor, action="granted", access=record.to_public_dict())
