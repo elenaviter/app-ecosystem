@@ -2010,7 +2010,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       : undefined;
     const invocationModes = submittedInvocationModes(
       selectedResourceEntries.map(([resource]) => resource),
-      resourceOperations,
+      // The same list as sent above: the platform refuses a mode for an operation that is not on it.
+      selectedResourceOperations,
       createInvocationModes,
     );
     if (oauthDraft) {
@@ -7002,8 +7003,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           </p>
         ) : null}
         {catalogChangedNote}
-        {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
         <div className="form-actions form-actions--sticky">
+          {/* Beside the buttons, which stay in view: at the end of a long form nobody sees why nothing was saved. */}
+          {oauthDraftError ? <p className="error form-actions__error" role="alert">{oauthDraftError}</p> : null}
           <button className="btn" type="submit" disabled={busy || oauthDecisionBusy || !canSubmit}>
             {oauthDraft ? 'Save card and connect' : 'Create automation access'}
           </button>
@@ -7034,7 +7036,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     return (
       <section className="card">
         <div className="form-title">Connection card unavailable</div>
-        <p className="note note-error">{oauthDraftError || 'Restart authorization from the client.'}</p>
+        <p className="error" role="alert">{oauthDraftError || 'Restart authorization from the client.'}</p>
         <div className="form-actions">
           <button className="btn" type="button" onClick={() => setOAuthDraftAttempt((n) => n + 1)}>Try again</button>
         </div>
@@ -7048,7 +7050,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
         {deviceNotice}
         {catalogChangedNote}
-        {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
+        {oauthDraftError ? <p className="error" role="alert">{oauthDraftError}</p> : null}
         {approveWaitNote}
         <div className="form-actions">
           <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>

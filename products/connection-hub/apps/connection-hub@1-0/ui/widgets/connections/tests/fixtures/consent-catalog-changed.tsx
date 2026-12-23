@@ -12,10 +12,15 @@ import { loadDelegatedAccess } from '../../src/features/delegatedAccess/delegate
 import '../../src/styles.css'
 
 const R = 'https://board.example/mcp/problem_board'
+// ?managed=1: the request also asks for operations only the application itself may give, among many others.
+const managed = new URLSearchParams(window.location.search).has('managed')
+const MANY = Array.from({ length: 60 }, (_, n) => `project.read_${n}`)
+const extra = managed ? [...MANY, 'project.people.invite', 'project.import'] : []
 const catalog = { version: 'cat-1', label: 'Problem Board' }
 const resources = () => [{
   resource: R, label: catalog.label, grants: ['work:relay'],
-  operations: [{ name: 'machine.register', grants: ['work:relay'] }],
+  operations: [{ name: 'machine.register', grants: ['work:relay'] },
+    ...extra.map((name) => ({ name, grants: ['work:relay'], ...(MANY.includes(name) ? {} : { managed: true }) }))],
 }]
 const draft = () => ({
   ok: true, draft_id: 'draft-1', catalog_version: catalog.version, card_revision: 0,
@@ -28,8 +33,8 @@ const draft = () => ({
   selection_source: 'request',
   selection: {
     label: 'Test client', resource_grants: { [R]: ['work:relay'] },
-    resource_operations: { [R]: ['machine.register'] },
-    invocation_policies: { [R]: { 'machine.register': 'always' } },
+    resource_operations: { [R]: ['machine.register', ...extra] },
+    invocation_policies: { [R]: Object.fromEntries(['machine.register', ...extra].map((name) => [name, 'always'])) },
     named_service_operations: {}, account_scope: {}, catalog_row_by_resource: {},
   },
 })
@@ -63,6 +68,15 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
         expected_catalog_version: sent.expected_catalog_version,
         active_catalog_version: catalog.version,
       }, 409)
+    }
+    // the platform's rule: one mode for each selected operation, and no other; ?refuse=1 answers as it does otherwise
+    const keys = (value: unknown) => JSON.stringify(Object.entries(value as Record<string, unknown>)
+      .map(([resource, ops]) => [resource, (Array.isArray(ops) ? ops : Object.keys(ops as object)).slice().sort()]))
+    if (keys(sent.resource_operations) !== keys(sent.invocation_policies) || w.__refuse) {
+      return json({
+        error: 'oauth_consent_invocation_policy_invalid',
+        error_description: 'Every selected operation requires Once or Always.',
+      }, 400)
     }
     return json({ ok: true, redirect_url: '#approved' })
   }
