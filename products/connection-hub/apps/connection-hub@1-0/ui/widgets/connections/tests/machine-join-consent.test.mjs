@@ -70,3 +70,15 @@ test('with Details open there is still one pair of actions (claude-dev\'s shots)
   assert.match(css, /\.oauth-machine-join__details \.form-actions \{ display: none; \}/)
   assert.match(css, /\.oauth-machine-join__owner \{/)
 })
+
+test('every device login says when to approve and shows its code, once, before the choices', () => {
+  assert.match(panel, /'Approve only if you started this yourself just now, or asked your agents to\. If somebody sent you this link, choose Deny\.'/)
+  assert.match(panel, /'If a code is shown where you started this, it must be the same\.'/)
+  assert.match(panel, /const deviceNotice = oauthDraft\?\.device_authorization\s*\? <DeviceLoginNotice code=\{oauthDraft\.device_authorization\.user_code\} \/> : null;/)
+  // the short page itself, not its Details; the full composer only when it is the page
+  const short = panel.slice(panel.indexOf('<section className="card oauth-machine-join">'), panel.indexOf('<details className="oauth-machine-join__details">'))
+  assert.match(short, /\{deviceNotice\}[\s\S]*>Approve<\/button>[\s\S]*>Deny<\/button>/)
+  assert.match(panel, /\{machineJoin === null \? deviceNotice : null\}\s*\{oauthDraft \? <OAuthCardRequest draft=\{oauthDraft\} \/> : null\}/)
+  // the button the sentence names
+  assert.match(panel, /\{oauthDraft\?\.device_authorization \? 'Deny' : 'Cancel'\}/)
+})

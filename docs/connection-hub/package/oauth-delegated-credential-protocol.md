@@ -305,10 +305,13 @@ for new Cards. The owner-started one-time code is the planned replacement for
 both paths.
 
 The card editor is the OAuth decision screen. For a device login it labels the
-request and displays the same public user code as the requesting terminal, so
-the person can compare them before approval. **Save card and connect** creates
-an authorization code for the PKCE flow or approves the bound device request;
-**Cancel** denies that flow's request. Its opaque draft id is a one-use,
+request, and its first lines say to approve only what the person started, or
+asked their agents to, and show the public user code, to compare with the code
+where the request was started if it is shown there. A computer joining a board
+as its person's own gets a short page with the same lines. **Save card and
+connect** (**Approve** on the short page) creates an authorization code for the
+PKCE flow or approves the bound device request; **Cancel** (**Deny** for a
+device login) denies that flow's request. Its opaque draft id is a one-use,
 user-bound Redis record with a 15-minute expiry. It contains protocol
 coordinates and fingerprints, never an access token or provider credential.
 
