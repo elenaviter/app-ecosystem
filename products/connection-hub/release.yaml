@@ -1,18 +1,16 @@
 product:
   id: connection-hub
-  ref: "2026.12.23.0445"
+  ref: "2026.12.23.1205"
   description: |
-    connection-hub 2026.12.23.0445 follows 2026.12.20.1945. The source is App Ecosystem `91facaae`, the commit it was tested on. app-foundation and service-foundation stay at 2026.12.20.1340: their code is unchanged since then.
+    connection-hub 2026.12.23.1205 follows 2026.12.23.0445. The source is App Ecosystem `579363f9`, the commit it was tested on. app-foundation and service-foundation stay at 2026.12.20.1340: their code is unchanged since then.
 
-    What changed since 2026.12.20.1945 (source `2d4e5a7c`):
-    - connection-hub: A person can consent once to agents that a project starts, within the limits the consent names, and the project's host reads which consents are in force (#1605, #1610, #1611, #1617).
-    - connection-hub: The consent page for these agents explains its fields, and its number says what it counts and which agents hold the places (#1615, #1616).
-    - connection-hub: A launch consent survives a catalog change that only alters wording (#1612).
-    - connection-hub: A renewed key is not announced as a changed Card, so connections do not ask again for nothing (#1614, #1618).
-    - connection-hub: A Card whose new version is still taking effect gives a temporary refusal that a caller may try again (#1619).
-    - connection-hub: A failed catalog replacement leaves no previous catalog serving (#1607).
-    - connection-hub: A platform session is accepted for lifecycle actions under any of the platform's authority ids (#1609).
-    - connection-hub: A sign-in provider button keeps the account chooser (#1613).
+    What changed since 2026.12.23.0445:
+    - connection-hub: An app can prove with its own signature that it makes a call, so a host's calls do not depend on the Card around them (#1627).
+    - connection-hub: A launch consent can name the permission to hand over a role, and the consent page shows it.
+    - connection-hub: A key renewal reads only the Card it renews (#1624).
+    - connection-hub: A renewal names a Card that must still be active. A Card that cannot be read for a moment is left as it is, and the next renewal succeeds (#1634).
+    - connection-hub: The approval screen for a new device or agent is clearer (#1632).
+    - connection-hub: The Connections page tells an open page when a launch consent was saved or revoked (#1628), and brings its own fonts (#1630).
 
   documentation: docs/connection-hub
 
@@ -25,7 +23,7 @@ components:
     distribution: connection-hub
     import_name: connection_hub
     path: products/connection-hub/packages/connection-hub
-    version: "2026.12.23.0445"
+    version: "2026.12.23.1205"
     version_source: products/connection-hub/packages/connection-hub/pyproject.toml
     workflow: .github/workflows/publish-python-package.yml
   cli_package:
@@ -37,4 +35,4 @@ components:
     workflow: .github/workflows/publish-python-package.yml
 
 config:
-  version: "2026.12.23.0445"
+  version: "2026.12.23.1205"
