@@ -271,3 +271,20 @@ async def test_w578_an_authenticated_plan_reaches_the_callers_own_host_and_the_p
     assert request.request_digest == plan_request_digest(data) and request.project_ref == "work:project:one"
     [(given_host, kwargs)] = planned
     assert given_host is host and kwargs["authorization"].request == request
+
+
+def test_only_the_operations_used_while_a_card_is_reserved_prove_their_caller_by_the_peers_signature():
+    """A call from another app to these is made as that app: the surrounding Card may be the reserved one.
+
+    Each deletes the request and answers only a signed body with a single-use nonce. The plan runs before the Card
+    is reserved, ``card_version`` never keeps a Card reserved between two calls, and adding operations to a Card
+    runs after it is released: those stay checked against the surrounding request. Read before adding one here.
+    """
+    from kdcube_ai_app.infra.plugin.bundle_loader import API_METHOD_ATTR
+
+    entrypoint_class = next(value for value in vars(_module()).values()
+                            if inspect.isclass(value) and hasattr(value, "card_transaction_participant"))
+    specs = [getattr(member, API_METHOD_ATTR, None) for _name, member in inspect.getmembers(entrypoint_class)]
+    assert {spec.alias for spec in specs if spec is not None and spec.service_proved} == {
+        "card_transaction_participant", "card_census_read", "card_candidate_set_read_prepared",
+    }
