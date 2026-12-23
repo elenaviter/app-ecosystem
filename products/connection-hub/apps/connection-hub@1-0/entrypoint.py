@@ -461,6 +461,13 @@ def _widget_visibility(alias: str) -> Dict[str, str]:
     }
 
 
+# The platform makes a peer call to these operations as the calling app, never with the surrounding Card, which the
+# change itself may have reserved. A platform older than the argument keeps checking that Card: the app still loads.
+_PROVED_BY_THE_PEERS_SIGNATURE = (
+    {"caller_proof": "service"} if "caller_proof" in inspect.signature(api).parameters else {}
+)
+
+
 def _payload(data: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
     merged: Dict[str, Any] = {}
     if isinstance(data, Mapping):
@@ -5702,7 +5709,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
     # ── direct protected-service admission ──────────────────────────────────
 
-    @api(method="POST", alias="card_transaction_participant", route="public", caller_proof="service")
+    @api(method="POST", alias="card_transaction_participant", route="public", **_PROVED_BY_THE_PEERS_SIGNATURE)
     @request_counters.counted("card_transaction_participant")
     async def card_transaction_participant(
         self,
@@ -5798,7 +5805,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             nonce_prefix=f"connection-hub:{tenant}:{project}:card-invitation-census:nonce:")
         return await operation.answer(payload)
 
-    @api(method="POST", alias="card_census_read", route="public", caller_proof="service")
+    @api(method="POST", alias="card_census_read", route="public", **_PROVED_BY_THE_PEERS_SIGNATURE)
     @request_counters.counted("card_census_read")
     async def card_census_read(
         self,
@@ -5882,7 +5889,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         del request
         return await self._candidate_set_operation(_payload(data, **kwargs), read_prepared=False)
 
-    @api(method="POST", alias="card_candidate_set_read_prepared", route="public", caller_proof="service")
+    @api(method="POST", alias="card_candidate_set_read_prepared", route="public", **_PROVED_BY_THE_PEERS_SIGNATURE)
     @request_counters.counted("card_candidate_set_read_prepared")
     async def card_candidate_set_read_prepared(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,

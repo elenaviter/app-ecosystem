@@ -280,7 +280,10 @@ def test_only_the_operations_used_while_a_card_is_reserved_prove_their_caller_by
     is reserved, ``card_version`` never keeps a Card reserved between two calls, and adding operations to a Card
     runs after it is released: those stay checked against the surrounding request. Read before adding one here.
     """
-    from kdcube_ai_app.infra.plugin.bundle_loader import API_METHOD_ATTR
+    from kdcube_ai_app.infra.plugin.bundle_loader import API_METHOD_ATTR, api
+
+    if "caller_proof" not in inspect.signature(api).parameters:
+        pytest.skip("this platform is older than caller_proof: the app loads, and nothing is declared")
 
     entrypoint_class = next(value for value in vars(_module()).values()
                             if inspect.isclass(value) and hasattr(value, "card_transaction_participant"))
