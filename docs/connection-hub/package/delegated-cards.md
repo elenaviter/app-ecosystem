@@ -548,6 +548,17 @@ listen, and Redis may lose it, so no decision may depend on hearing it: a guard
 still reads the live Card for every request. A failure to publish is logged and
 does not fail the change. A read that only refills the cache announces nothing.
 
+**A renewal writes the Card once a day.** An agent gets a new key many times a day. Both keys only name the
+Card, and every use of either reads the Card live. So when a refresh changes nothing but the key, and would move
+the Card's end by less than 24 hours (or a quarter of the Card's life, when that is shorter), Connection Hub
+writes no new Card version and announces nothing: `record_oauth_grant` answers with the Card as it is. The next
+refresh past that limit moves the end. This means:
+
+- the Card's end can be up to a day earlier than now plus its full life, never later;
+- `last_issued_at` can be up to a day old;
+- ending or changing the Card still ends or changes both keys at their next use;
+- a Card whose store keeps the key itself, and a Card with a write policy of its own, are written every time.
+
 **A renewal is not announced.** When a usable Card only gets a new key and a later
 end, it allows what it did before, so there is nothing to read anew. A Card that
 had already ended is announced: its new key allows again what it no longer did.
@@ -1685,6 +1696,7 @@ external client completes OAuth consent
      credentials are issued under one decision: begin_oauth_issuance,
      reserve_oauth_issuance, complete_oauth_issuance; see card-transactions.md)
   -> refresh rotation updates token handles, expiry and last_issued_at only
+     (written at most once a day: see "A renewal writes the Card once a day")
   -> user edits or revokes the same visible card later
 ```
 

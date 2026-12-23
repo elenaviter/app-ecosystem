@@ -338,7 +338,8 @@ export interface DelegatedAccessRecord {
   /** When the OAuth token endpoint last issued credentials for this card — at
    *  consent, and on each refresh rotation. Absent on a manual or agent card,
    *  which never reaches that endpoint. Not a "last used": a client holding a
-   *  valid access token need not have renewed recently. */
+   *  valid access token need not have renewed recently. Written at most once a
+   *  day, so it can be up to a day old. */
   last_issued_at?: number;
   /** The server's word, against its own clock: the credential has expired.
    *  The card stays listed so its grants can be renewed. */
