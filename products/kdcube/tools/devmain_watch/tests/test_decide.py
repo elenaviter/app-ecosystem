@@ -75,6 +75,15 @@ class TodaysOutagesTest(unittest.TestCase):
         self.assertEqual([d.action for d in decisions if d.action], ["docker_restart", "kdcube_start"])
         self.assertIn("docker_restart ran", decisions[-1].reason)
 
+    def test_a_short_recovery_does_not_end_the_cooldown(self):
+        """Docker down for three passes, well for two, down again: one restart within 15 minutes, not two."""
+        off = replace(HEALTHY, engine_answers=False)
+        low_disk = replace(HEALTHY, disk_free_gb=5)
+        for between in (HEALTHY, low_disk):
+            decisions = run([off] * 3 + [between] * 2 + [off] * 13)
+            self.assertEqual([i for i, d in enumerate(decisions) if d.action], [2, 17])
+            self.assertIn("docker_restart ran", decisions[10].reason)
+
     def test_a_state_saved_before_the_change_keeps_its_cooldown(self):
         old = State(incident_id="devmain-1", incident_opened_at=T0 - 60, consecutive={"docker_unreachable": 5},
                     attempts=1, last_action="docker_restart", last_action_at=T0 - 60)

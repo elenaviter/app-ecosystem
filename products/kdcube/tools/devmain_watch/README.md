@@ -67,7 +67,7 @@ restart (Docker Desktop itself is the one restart, as above). Those are runtime 
 
 ## Limits
 
-- At most one action per pass, and never the same action again within 15 minutes. Another action may follow at once: after
+- At most one action per pass, and never the same action again within 15 minutes, also when all was well in between. Another action may follow at once: after
   a restart of the host, the Docker restart is followed by `kdcube start` as soon as the stack has been down for three
   passes (22 Dec 2026: a cooldown shared by both kept the stack down for 13 minutes, until a person started it).
 - After three actions in one incident it stops and hands the incident to a person (`handed_off`).

@@ -73,7 +73,7 @@ class State:
     attempts: int = 0                                 # safe actions tried in this incident
     last_action: Optional[str] = None
     last_action_at: Optional[float] = None
-    action_times: dict = field(default_factory=dict)  # safe action -> when it last ran in this incident
+    action_times: dict = field(default_factory=dict)  # safe action -> when it last ran; kept through a recovery
     handed_off: bool = False                          # stopped acting; a person has the diagnosis
     disk_band: Optional[float] = None                 # the lowest disk band (GiB) free space is under; None: above
     problems: tuple = ()                              # the open incident's problems on the last pass
@@ -158,18 +158,27 @@ def _action_for(problem: str, c: Checks, consecutive: dict) -> Optional[str]:
 NO_ACTION_PROBLEMS = ("disk_low",)
 
 
+def recent_actions(s: State, now: float) -> dict:
+    """The safe actions still in their cooldown, and when each ran. A recovery between two outages does not end it."""
+    times = dict(s.action_times)
+    if s.last_action and s.last_action_at is not None:   # a state saved before each action had its own time
+        times.setdefault(s.last_action, s.last_action_at)
+    return {action: at for action, at in times.items() if now - at < ACTION_COOLDOWN_SECONDS}
+
+
 def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
+    s = replace(s, action_times=recent_actions(s, c.observed_at))
     band = disk_band(c, s.disk_band)
     problems = problems_of(c, band)
     warnings = warnings_of(c)
     consecutive = {p: s.consecutive.get(p, 0) + 1 for p in problems}
     if s.incident_id and not [p for p in problems if p not in NO_ACTION_PROBLEMS]:
-        s = replace(s, attempts=0, last_action=None, last_action_at=None, action_times={}, handed_off=False)
+        s = replace(s, attempts=0, last_action=None, last_action_at=None, handed_off=False)
 
     if not problems:
-        # Recovered (or never broken): close any incident and forget its counters.
+        # Recovered (or never broken): close any incident and forget its counters, not the cooldowns still running.
         return Decision("warn" if warnings else "ok", (), tuple(warnings), None,
-                        "recovered" if s.incident_id else "", State())
+                        "recovered" if s.incident_id else "", State(action_times=s.action_times))
 
     incident_id = s.incident_id or f"devmain-{int(c.observed_at)}"
     opened = s.incident_opened_at or c.observed_at
@@ -201,8 +210,8 @@ def decide(c: Checks, s: State, *, window_open: bool = False) -> Decision:
             continue
         # Each action waits for its own last run only. On 22 Dec 2026 the host restarted, the watch brought Docker back
         # on its third pass, and the shared cooldown then refused to start the stack for 13 minutes, until a person did.
-        last_run = s.action_times.get(action, s.last_action_at if s.last_action == action else None)
-        if last_run is not None and c.observed_at - last_run < ACTION_COOLDOWN_SECONDS:
+        last_run = s.action_times.get(action)
+        if last_run is not None:
             return Decision("incident", tuple(problems), tuple(warnings), None,
                             f"{action} ran {int(c.observed_at - last_run)} s ago; cooling down", base)
         if s.attempts >= MAX_ATTEMPTS_PER_INCIDENT:
