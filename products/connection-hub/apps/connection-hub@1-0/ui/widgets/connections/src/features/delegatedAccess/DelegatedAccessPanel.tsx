@@ -798,6 +798,21 @@ function CountFold({ entries, noun }: { entries: string[]; noun: string }) {
   );
 }
 
+/** Shown before the choices of every device login. An agent the board starts is approved here too, so the first sentence
+ *  covers what the person asked their agents to do; and not every place that starts a device login shows its code. */
+export const DEVICE_LOGIN_NOTICE =
+  'Approve only if you started this yourself just now, or asked your agents to. If somebody sent you this link, choose Deny.';
+export const DEVICE_LOGIN_CODE_NOTICE = 'If a code is shown where you started this, it must be the same.';
+
+function DeviceLoginNotice({ code }: { code: string }) {
+  return (
+    <div className="note note-warning oauth-device-notice" data-testid="device-login-notice">
+      <p>{DEVICE_LOGIN_NOTICE}</p>
+      <p>Code <strong><code>{code}</code></strong>. {DEVICE_LOGIN_CODE_NOTICE}</p>
+    </div>
+  );
+}
+
 function OAuthCardRequest({ draft }: { draft: OAuthConsentDraft }) {
   const clientName = draft.client.client_name || draft.client.client_id;
   const registration = draft.trusted ? 'registered client' : 'client-published metadata';
@@ -6920,9 +6935,13 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       {CONSENT_CATALOG_CHANGED_NOTICE}
     </p>
   ) : null;
+  const deviceNotice = oauthDraft?.device_authorization
+    ? <DeviceLoginNotice code={oauthDraft.device_authorization.user_code} /> : null;
   const createPane = (
     <section className={`card${oauthDraft ? ' oauth-card-editor' : ''}`}>
       <form id="oauth-card-form" className="form form-flush" onSubmit={submit}>
+        {/* On top: the buttons stay in view below a list that can be long, so a notice beside them could go unseen. */}
+        {machineJoin === null ? deviceNotice : null}
         {oauthDraft ? <OAuthCardRequest draft={oauthDraft} /> : null}
         <label className="form-field">
           <span className="form-label">Card name</span>
@@ -6994,7 +7013,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             disabled={oauthDecisionBusy}
             onClick={oauthDraft ? cancelOAuthConsent : () => setCreateOpen(false)}
           >
-            Cancel
+            {oauthDraft?.device_authorization ? 'Deny' : 'Cancel'}
           </button>
         </div>
       </form>
@@ -7027,6 +7046,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       <section className="card oauth-machine-join">
         <p className="oauth-machine-join__sentence">{machineJoin} wants to join the board as your machine.</p>
         {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
+        {deviceNotice}
         {catalogChangedNote}
         {oauthDraftError ? <p className="note note-error">{oauthDraftError}</p> : null}
         {approveWaitNote}
