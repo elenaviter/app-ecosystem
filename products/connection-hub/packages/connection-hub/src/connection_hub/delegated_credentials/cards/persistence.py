@@ -395,6 +395,23 @@ class DurableCardPersistence:
             found.append(authority)
         return found
 
+    async def read_listed(self, access_id: str, *, subject_hash: str) -> CardAuthority | None:
+        """One Card exactly as ``list_all_current`` lists it, without reading the owner's other Cards.
+
+        Any state, revoked included; no credential handles; a Card inside a Card transaction reads as its last
+        committed revision. ``None`` when this owner has no such Card.
+        """
+        try:
+            current = await self._store.read_current_authority(
+                subject_hash=subject_hash, access_id=access_id, consult_decision=False
+            )
+        except Exception as exc:
+            _log.warning("Card identity could not read its Card (reason=%s)", _failure_reason(exc))
+            raise CardUnavailable("durable_card_unreadable") from exc
+        if current is None or subject_hash_for(current[1].grantor_subject) != str(subject_hash):
+            return None
+        return current[1]
+
     async def load_initial(
         self, access_id: str, *, subject_hash: str
     ) -> CardAuthority | None:

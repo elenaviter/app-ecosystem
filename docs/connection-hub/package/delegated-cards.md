@@ -397,6 +397,11 @@ matches are an explicit collision and fail closed; runtime code never merges
 their authority. `ResidentCallerProfile` and `stable_card_access_id()` expose
 the shared formulas to Projection, OAuth issuance, and Gateway code.
 
+A refresh rotation does not repeat that search. It names the Card its consent
+was bound to, and only that Card is read; the search runs only when there is no
+such Card or its stored tuple is a different one. The cost of an hourly refresh
+therefore does not grow with the number of Cards its owner has.
+
 Pre-v7 revisions remain readable through bounded compatibility
 classification. New revisions require `card_kind`. The reviewed migration
 below rewrites retained history to v7 and removes runtime dependence on that
