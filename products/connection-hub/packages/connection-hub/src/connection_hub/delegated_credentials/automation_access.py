@@ -11788,6 +11788,9 @@ class AutomationAccessService:
             existing_card = await self._load_record(access_id, grantor_subject=grantor)
         except CardUnavailable:
             existing_card = None
+        if existing_card is None and existing_card_revision > 0 and not replace_authority:
+            # A renewal names a Card that must still be active; only a reviewed consent opens one again.
+            raise CardConflict("card_not_active", current_revision=existing_card_revision)
         if existing_card is not None:
             created_at = existing_card.created_at or now
             existing_resource_grants = dict(existing_card.resource_grants)
