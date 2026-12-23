@@ -196,6 +196,72 @@ func TestRefreshAccessTokenForcesRefresh(t *testing.T) {
 	}
 }
 
+// Two parts of one program hold the same token, and each wants a new one: the
+// second gets the one the first was given. No token is printed.
+func TestRefreshFromAHeldTokenTakesTheOneAlreadyStored(t *testing.T) {
+	ctx := context.Background()
+	held := func(f *sessionFixture) Bearer {
+		t.Helper()
+		bearer, err := f.services.OAuthProfileSessions.AccessToken(ctx, "card")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bearer
+	}
+	same := func(a, b Bearer) bool { return a.value == b.value }
+	for name, together := range map[string]bool{"one after the other": false, "at the same moment": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newSessionFixture(t, time.Now().Unix()+3600)
+			sessions, first := f.services.OAuthProfileSessions, held(f)
+			got, errs := make([]Bearer, 3), make([]error, 3)
+			var wg sync.WaitGroup
+			for i := range got {
+				wg.Add(1)
+				ask := func() {
+					defer wg.Done()
+					got[i], errs[i] = sessions.RefreshAccessTokenFrom(ctx, "card", first, time.Minute)
+				}
+				if together {
+					go ask()
+				} else {
+					ask()
+				}
+			}
+			wg.Wait()
+			for i := range got {
+				if errs[i] != nil || same(got[i], first) || !same(got[i], got[0]) {
+					t.Fatalf("part %d: %v, the old token again: %t, the same new one: %t", i, errs[i], same(got[i], first), same(got[i], got[0]))
+				}
+			}
+			if f.hub.formCount() != 1 {
+				t.Fatalf("the server was asked %d times", f.hub.formCount())
+			}
+		})
+	}
+	t.Run("the stored token is the held one, or none is held", func(t *testing.T) {
+		f := newSessionFixture(t, time.Now().Unix()+3600)
+		sessions, first := f.services.OAuthProfileSessions, held(f)
+		if _, err := sessions.RefreshAccessTokenFrom(ctx, "card", first, time.Minute); err != nil || f.hub.formCount() != 1 {
+			t.Fatalf("%v, asked %d", err, f.hub.formCount())
+		}
+		if _, err := sessions.RefreshAccessTokenFrom(ctx, "card", Bearer{}, time.Minute); err != nil || f.hub.formCount() != 2 {
+			t.Fatalf("%v, asked %d", err, f.hub.formCount())
+		}
+	})
+	t.Run("the stored token is about to end", func(t *testing.T) {
+		f := newSessionFixture(t, time.Now().Unix()+3600)
+		sessions, first := f.services.OAuthProfileSessions, held(f)
+		for range 2 {
+			if _, err := sessions.RefreshAccessTokenFrom(ctx, "card", first, 1000*time.Hour); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if f.hub.formCount() != 2 {
+			t.Fatalf("asked %d times", f.hub.formCount())
+		}
+	})
+}
+
 func TestRefreshRefusalClearsAttemptAndCarriesStatus(t *testing.T) {
 	f := newSessionFixture(t, time.Now().Unix()+30)
 	f.hub.tokenStatus = 400
