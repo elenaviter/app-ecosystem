@@ -167,7 +167,7 @@ CARD_SAVE_CODES = frozenset({
     "project_authorization_request_id_missing",
     "project_authorization_target_mismatch",
     "project_authorization_target_missing",
-    "project_board_restarting",
+    "project_host_restarting",
     "project_card_edit",
     "project_control",
     "project_control_locator_invalid",

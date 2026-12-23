@@ -1522,7 +1522,7 @@ async def test_a_restarting_board_is_said_so_on_the_view_and_never_as_a_refusal(
         actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read",
     )
     assert view["ok"] is True
-    assert view["viewer"] == {"can_edit": None, "reason": "project_board_restarting", "retryable": True}
+    assert view["viewer"] == {"can_edit": None, "reason": "project_host_restarting", "retryable": True}
 
 
 @pytest.mark.asyncio
@@ -1538,7 +1538,7 @@ async def test_a_restarting_board_refuses_reads_and_saves_as_retryable_not_forbi
         request_id="request-update", label="Wider",
     )
     expected = {
-        "ok": False, "error": "project_board_restarting",
+        "ok": False, "error": "project_host_restarting",
         "reason": "project_membership_provider_not_ready", "retryable": True, "status": 503,
     }
     assert read == expected

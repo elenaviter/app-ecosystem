@@ -164,5 +164,5 @@ test('the Control open read is bounded and its timeout offers Try again', () => 
   const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
   assert.match(panel, /onPendingTooLong\(reading, CONTROL_OPEN_READ_SECONDS \* 1000/)
   assert.match(panel, /focusTimedOut \? CONTROL_OPEN_TIMEOUT_MESSAGE/)
-  assert.match(panel, /\(focusTimedOut \|\| isBoardRestarting\(delegatedAccessError\)\) && controlFocus/)
+  assert.match(panel, /\(focusTimedOut \|\| isProjectHostRestarting\(delegatedAccessError\)\) && controlFocus/)
 })
