@@ -102,7 +102,7 @@ func (s *OAuthProfileSessions) AccessToken(ctx context.Context, profileName stri
 	if !token.IsExpiring(s.now().Unix(), refreshLeewaySeconds) && !s.hasPending(profileName) {
 		return token.AccessToken(), nil
 	}
-	return s.refreshUnsplit(ctx, profileName, false)
+	return s.refreshUnsplit(ctx, profileName, false, nil)
 }
 
 // RefreshAccessToken is refresh_access_token: a new access token now, whatever
@@ -113,7 +113,28 @@ func (s *OAuthProfileSessions) RefreshAccessToken(ctx context.Context, profileNa
 	if err != nil {
 		return Bearer{}, err
 	}
-	return s.refreshUnsplit(ctx, profileName, true)
+	return s.refreshUnsplit(ctx, profileName, true, nil)
+}
+
+// RefreshAccessTokenFrom is RefreshAccessToken for a caller that holds an
+// access token already: when the stored token is another one, with more than
+// minLeft to live, someone else on this host has refreshed the profile since,
+// and that token is returned without asking the server. Several parts of one
+// program may hold the same profile, each renewing by its own clock or after a
+// refusal of the same token; each used to rotate it once more.
+//
+// The stored token is compared under the lock a refresh holds, so callers that
+// come together share one refresh. A token of unknown expiry is never taken in
+// place of a refresh. A zero held always refreshes.
+func (s *OAuthProfileSessions) RefreshAccessTokenFrom(ctx context.Context, profileName string, held Bearer, minLeft time.Duration) (Bearer, error) {
+	profileName, err := ValidateName(profileName)
+	if err != nil {
+		return Bearer{}, err
+	}
+	return s.refreshUnsplit(ctx, profileName, true, func(stored OAuthTokenSet) bool {
+		return !held.IsZero() && stored.ExpiresAt > s.now().Add(minLeft).Unix() &&
+			subtle.ConstantTimeCompare([]byte(stored.accessToken), []byte(held.value)) != 1
+	})
 }
 
 // AccessTokenExpiry is access_token_expiry: when bearer lapses (epoch
@@ -179,8 +200,9 @@ type refreshResult struct {
 
 // refreshUnsplit runs the refresh and its commit in a goroutine the caller's
 // cancellation does not stop: a token the server rotated is the only copy of
-// the new chain, so it is stored even when the caller has gone.
-func (s *OAuthProfileSessions) refreshUnsplit(ctx context.Context, profileName string, force bool) (Bearer, error) {
+// the new chain, so it is stored even when the caller has gone. newer, when
+// set, says that the stored token answers a forced refresh.
+func (s *OAuthProfileSessions) refreshUnsplit(ctx context.Context, profileName string, force bool, newer func(OAuthTokenSet) bool) (Bearer, error) {
 	result := make(chan refreshResult, 1)
 	unsplitMu.Lock()
 	unsplitRunning++
@@ -191,7 +213,7 @@ func (s *OAuthProfileSessions) refreshUnsplit(ctx context.Context, profileName s
 			unsplitRunning--
 			unsplitMu.Unlock()
 		}()
-		bearer, err := s.refreshAndCommit(context.WithoutCancel(ctx), profileName, force)
+		bearer, err := s.refreshAndCommit(context.WithoutCancel(ctx), profileName, force, newer)
 		result <- refreshResult{bearer, err}
 	}()
 	select {
@@ -202,7 +224,7 @@ func (s *OAuthProfileSessions) refreshUnsplit(ctx context.Context, profileName s
 	}
 }
 
-func (s *OAuthProfileSessions) refreshAndCommit(ctx context.Context, profileName string, force bool) (Bearer, error) {
+func (s *OAuthProfileSessions) refreshAndCommit(ctx context.Context, profileName string, force bool, newer func(OAuthTokenSet) bool) (Bearer, error) {
 	release, err := s.refreshSlot(ctx, profileName)
 	if err != nil {
 		return Bearer{}, err
@@ -220,6 +242,9 @@ func (s *OAuthProfileSessions) refreshAndCommit(ctx context.Context, profileName
 		return Bearer{}, err
 	}
 	if !force && !token.IsExpiring(s.now().Unix(), refreshLeewaySeconds) {
+		return token.AccessToken(), nil
+	}
+	if newer != nil && newer(token) {
 		return token.AccessToken(), nil
 	}
 	replacement, err := s.refresh(ctx, profile, token)
