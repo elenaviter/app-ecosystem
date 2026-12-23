@@ -69,6 +69,18 @@ class ParserTest(unittest.TestCase):
             self.assertFalse(checks.board_answer_from_status(down))
         self.assertIsNone(checks.board_answer_from_status(None))
 
+    def test_the_tunnel_is_up_only_when_ngrok_leads_to_its_port(self):
+        up = '{"tunnels":[{"config":{"addr":"http://localhost:18080"}}]}'
+        self.assertTrue(checks.ngrok_carries(up, 18080))
+        for other in ('{"tunnels":[]}', '{"tunnels":[{"config":{"addr":"localhost:3478"}}]}', "", "[]"):
+            self.assertFalse(checks.ngrok_carries(other, 18080), other)
+
+    def test_no_tunnel_set_up_is_unknown_not_down(self):
+        self.assertIsNone(checks.tunnel_up(checks.Config(tunnel_config=Path("/nonexistent"))))
+
+    def test_a_tunnel_nobody_runs_is_down(self):
+        self.assertIs(checks.tunnel_up(checks.Config(tunnel_config=Path(__file__), tunnel_port=1)), False)
+
     def test_window_processes(self):
         self.assertTrue(checks.window_process_running("/usr/bin/python3 /x/bin/kdcube refresh --workdir /w --build\n"))
         self.assertTrue(checks.window_process_running("docker compose -p custom-ui-managed-infra up -d\n"))

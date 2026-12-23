@@ -57,6 +57,66 @@ class TodaysOutagesTest(unittest.TestCase):
         self.assertEqual([d.action for d in decisions], [None, None, "docker_restart"])
         self.assertEqual(decisions[-1].problems[0], "docker_unreachable")
 
+    def test_after_a_host_restart_docker_comes_back_and_then_the_stack(self):
+        """22 Dec 2026, 23:49Z: the watch started Docker on its third pass, then refused to start the stack, because one
+        cooldown covered both actions."""
+        off = replace(HEALTHY, engine_answers=False, board_answers=False, tunnel_up=False)
+        down = replace(HEALTHY, app_containers_running=False, board_answers=False, tunnel_up=False)
+        decisions = run([off] * 3 + [down] * 4)
+        self.assertEqual([d.action for d in decisions],
+                         [None, None, "docker_restart", None, None, "kdcube_start", None])
+        self.assertIn("kdcube_start ran 60 s ago", decisions[-1].reason)
+        self.assertEqual(decisions[-1].state.attempts, 2)
+
+    def test_docker_is_not_restarted_again_soon_because_the_stack_was_started_between(self):
+        off = replace(HEALTHY, engine_answers=False)
+        down = replace(HEALTHY, app_containers_running=False)
+        decisions = run([off] * 3 + [down] * 3 + [off] * 4)
+        self.assertEqual([d.action for d in decisions if d.action], ["docker_restart", "kdcube_start"])
+        self.assertIn("docker_restart ran", decisions[-1].reason)
+
+    def test_a_short_recovery_does_not_end_the_cooldown(self):
+        """Docker down for three passes, well for two, down again: one restart within 15 minutes, not two."""
+        off = replace(HEALTHY, engine_answers=False)
+        low_disk = replace(HEALTHY, disk_free_gb=5)
+        for between in (HEALTHY, low_disk):
+            decisions = run([off] * 3 + [between] * 2 + [off] * 13)
+            self.assertEqual([i for i, d in enumerate(decisions) if d.action], [2, 17])
+            self.assertIn("docker_restart ran", decisions[10].reason)
+
+    def test_a_state_saved_before_the_change_keeps_its_cooldown(self):
+        old = State(incident_id="devmain-1", incident_opened_at=T0 - 60, consecutive={"docker_unreachable": 5},
+                    attempts=1, last_action="docker_restart", last_action_at=T0 - 60)
+        self.assertIn("cooling down", run([replace(HEALTHY, engine_answers=False)], state=old)[0].reason)
+
+    def test_a_tunnel_that_is_down_alerts_and_never_acts(self):
+        d = run([replace(HEALTHY, tunnel_up=False)] * 5)[-1]
+        self.assertEqual((d.verdict, d.problems, d.action), ("incident", ("tunnel_down",), None))
+        self.assertEqual(decide(replace(HEALTHY, tunnel_up=None), State()).verdict, "ok")
+
+    def test_a_tunnel_that_stays_down_does_not_use_up_the_actions_of_a_later_outage(self):
+        no_tunnel = replace(HEALTHY, tunnel_up=False)
+        off = replace(no_tunnel, engine_answers=False, board_answers=False)
+        down = replace(no_tunnel, app_containers_running=False, board_answers=False)
+        now, state, acted = 0.0, State(), []
+        for outage in range(5):   # each outage takes one action, then only the tunnel stays down for an hour
+            for c in [off if outage % 2 else down] * 3 + [no_tunnel] * 2:
+                now += 60
+                d = decide(replace(c, observed_at=now), state)
+                state = d.state
+                acted.append(d.action)
+            self.assertEqual((d.verdict, d.problems), ("incident", ("tunnel_down",)))
+            now += 3600
+        self.assertEqual([a for a in acted if a], ["kdcube_start", "docker_restart"] * 2 + ["kdcube_start"])
+
+    def test_with_the_file_table_short_no_outage_leads_to_an_action(self):
+        short = dict(open_files=230_000, max_files=368_640, tunnel_up=False, board_answers=False)
+        for broken in (dict(engine_answers=False), dict(app_containers_running=False),
+                       dict(engine_answers=False, app_containers_running=False)):
+            passes = run([replace(HEALTHY, **short, **broken)] * 6)
+            self.assertEqual([d.action for d in passes], [None] * 6)
+            self.assertIn("file_handles_high", passes[-1].problems)
+
     def test_memory_pressure_alerts_and_never_restarts_docker(self):
         """Quickstart's condition 1, the 2-3 Dec case: about 50 MB free, swap 18 of 19.5 GB, fseventsd at 7 GB. A Docker
         restart did not relieve it; a person restarts fseventsd."""
