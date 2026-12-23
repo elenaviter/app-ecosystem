@@ -11,6 +11,8 @@ component:
 - [Releases](releases.md) - version, product record, source tag, package
   verification, and trusted-publishing contract for every releasable piece in
   this repository.
+- [Tests](testing.md) - what a pull request runs, and how to run everything by
+  hand.
 
 Each component folder carries its own structure; this page only routes.
 Documentation lives beside the code it describes and changes in the same
