@@ -9639,55 +9639,75 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if not isinstance(provider_id, str) or not provider_id.strip():
             return {**refusal, "reason": "account_provider_unavailable"}
         provider_id = provider_id.strip()
-        # W578: with Card transactions on, the bindings and the account go
-        # under ONE durable decision (a Card group, or the effects-only input
-        # when no Card binds the account); None keeps this ordered path, only
-        # while transactions are off.
-        try:
-            access = await _automation_access_service(self, request)
-            in_transaction = getattr(access, "disconnect_account_in_transaction", None)
-            transactional = (await in_transaction(grantor_subject=platform_user_id, provider_id=provider_id,
-                                                  account_id=resolved_account_id)
-                             if callable(in_transaction) else None)
-        except Exception:
-            LOGGER.warning(
-                "[connection-hub.delegated_to_kdcube] disconnect refused: account transaction unavailable "
-                "account=%s provider=%s", resolved_account_id, provider_id, exc_info=True,
-            )
-            return {**refusal, "reason": "account_transaction_unavailable", "status": 503}
-        if transactional is not None:
-            return {**transactional, "account_id": resolved_account_id}
-        try:
-            pruned = await access.prune_account_from_grants(
-                grantor_subject=platform_user_id,
+
+        async def _remove() -> Dict[str, Any]:
+            # W578: with Card transactions on, the bindings and the account go
+            # under ONE durable decision (a Card group, or the effects-only input
+            # when no Card binds the account); None keeps this ordered path, only
+            # while transactions are off.
+            try:
+                access = await _automation_access_service(self, request)
+                in_transaction = getattr(access, "disconnect_account_in_transaction", None)
+                transactional = (await in_transaction(grantor_subject=platform_user_id, provider_id=provider_id,
+                                                      account_id=resolved_account_id)
+                                 if callable(in_transaction) else None)
+            except Exception:
+                LOGGER.warning(
+                    "[connection-hub.delegated_to_kdcube] disconnect refused: account transaction unavailable "
+                    "account=%s provider=%s", resolved_account_id, provider_id, exc_info=True,
+                )
+                return {**refusal, "reason": "account_transaction_unavailable", "status": 503}
+            if transactional is not None:
+                return {**transactional, "account_id": resolved_account_id}
+            try:
+                pruned = await access.prune_account_from_grants(
+                    grantor_subject=platform_user_id,
+                    provider_id=provider_id,
+                    account_id=resolved_account_id,
+                )
+            except Exception:
+                LOGGER.warning(
+                    "[connection-hub.delegated_to_kdcube] disconnect refused: binding pruning unavailable "
+                    "account=%s provider=%s", resolved_account_id, provider_id, exc_info=True,
+                )
+                return {**refusal, "reason": "binding_pruning_unavailable"}
+            # Require the complete package contract; an older response without ok
+            # or not_pruned cannot certify that all bindings were removed.
+            if not isinstance(pruned, Mapping):
+                return {**refusal, "reason": "binding_pruning_response_invalid"}
+            count = pruned.get("pruned")
+            grants = pruned.get("grants")
+            if (pruned.get("ok") is not True or pruned.get("not_pruned") != []
+                    or type(count) is not int or count < 0
+                    or not isinstance(grants, list)
+                    or any(not isinstance(grant, str) or not grant.strip() for grant in grants)
+                    or count != len(grants) or len(set(grants)) != len(grants)):
+                return {**refusal, "reason": "binding_pruning_incomplete"}
+            # Ordering hardening only: the generalized participant protocol must
+            # still fence new bindings and account changes across this boundary.
+            result = await operations.disconnect(account_id=resolved_account_id)
+            if result.get("removed") and count:
+                result["bindings_cleared"] = count
+                result["bindings_cleared_grants"] = grants
+            return result
+
+        if not operations.ends_access(account):
+            return await _remove()
+
+        async def _client_secret_resolver(*, provider_id: str, connector_app_id: str, connector_app: Any) -> str:
+            return await _delegated_to_kdcube_client_secret(
+                self,
                 provider_id=provider_id,
-                account_id=resolved_account_id,
+                connector_app_id=connector_app_id,
+                connector_app=connector_app,
             )
-        except Exception:
-            LOGGER.warning(
-                "[connection-hub.delegated_to_kdcube] disconnect refused: binding pruning unavailable "
-                "account=%s provider=%s", resolved_account_id, provider_id, exc_info=True,
-            )
-            return {**refusal, "reason": "binding_pruning_unavailable"}
-        # Require the complete package contract; an older response without ok
-        # or not_pruned cannot certify that all bindings were removed.
-        if not isinstance(pruned, Mapping):
-            return {**refusal, "reason": "binding_pruning_response_invalid"}
-        count = pruned.get("pruned")
-        grants = pruned.get("grants")
-        if (pruned.get("ok") is not True or pruned.get("not_pruned") != []
-                or type(count) is not int or count < 0
-                or not isinstance(grants, list)
-                or any(not isinstance(grant, str) or not grant.strip() for grant in grants)
-                or count != len(grants) or len(set(grants)) != len(grants)):
-            return {**refusal, "reason": "binding_pruning_incomplete"}
-        # Ordering hardening only: the generalized participant protocol must
-        # still fence new bindings and account changes across this boundary.
-        result = await operations.disconnect(account_id=resolved_account_id)
-        if result.get("removed") and count:
-            result["bindings_cleared"] = count
-            result["bindings_cleared_grants"] = grants
-        return result
+
+        return await operations.disconnect_ending_access(
+            account,
+            remove=_remove,
+            client_secret_resolver=_client_secret_resolver,
+            refresh_lock=_delegated_to_kdcube_refresh_lock(self),
+        )
 
     @api(method="POST", alias="delegated_to_kdcube_resolve", route="operations", **_api_visibility("delegated_to_kdcube_resolve"))
     async def delegated_to_kdcube_resolve(

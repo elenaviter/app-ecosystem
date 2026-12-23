@@ -234,7 +234,7 @@ function Info({ tip }: { tip: string }) {
 
 export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<string, string> } = {}) {
   const dispatch = useAppDispatch();
-  const { enabled, providers, accounts, busy } = useAppSelector((s) => s.delegatedToKdcube);
+  const { enabled, providers, accounts, busy, accessLeft } = useAppSelector((s) => s.delegatedToKdcube);
   const providerList = useMemo(
     () => Object.values(providers).filter((provider) => provider.enabled !== false).sort((a, b) => providerLabel(a).localeCompare(providerLabel(b))),
     [providers],
@@ -605,6 +605,11 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
   const connectPaneOpen = connectOpen || Boolean(managedAccount);
   const existingPane = (
     <section className="card">
+      {accessLeft ? (
+        <div className="notice warning" role="alert">
+          {accessLeft.message} <a href={accessLeft.url} target="_blank" rel="noopener noreferrer">Open the settings</a>
+        </div>
+      ) : null}
       <div className="card-head card-head--row">
         <span className="whose-list">
           <span className="whose-list-label">{accounts.length} account{accounts.length === 1 ? '' : 's'} on {providerList.length} provider{providerList.length === 1 ? '' : 's'}</span>
