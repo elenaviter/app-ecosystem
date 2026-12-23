@@ -269,7 +269,10 @@ one atomic consumer receives the approved authority
 ```
 
 The CLI waits for the advertised interval and applies RFC 8628 `slow_down`
-increments. Approval, denial, expiry, client mismatch, Card mismatch, Card
+increments. When the server gives no answer of its own (the connection fails, or a
+gateway answers 502, 503 or 504 while it restarts), the CLI keeps asking, at most
+30 seconds apart, until the request expires, so an approval given meanwhile still
+arrives. Approval, denial, expiry, client mismatch, Card mismatch, Card
 revision conflict, and replay are distinct outcomes. A consumed or expired
 device code never mints a token. The browser URL contains only the public user
 code; the private device code and issued tokens stay out of URLs, device

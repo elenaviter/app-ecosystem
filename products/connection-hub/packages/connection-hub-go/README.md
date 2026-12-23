@@ -457,7 +457,8 @@ Python caller itself. It covers:
   metadata and its refusals, client registration requests and responses, the
   authorization URL, the code, device and revocation forms, device prompts and
   polling (`authorization_pending`, `slow_down`, `expired_token`,
-  `access_denied` and the other refusals, the deadline), the loopback callback
+  `access_denied` and the other refusals, a server that restarts, the
+  deadline), the loopback callback
   driven over a socket (state mismatch, provider errors, issuer checks, paths,
   strict query parsing), and whole sign-ins and reconnects against a fake
   authorization server, with the `profiles.json` bytes and the

@@ -325,12 +325,87 @@
    "name": "server_error",
    "presented": 1,
    "script": [
-    "status:503"
+    "status:500"
    ],
    "sleeps": [
     5.0
    ],
    "timeout": 300.0
+  },
+  {
+   "exchanges": 7,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "server_restarts",
+   "presented": 1,
+   "script": [
+    "authorization_pending",
+    "status:502",
+    "no_answer",
+    "status:503",
+    "status:504",
+    "authorization_pending",
+    "ok"
+   ],
+   "sleeps": [
+    5.0,
+    5.0,
+    10.0,
+    20.0,
+    30.0,
+    30.0,
+    5.0
+   ],
+   "timeout": 300.0,
+   "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "error": "oauth_device_expired",
+   "exchanges": 3,
+   "expires_in": 60,
+   "interval": 5,
+   "name": "server_stays_away",
+   "presented": 1,
+   "script": [
+    "status:502",
+    "status:502",
+    "status:502",
+    "status:502",
+    "status:502",
+    "status:502",
+    "status:502",
+    "status:502",
+    "status:502",
+    "status:502"
+   ],
+   "sleeps": [
+    5.0,
+    10.0,
+    20.0,
+    25.0
+   ],
+   "timeout": -1
+  },
+  {
+   "exchanges": 4,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "slow_down_after_away",
+   "presented": 1,
+   "script": [
+    "status:502",
+    "slow_down",
+    "no_answer",
+    "ok"
+   ],
+   "sleeps": [
+    5.0,
+    10.0,
+    10.0,
+    20.0
+   ],
+   "timeout": 300.0,
+   "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
   },
   {
    "error": "oauth_device_expired",

@@ -461,6 +461,10 @@ class PollingClient:
             return OAuthTokenSet.from_mapping(TOKEN_RESPONSE, now=1_800_000_000)
         if step.startswith("status:"):
             raise token_refusal("", status=int(step.split(":")[1]))
+        if step == "no_answer":
+            raise oauth_discovery._request_error(
+                failure_code="oauth_token_request_failed", method="POST", endpoint="https://hub.example/oauth/token",
+                failure_kind="ConnectError", request_id="r1")
         raise token_refusal(step)
 
 
@@ -478,7 +482,11 @@ def device_poll_cases() -> list[dict]:
         ("continuity", 600, 5, 300.0, ["card_continuity_required"]),
         ("restart", 600, 5, 300.0, ["device_authorization_restart_required"]),
         ("other_refusal", 600, 5, 300.0, ["invalid_grant"]),
-        ("server_error", 600, 5, 300.0, ["status:503"]),
+        ("server_error", 600, 5, 300.0, ["status:500"]),
+        ("server_restarts", 600, 5, 300.0,
+         ["authorization_pending", "status:502", "no_answer", "status:503", "status:504", "authorization_pending", "ok"]),
+        ("server_stays_away", 60, 5, None, ["status:502"] * 10),
+        ("slow_down_after_away", 600, 5, 300.0, ["status:502", "slow_down", "no_answer", "ok"]),
         ("prompt_expires", 12, 5, 300.0, ["authorization_pending"] * 10),
         ("timeout_bounds", 600, 5, 7.0, ["authorization_pending"] * 10),
         ("timeout_floor", 600, 5, 0.0, ["authorization_pending"] * 10),

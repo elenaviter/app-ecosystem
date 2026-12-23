@@ -170,13 +170,34 @@ func realDeviceClock() deviceClock {
 	}
 }
 
+// maxAwayWaitSeconds: while the server is away the client asks less and less
+// often, up to this wait (RFC 8628, section 3.5).
+const maxAwayWaitSeconds = 30.0
+
+// serverAway is device._server_away: a poll got no answer from the token
+// endpoint itself: the connection failed, or a gateway answered for a server
+// that restarts. It decides nothing about the request, which the server still
+// holds, so the client goes on asking until the request expires.
+func serverAway(e *Error) bool {
+	switch e.HTTPStatus {
+	case 502, 503, 504:
+		return true
+	case 0:
+		kind, _ := e.Details["failure_kind"].(string)
+		return kind != ""
+	}
+	return false
+}
+
 // pollDeviceToken is the polling loop of DeviceAuthorizationFlow.authorize_discovered:
 // wait the interval, ask, and continue on authorization_pending, five seconds
-// longer on slow_down, until a token, a refusal or the deadline. timeout < 0
-// means none (Python's timeout_seconds=None).
+// longer on slow_down, and less and less often while the server is away, until
+// a token, a refusal or the deadline. timeout < 0 means none (Python's
+// timeout_seconds=None).
 func pollDeviceToken(ctx context.Context, clock deviceClock, prompt DeviceAuthorizationPrompt, timeoutSeconds float64,
 	exchange func(context.Context) (OAuthTokenSet, error)) (OAuthTokenSet, error) {
 	interval := float64(prompt.Interval)
+	wait := interval
 	deadline := clock.monotonic() + float64(prompt.ExpiresIn)
 	if timeoutSeconds >= 0 {
 		deadline = math.Min(deadline, clock.monotonic()+math.Max(1.0, timeoutSeconds))
@@ -186,7 +207,7 @@ func pollDeviceToken(ctx context.Context, clock deviceClock, prompt DeviceAuthor
 		if remaining <= 0 {
 			return OAuthTokenSet{}, deviceExpired()
 		}
-		if err := clock.sleep(ctx, math.Min(interval, remaining)); err != nil {
+		if err := clock.sleep(ctx, math.Min(wait, remaining)); err != nil {
 			return OAuthTokenSet{}, err
 		}
 		if clock.monotonic() >= deadline {
@@ -201,11 +222,17 @@ func pollDeviceToken(ctx context.Context, clock deviceClock, prompt DeviceAuthor
 			return OAuthTokenSet{}, err
 		}
 		oauthError, _ := e.Details["oauth_error"].(string)
+		if oauthError == "" && serverAway(e) {
+			wait = math.Min(wait*2, math.Max(interval, maxAwayWaitSeconds))
+			continue
+		}
 		switch oauthError {
 		case "authorization_pending":
+			wait = interval
 			continue
 		case "slow_down":
 			interval += 5
+			wait = interval
 			continue
 		}
 		if code, refused := deviceRefusals[oauthError]; refused {

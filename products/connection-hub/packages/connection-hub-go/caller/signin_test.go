@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -572,7 +573,10 @@ func TestSigninDevicePolling(t *testing.T) {
 			case step == "ok":
 				return OAuthTokenSetFromMapping(fixtureTokenResponse, "", "", 1_800_000_000)
 			case strings.HasPrefix(step, "status:"):
-				failure.status, failure.serverReason, failure.oauthError = 503, "", ""
+				status, _ := strconv.Atoi(strings.TrimPrefix(step, "status:"))
+				failure.status, failure.serverReason, failure.oauthError = status, "", ""
+			case step == "no_answer":
+				failure.status, failure.serverReason, failure.oauthError, failure.failureKind = 0, "", "", "ConnectError"
 			}
 			return OAuthTokenSet{}, requestError(failure)
 		}
