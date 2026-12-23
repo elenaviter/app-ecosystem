@@ -1,22 +1,19 @@
 product:
   id: connection-hub
-  ref: "2026.12.11.1837"
+  ref: "2026.12.23.0445"
   description: |
-    What changed since 2026.12.10.0431. This release covers connection-hub and app-foundation only; service-foundation and project-board are unchanged.
+    connection-hub 2026.12.23.0445 follows 2026.12.20.1945. The source is App Ecosystem `91facaae`, the commit it was tested on. app-foundation and service-foundation stay at 2026.12.20.1340: their code is unchanged since then.
 
-    Connection Hub
-    - Agents in a conversation. A hosted agent's consent is recorded for the conversation that asked for it, and a turn token narrows the agent's Card to that conversation. The conversation picker can send KDCube's capability selection.
-    - One shared descriptor Control per agent, published by its deployment. A migration moves per-user copies to it, and its apply is bound to its reviewed dry run. A descriptor Control stays current when the catalog changes (#1418).
-    - An owner's choices and an administrator's Control. An owner's Save keeps what was granted and what the Control no longer allows. An operation the Control blocks is refused plainly and is never turned into a consent request. The picker offers what the live Control allows (#1395).
-    - Hosted agents keep user-owned custom MCP connectors on their Card (#1411). The editor keeps the user's connectors, and an unsynced Card's Save works after a Control change.
-    - A custom MCP connector whose credential is gone can be removed or reconnected.
-    - Redis run identity is reused per Connection Hub connection (#1439).
-    - A rate-limited or busy MCP endpoint keeps its HTTP status and its Retry-After wait, so callers can pause as long as it asked (#1493).
+    What changed since 2026.12.20.1945 (source `2d4e5a7c`):
+    - connection-hub: A person can consent once to agents that a project starts, within the limits the consent names, and the project's host reads which consents are in force (#1605, #1610, #1611, #1617).
+    - connection-hub: The consent page for these agents explains its fields, and its number says what it counts and which agents hold the places (#1615, #1616).
+    - connection-hub: A launch consent survives a catalog change that only alters wording (#1612).
+    - connection-hub: A renewed key is not announced as a changed Card, so connections do not ask again for nothing (#1614, #1618).
+    - connection-hub: A Card whose new version is still taking effect gives a temporary refusal that a caller may try again (#1619).
+    - connection-hub: A failed catalog replacement leaves no previous catalog serving (#1607).
+    - connection-hub: A platform session is accepted for lifecycle actions under any of the platform's authority ids (#1609).
+    - connection-hub: A sign-in provider button keeps the account chooser (#1613).
 
-    app-foundation
-    - MCP client: a 429, or a 503 that names its wait, keeps its status and Retry-After. An HTTP date in any time zone is read as UTC (#1493).
-    - A refusal is retried when the server says, never longer than it asked (#1437).
-    - Data Bus client: rooms (join, send, messages, close), used for an agent's terminal.
   documentation: docs/connection-hub
 
 components:
@@ -28,7 +25,7 @@ components:
     distribution: connection-hub
     import_name: connection_hub
     path: products/connection-hub/packages/connection-hub
-    version: "2026.12.11.1837"
+    version: "2026.12.23.0445"
     version_source: products/connection-hub/packages/connection-hub/pyproject.toml
     workflow: .github/workflows/publish-python-package.yml
   cli_package:
@@ -40,4 +37,4 @@ components:
     workflow: .github/workflows/publish-python-package.yml
 
 config:
-  version: "2026.12.11.1837"
+  version: "2026.12.23.0445"
