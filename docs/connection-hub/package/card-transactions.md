@@ -44,9 +44,10 @@ signature in the body is what authenticates it.
 | `card_version` | no: it reserves the Card only inside one PUBLISH, never between two calls |
 
 An operation that is not in the first group stays checked against the
-surrounding request. An older platform can't load an app that uses the
-argument: deploy the platform first, and go back in the opposite order. The
-platform's rule is in its "Calls An App Makes As Itself" documentation.
+surrounding request. On a platform older than the argument both applications
+still load, and these calls stay checked against the surrounding Card: a change
+to that very Card then doesn't finish. The platform's rule is in its "Calls An
+App Makes As Itself" documentation.
 
 ### Who releases a catalog fence
 
