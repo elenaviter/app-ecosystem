@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { postOp } from '../../api/client';
 import { ConfirmDialog } from '../../components/ConfirmDialog';
 import { InfoMark } from '../../components/InfoMark';
+import { announceLaunchConsent } from './launchConsentChanged';
 import { placesInUse, type Place } from './launchPlaces';
 
 const operation = 'project_agent_launch_consent';
@@ -141,6 +142,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         setExpiry('');
       }
       setNotice(action === 'grant' ? 'Launch consent saved.' : 'Launch consent revoked.');
+      announceLaunchConsent(projectRef, action === 'grant' ? 'granted' : 'revoked');
     } catch {
       setError(message());
     } finally {
