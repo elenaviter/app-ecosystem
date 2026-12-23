@@ -41,6 +41,8 @@ test('handing over the coordinator role is offered to who may move it, and is th
       await page.keyboard.press('Escape')
       assert.equal(await option.isChecked(), true)   // its explanation does not tick or untick it
       assert.deepEqual(await save(page), ['run', 'approve', 'link', 'hand_over'])
+      for (const name of ['Start agents', 'Approve agent Cards', 'Add agents to the project']) await page.getByLabel(name).uncheck()
+      assert.equal(await page.getByRole('button', { name: 'Save consent' }).isDisabled(), true)   // never on its own
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false)
       await page.close()
     }

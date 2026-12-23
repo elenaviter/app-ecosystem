@@ -7,17 +7,19 @@ from typing import Any
 
 from connection_hub.bundle_operations import normalize_bundle_operation_result
 from connection_hub.delegated_credentials.agent_launch_consent import (
-    HAND_OVER,
     AgentLaunchConsentError,
     AgentLaunchScope,
     PostgresAgentLaunchConsent,
 )
+from connection_hub.delegated_credentials import agent_launch_consent as consent_package
 from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import call_bundle_operation, current_peer_caller_bundle_id
 
 from .project_membership import project_membership_config
 
 
 _OWNER_CHECK = "project_agent_launch_owner_check"
+# This app can be reloaded before the package under it is rebuilt: with one that has no such action it is never offered.
+HAND_OVER = getattr(consent_package, "HAND_OVER", "")
 
 
 def launch_consent_store(entrypoint: Any, tenant: str, project: str) -> PostgresAgentLaunchConsent:
@@ -58,7 +60,7 @@ async def agent_launch_consent(
                         "eligible": eligible, "machines": eligibility.get("machines", []) if eligible else [],
                         **({"in_use": in_use} if in_use is not None else {}),
                         # The project host says whether this person may move the coordinator role; silence is a no.
-                        "may_hand_over": eligible and eligibility.get("may_hand_over") is True}
+                        "may_hand_over": bool(HAND_OVER) and eligible and eligibility.get("may_hand_over") is True}
             if eligibility.get("ok") is not True or eligibility.get("owner_subject") != owner:
                 return _refused("agent_launch_consent_selected_owner_required", 403)
             if HAND_OVER in scope.actions and eligibility.get("may_hand_over") is not True:

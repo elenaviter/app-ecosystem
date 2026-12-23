@@ -107,7 +107,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
   const missing = [
     !machineIds.length && 'a machine',
     accounts.some(({ account }) => !account.trim()) && 'a runtime account email for each row',
-    !actions.length && 'an action',
+    !actions.some((action) => action !== 'hand_over') && (actions.length ? 'one more action (handing over goes with starting, approving or adding agents)' : 'an action'),
     (!Number.isInteger(capacity) || (capacity ?? 0) < 1 || (capacity ?? 0) > 2147483647)
       && 'how many agents the coordinator may have running for you at once (at least 1)',
   ].filter(Boolean) as string[];

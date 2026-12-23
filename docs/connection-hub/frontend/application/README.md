@@ -370,6 +370,9 @@ saved before this option existed does not include it. The form shows it only
 when the project host answers `may_hand_over: true` for this person, and
 Connection Hub refuses to save it otherwise
 (`agent_launch_consent_hand_over_not_allowed`).
+It goes with at least one launch action. The choice is stored in its own
+column, not in the scope, so an earlier version of Connection Hub still reads
+every consent and only leaves this action off.
 
 Connection Hub records a new consent version on each save or revoke. The
 project host asks for a decision for a specific machine, runtime account, and

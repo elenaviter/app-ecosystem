@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -102,3 +103,16 @@ def test_only_who_may_move_the_role_can_allow_it(hub, host):
 
 def test_the_form_hears_that_this_person_may_allow_it(hub):
     assert hub.consent("read")["may_hand_over"] is True
+
+
+def test_beside_a_package_from_before_it_the_app_loads_and_never_offers_it(hub, monkeypatch):
+    """The app is reloaded alone at times; one that needed the newer package would leave nobody able to sign in."""
+    spec = importlib.util.spec_from_file_location(service.__name__, service.__file__)
+    alone = importlib.util.module_from_spec(spec)
+    with monkeypatch.context() as before:
+        before.delattr(service.consent_package, "HAND_OVER")
+        spec.loader.exec_module(alone)
+    assert alone.HAND_OVER == ""
+    monkeypatch.setattr(service, "HAND_OVER", alone.HAND_OVER)
+    assert hub.consent("read")["may_hand_over"] is False
+    assert hub.consent("grant", SCOPE)["ok"] is True
