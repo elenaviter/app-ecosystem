@@ -41,6 +41,12 @@ def plist(live: bool, python: str, home: Path) -> dict:
     }
 
 
+def may_load(run=subprocess.run) -> bool:
+    """Whether this program may load a start item. A program inside a sandbox may unload one but not load one, so
+    without this question an install would leave the watch off. ``launchctl list`` changes nothing and fails there."""
+    return run(["launchctl", "list"], capture_output=True).returncode == 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     group = parser.add_mutually_exclusive_group()
@@ -51,6 +57,11 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     target = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
     domain = f"gui/{os.getuid()}"
+
+    if (args.apply or args.remove) and not may_load():
+        print("macOS lets this terminal load no start item (an agent's terminal, in a sandbox). Nothing was changed. "
+              "See README, Install.")
+        return 1
 
     if args.remove:
         subprocess.run(["launchctl", "bootout", f"{domain}/{LABEL}"], capture_output=True)
