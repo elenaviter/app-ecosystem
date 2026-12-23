@@ -83,6 +83,24 @@ a quick `docker info`: an engine that answers `info` and then hangs on `ps` must
 **Never:** a refresh, a rollback, a prune or any removal (the Go build cache trim above is the one removal), a descriptor change, a Card change, a relay or container
 restart (Docker Desktop itself is the one restart, as above). Those are runtime windows agreed with the other teams, or the operator's decision.
 
+### Docker's open files are kept low
+
+Docker Desktop's Linux keeps every shared file open on the Mac for as long as it remembers it, so ordinary reading of
+the board's data fills Docker's process, and macOS allows one process 184,320. At **120,000** the watch makes that Linux
+forget the unused ones, once: `echo 2 > /proc/sys/vm/drop_caches`, in a short container with full rights. No file is
+deleted and nothing stops. On 23 Dec 2026 it took dev-main from 165,733 to 127,017 in 13 seconds.
+
+- **Switch it on:** `touch ~/.kdcube/devmain-watch/DOCKER_FILES_ON`, only with the operator's yes. **Off:** remove that
+  file. In dry-run mode it only writes what it would have done.
+- **At most once an hour, and never** while a window is open, in a pass that ran a safe action, or while Docker does not
+  answer. It writes the reason once.
+- **The record:** one line for each run in `docker_files.jsonl`: time, count before, count at least a minute after,
+  seconds, exit code.
+- **It stops itself** when two runs in a row freed less than 10,000, with the warning `docker_files_stopped`. To let it
+  try again, remove `docker_files.json`.
+- **The image** `alpine:latest` has to be on the machine; it is never fetched.
+- **It ends** when fewer folders are shared with the containers. It is not the repair.
+
 ## Limits
 
 - At most one action per pass, and never the same action again within 15 minutes, also when all was well in between. Another action may follow at once: after
@@ -120,6 +138,7 @@ Under `~/.kdcube/devmain-watch/`:
   no worker session.
 - `state.json`, `warnings.json` and `go_cache.json` (the last Go build cache reading and trim): what the watch remembers between passes.
 - `go_cache_trims.jsonl`: one line per Go build cache trim, in dry-run mode what it would have trimmed.
+- `docker_files.json`, `docker_files.jsonl`: the last run on Docker's open files, and one line for each.
 - `temp_folders.json`: the last reading of the largest temporary folders and their owners, taken only while the disk
   is low (above).
 

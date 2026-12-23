@@ -18,6 +18,7 @@ Files under ``--home`` (allow-listed fields only, never log text or values):
 - ``go_cache_trims.jsonl`` one line per Go build cache trim: sizes before and after, exit code, duration.
 - ``temp_folders.json``  the last reading of the largest temporary folders and their owners, taken only while the
                          disk is low (``disk_low`` or ``vm_disk_low``), at most every ``TEMP_FOLDERS_EVERY_SECONDS``.
+- ``DOCKER_FILES_ON``, ``docker_files.json``, ``docker_files.jsonl``: see ``docker_files``.
 """
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Callable, Optional
 
 from . import checks as checks_mod
-from . import handles, space
+from . import docker_files, handles, space
 from .decide import DISK_BANDS_GIB, FILE_TABLE_PROBLEMS, GIB, VM_DISK_WARN_GB, Checks, Decision, State, decide, disk_band_lowered
 
 ACTION_COMMANDS = {
@@ -324,7 +325,8 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
              go_cache: Callable[[], Optional[float]] = checks_mod.go_cache_gb,
              processes: Callable[[], tuple[int, str]] = process_list,
              temp_folders: Optional[Callable[[], Optional[list]]] = None,
-             file_holders: Callable[[], Optional[dict]] = handles.holders) -> Decision:
+             file_holders: Callable[[], Optional[dict]] = handles.holders,
+             docker_open_files: Callable[[], Optional[int]] = docker_files.docker_open_files) -> Decision:
     state_path, active = home / "state.json", home / "ACTIVE"
     if temp_folders is None:
         temp_folders = lambda: space.largest_temp_folders(  # noqa: E731
@@ -343,6 +345,10 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
             lock_warnings = set()
         if lock_warnings:
             decision = dataclasses.replace(decision, warnings=tuple(sorted(set(decision.warnings) | lock_warnings)))
+
+    stopped = docker_files.warnings(home)
+    if stopped:
+        decision = dataclasses.replace(decision, warnings=tuple(sorted(set(decision.warnings) | stopped)))
 
     receipt: Optional[dict] = None
     if decision.action:
@@ -430,12 +436,23 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
                 details.append("the WINDOW lock is 30+ minutes past its expected end; the watch stays observe-only")
             if "vault_cert_expiring" in current_warnings and observed.cert_days_left is not None:
                 details.append(f"host-vault certificate expires in {observed.cert_days_left:.0f} days")
+            if docker_files.STOPPED in current_warnings:
+                details.append("emptying Docker's file cache freed little twice and stopped itself; "
+                               "see docker_files.jsonl")
             line = "warning: " + "; ".join(details or current_warnings)
             notify("dev-main watch", line, runner=runner)
         save_json(warn_path, current_warnings)
 
     trim_go_cache(observed, home, decision, window_open=window_open, dry_run=dry_run, runner=runner, measure=go_cache,
                   processes=processes)
+    blocked = ("a window is open" if window_open or observed.window_process else
+               f"this pass ran {decision.action}" if decision.action else
+               None if observed.engine_answers else "Docker does not answer")
+    try:
+        docker_files.keep_low(home, now=observed.observed_at, total=observed.open_files, blocked=blocked,
+                              dry_run=dry_run, runner=runner, measure=docker_open_files)
+    except Exception:  # noqa: BLE001 - housekeeping must never stop the pass before its state is saved
+        pass
     save_json(state_path, dataclasses.asdict(decision.state))
     return decision
 

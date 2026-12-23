@@ -1,0 +1,115 @@
+"""Docker Desktop's open files, kept away from macOS's limit for one process (184,320).
+
+Docker's Linux keeps every file of a shared folder open on the Mac for as long as it remembers it, so ordinary reading
+fills the table. ``echo 2 > /proc/sys/vm/drop_caches`` makes it forget the unused ones; no file is deleted and nothing
+stops. On 23 Dec 2026 that took dev-main from 165,733 to 127,017 in 13 seconds.
+
+A stopgap until fewer folders are shared with the containers. Off unless ``DOCKER_FILES_ON`` exists in the watch's
+folder: remove that file to switch it off. Each run is one line in ``docker_files.jsonl``; the count a minute later is
+taken by a later pass, so no pass waits. Two runs in a row that free little stop it, with a warning, until a person
+removes ``docker_files.json``.
+"""
+from __future__ import annotations
+
+import json
+import subprocess
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+from .checks import bounded_run
+from .handles import open_file_counter, parse_processes
+
+LINE = 120_000
+EVERY_SECONDS = 3600
+SETTLE_SECONDS = 60
+LITTLE = 10_000
+TIMEOUT = 60
+SWITCH, STATE, LOG = "DOCKER_FILES_ON", "docker_files.json", "docker_files.jsonl"
+STOPPED = "docker_files_stopped"
+MACHINE = "com.apple.Virtualization.VirtualMachine"
+# An image that is on dev-main already; it is never fetched.
+COMMAND = ["docker", "run", "--rm", "--pull=never", "--network", "none", "--privileged", "--entrypoint", "sh",
+           "alpine:latest", "-c", "echo 2 > /proc/sys/vm/drop_caches"]
+
+
+def docker_open_files(*, run: Callable = bounded_run,
+                      counter: Callable[[], Optional[Callable]] = open_file_counter) -> Optional[int]:
+    """The open files of Docker's virtual machine; None when it does not run or cannot be read."""
+    count = counter()
+    rc, text = run(["ps", "-axo", "pid=,comm="], 5) if count else (1, "")
+    found = [count(pid) for pid, name in parse_processes(text) if name == MACHINE] if rc == 0 else []
+    return max((n for n in found if n is not None), default=None)
+
+
+def load(home: Path) -> dict:
+    try:
+        value = json.loads((home / STATE).read_text())
+        return value if isinstance(value, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def warnings(home: Path) -> set:
+    return {STOPPED} if (home / SWITCH).exists() and load(home).get("stopped") else set()
+
+
+def keep_low(home: Path, *, now: float, total: Optional[int], blocked: Optional[str], dry_run: bool, runner: Callable,
+             measure: Callable[[], Optional[int]] = docker_open_files) -> Optional[dict]:
+    """One pass of it. ``total`` is the whole Mac's count, which is never below Docker's: most passes end there.
+    ``blocked`` names why nothing may run now."""
+    if not (home / SWITCH).exists():
+        return None
+    state = load(home)
+    before_state = dict(state)
+    line: Optional[dict] = None
+    pending = state.get("pending")
+    if pending:
+        if now - pending["at"] < SETTLE_SECONDS:
+            return None
+        after = measure()
+        freed = 0 if pending["rc"] != 0 else None if after is None else pending["before"] - after
+        line = {**pending, "after": after, "freed": freed}
+        state["pending"] = None
+        if freed is not None:                            # Docker gone within the minute says nothing about the run
+            state["little"] = state.get("little", 0) + 1 if freed < LITTLE else 0
+        state["stopped"] = line["stopped"] = state.get("little", 0) >= 2
+    elif not state.get("stopped") and total is not None and total >= LINE \
+            and now - state.get("last_at", 0) >= EVERY_SECONDS:
+        count = measure()
+        if count is not None and count >= LINE:
+            if blocked:
+                if state.get("skipped") != blocked:      # said once for each reason, not every minute
+                    line = {"at": now, "before": count, "skipped": blocked}
+                state["skipped"] = blocked
+            elif dry_run:
+                line = {"at": now, "before": count, "dry_run": True}
+                state.update(last_at=now, skipped=None)
+            else:
+                state.update(last_at=now, skipped=None)
+                _save(home, state)                       # first, so a run that hangs is not started again
+                started = time.time()
+                try:
+                    rc = getattr(runner(COMMAND, capture_output=True, text=True, timeout=TIMEOUT), "returncode", None)
+                except subprocess.TimeoutExpired:
+                    rc = 124
+                except OSError:
+                    rc = 127
+                state["pending"] = {"at": now, "before": count, "rc": rc, "seconds": round(time.time() - started, 1)}
+    if state != before_state:
+        _save(home, state)
+    if line:
+        try:
+            with (home / LOG).open("a") as out:
+                out.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(line["at"])), **line},
+                                     sort_keys=True) + "\n")
+        except OSError:
+            pass
+    return line
+
+
+def _save(home: Path, state: dict) -> None:
+    path = home / STATE
+    tmp = path.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(state, sort_keys=True))
+    tmp.replace(path)
