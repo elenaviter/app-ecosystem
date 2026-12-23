@@ -364,6 +364,13 @@ project's current coordinator permission for the machines, runtime accounts,
 and actions the person chooses. Set the maximum number of concurrent agents
 and, optionally, when the consent expires.
 
+**Hand over the coordinator role** lets the coordinator make another of the
+person's agents coordinator. It is off until the person ticks it, and a consent
+saved before this option existed does not include it. The form shows it only
+when the project host answers `may_hand_over: true` for this person, and
+Connection Hub refuses to save it otherwise
+(`agent_launch_consent_hand_over_not_allowed`).
+
 Connection Hub records a new consent version on each save or revoke. The
 project host asks for a decision for a specific machine, runtime account, and
 action. Connection Hub checks the latest consent and the owner's live project

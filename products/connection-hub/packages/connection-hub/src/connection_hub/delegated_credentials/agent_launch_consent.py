@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""A person's bounded consent for the coordinator role to launch agents on a project."""
+"""A person's bounded consent for what a project's coordinator does with their agents: launch them, hand its role over."""
 
 from __future__ import annotations
 
@@ -19,7 +19,8 @@ from connection_hub.hub.authenticator_store import schema_for_scope
 
 _MACHINE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,199}")
 _RUNTIMES = frozenset({"claude-code", "codex"})
-_ACTIONS = frozenset({"run", "approve", "link"})
+HAND_OVER = "hand_over"  # the coordinator role goes to another of the person's agents
+_ACTIONS = frozenset({"run", "approve", "link", HAND_OVER})
 _MAX_CHOICES = 100
 _TICKS_PER_MINUTE = 9999
 

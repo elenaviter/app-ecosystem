@@ -5,14 +5,17 @@ import { InfoMark } from '../../components/InfoMark';
 import { placesInUse, type Place } from './launchPlaces';
 
 const operation = 'project_agent_launch_consent';
-const actionLabels = { run: 'Start agents', approve: 'Approve agent Cards', link: 'Add agents to the project' };
-const actionVerbs = { run: 'start agents', approve: 'approve agent Cards', link: 'add agents to the project' };
+const actionLabels = { run: 'Start agents', approve: 'Approve agent Cards', link: 'Add agents to the project',
+  hand_over: 'Hand over the coordinator role' };
+const actionVerbs = { run: 'start agents', approve: 'approve agent Cards', link: 'add agents to the project',
+  hand_over: 'hand over the coordinator role' };
 type Action = keyof typeof actionLabels;
 type Account = { runtime: 'claude-code' | 'codex'; account: string };
 type Scope = { machines: string[]; accounts: Account[]; actions: Action[]; capacity: number; expires_at: string | null };
 type Consent = { revision: number; version: string; scope: Scope | null };
 type Machine = { host_id: string; label: string };
-type Reply = { ok: boolean; consent?: Consent | null; eligible?: boolean; machines?: Machine[]; in_use?: Place[]; error?: string };
+type Reply = { ok: boolean; consent?: Consent | null; eligible?: boolean; machines?: Machine[]; in_use?: Place[];
+  may_hand_over?: boolean; error?: string };
 
 // W2438: every field says what it does behind an info mark, and the form's own small acts are icons with a tooltip.
 const help = {
@@ -20,6 +23,8 @@ const help = {
   accounts: 'The AI accounts your agents may use, each with its program and its email. An agent on any other account is refused.',
   actions: 'Start runs a new agent. Approve gives it the standard Project Board worker Card. Add puts it in the project. '
     + 'Tick all three and a started agent joins with nothing for you to press.',
+  handOver: 'The coordinator can make another of your agents coordinator, for example before its week runs out. '
+    + 'You get a message each time, and Make coordinator moves the role back.',
   capacity: 'Counts every agent the coordinator started for you from the board that still runs, and a start that '
     + 'waits for your sign-in or approval. When all places are taken, the coordinator can start no more until one is free.',
   expires: 'From this time the coordinator can no longer start, approve or add agents for you. Agents already running keep '
@@ -50,6 +55,7 @@ function selected<T>(list: T[], value: T, enabled: boolean): T[] {
 function message(code?: string): string {
   if (code === 'agent_launch_consent_revision_conflict') return 'Consent changed in another window. Reload and review it before saving.';
   if (code === 'agent_launch_consent_selected_owner_required') return 'Open the project\'s settings on the board to lend your machines, then save again.';
+  if (code === 'agent_launch_consent_hand_over_not_allowed') return 'Only a project admin can allow handing over the coordinator role. Untick it, then save again.';
   if (code === 'agent_launch_consent_expiry_invalid') return 'Choose a future expiry or leave it blank.';
   return 'Connection Hub could not save launch consent. Check your choices and try again.';
 }
@@ -65,6 +71,8 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
   const [machineIds, setMachineIds] = useState<string[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([{ runtime: 'codex', account: '' }]);
   const [actions, setActions] = useState<Action[]>([]);
+  // Only a person who may move the coordinator role is offered to allow the coordinator to.
+  const [mayHandOver, setMayHandOver] = useState(false);
   const [capacity, setCapacity] = useState<number | null>(null);
   const [expiry, setExpiry] = useState('');
   const [saving, setSaving] = useState(false);
@@ -86,7 +94,8 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         setPlaces(Array.isArray(reply.in_use) ? reply.in_use : null);
         setMachineIds(scope?.machines.filter((id) => reply.machines?.some((machine) => machine.host_id === id)) ?? []);
         setAccounts(scope?.accounts ?? [{ runtime: 'codex', account: '' }]);
-        setActions(scope?.actions ?? []);
+        setMayHandOver(reply.may_hand_over === true);
+        setActions((scope?.actions ?? []).filter((action) => action !== 'hand_over' || reply.may_hand_over === true));
         setCapacity(scope?.capacity ?? null);
         setExpiry(localExpiry(scope?.expires_at ?? null));
         setLoaded(true);
@@ -190,10 +199,11 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         </fieldset>
         <fieldset disabled={saving}>
           <legend>Allowed actions<InfoMark text={help.actions} /></legend>
-          <div className="agent-launch-options">{(Object.keys(actionLabels) as Action[]).map((action) => <label key={action}>
+          <div className="agent-launch-options">{(Object.keys(actionLabels) as Action[]).filter((action) => action !== 'hand_over' || mayHandOver).map((action) => <label key={action}>
             <input type="checkbox" checked={actions.includes(action)}
               onChange={(event) => setActions(selected(actions, action, event.target.checked))} />
             {actionLabels[action]}
+            {action === 'hand_over' && <InfoMark text={help.handOver} />}
           </label>)}</div>
         </fieldset>
         <div className="agent-launch-limits">
