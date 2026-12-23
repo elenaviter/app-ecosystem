@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import uuid
 from datetime import datetime, timezone
@@ -115,6 +116,43 @@ def test_the_live_consents_of_several_people_leave_out_the_revoked_the_expired_a
             live = await store.read_live(project_ref=one, owner_subjects=["ana", "ben", "cleo", "eva", "nobody"])
             assert live == {"ana": newest}
             assert await store.read_live(project_ref=one, owner_subjects=[]) == {}
+        finally:
+            async with pool.acquire() as connection:
+                await connection.execute(f"DROP SCHEMA IF EXISTS {store._schema} CASCADE")
+            await pool.close()
+
+    asyncio.run(check())
+
+
+def test_handing_over_the_role_goes_with_a_launch_action():
+    assert _scope(actions=["run", "hand_over"]).actions == ("hand_over", "run")
+    with pytest.raises(AgentLaunchConsentError, match="agent_launch_consent_launch_action_required"):
+        _scope(actions=["hand_over"])
+
+
+def test_the_hand_over_choice_is_kept_beside_the_scope_so_an_older_version_still_reads_every_consent():
+    """W2642: a version from before this action refuses a scope that names it, and with it everyone's in one read."""
+    dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("requires a disposable PostgreSQL database")
+    import asyncpg
+
+    async def check():
+        pool = await asyncpg.create_pool(dsn)
+        store = PostgresAgentLaunchConsent(pool=pool, tenant=f"launch_test_{uuid.uuid4().hex[:12]}", project="test")
+        keys = {"project_ref": "work:project:one", "owner_subject": "ana"}
+        try:
+            await store.ensure_schema()
+            await store.ensure_schema()
+            saved = await store.save(**keys, scope=_scope(actions=["run", "hand_over"]), expected_revision=0)
+            assert saved["scope"]["actions"] == ["hand_over", "run"]
+            assert await store.read(**keys) == saved
+            assert await store.read_live(project_ref="work:project:one", owner_subjects=["ana"]) == {"ana": saved}
+            async with pool.acquire() as connection:
+                stored = await connection.fetchval(f"SELECT scope->'actions' FROM {store._table}")
+            assert json.loads(stored) == ["run"]
+            unticked = await store.save(**keys, scope=_scope(actions=["run"]), expected_revision=1)
+            assert unticked["scope"]["actions"] == ["run"] and await store.read(**keys) == unticked
         finally:
             async with pool.acquire() as connection:
                 await connection.execute(f"DROP SCHEMA IF EXISTS {store._schema} CASCADE")
