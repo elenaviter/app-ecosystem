@@ -399,8 +399,10 @@ the shared formulas to Projection, OAuth issuance, and Gateway code.
 
 A refresh rotation does not repeat that search. It names the Card its consent
 was bound to, and only that Card is read; the search runs only when there is no
-such Card or its stored tuple is a different one. The cost of an hourly refresh
-therefore does not grow with the number of Cards its owner has.
+such Card or its stored tuple is a different one. A refresh therefore does not
+look for a second Card with the same identity; the next consent does, and
+refuses it. The cost of an hourly refresh
+does not grow with the number of Cards its owner has.
 
 Pre-v7 revisions remain readable through bounded compatibility
 classification. New revisions require `card_kind`. The reviewed migration

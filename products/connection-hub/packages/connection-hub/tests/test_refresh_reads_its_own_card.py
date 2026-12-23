@@ -11,7 +11,7 @@ import dataclasses
 import pytest
 
 from connection_hub.delegated_credentials.automation_access import AutomationAccessService, record_from_card
-from connection_hub.delegated_credentials.cards.identity import CARD_KIND_AGENT, CARD_KIND_AUTOMATION
+from connection_hub.delegated_credentials.cards.identity import CARD_KIND_AGENT, CARD_KIND_AUTOMATION, CARD_KIND_CONNECTOR
 from test_credentialless_card_persistence import OWNER, _Handles, _agent, _persistence
 from test_w676_card_identity_without_handles import _ListingStore, _oauth_card
 
@@ -116,3 +116,18 @@ async def test_a_consent_still_searches_every_card_and_refuses_a_collision():
     record, *_ = await service._oauth_grant_record(**grant, replace_authority=False)
     assert record.access_id == oauth.access_id
     assert store.listings == 1 and store.read[-1] == oauth.access_id
+
+
+@pytest.mark.asyncio
+async def test_a_connector_refresh_never_uses_a_card_of_another_entry_resource():
+    first = dataclasses.replace(_oauth_card(), access_id="connector-card-1", client_id="dcr-connector",
+                                card_kind=CARD_KIND_CONNECTOR, entry_resource="https://hub.example/mcp/first")
+    second = dataclasses.replace(first, access_id="connector-card-2", entry_resource="https://hub.example/mcp/second")
+    service, store, oauth = _service(extra=(first, second))
+    asked = {"client_id": first.client_id, "card_kind": CARD_KIND_CONNECTOR, "refreshed_access_id": first.access_id}
+
+    own = await _identity(service, oauth, **asked, entry_resource=first.entry_resource)
+    assert own["access_id"] == first.access_id and store.listings == 0
+
+    other = await _identity(service, oauth, **asked, entry_resource=second.entry_resource)
+    assert other["access_id"] == second.access_id and store.listings == 1
