@@ -12,6 +12,10 @@ from connection_hub.delegated_credentials.agent_launch_consent import (
     PostgresAgentLaunchConsent,
 )
 from connection_hub.delegated_credentials import agent_launch_consent as consent_package
+try:
+    from connection_hub.delegated_credentials.card_succession import PostgresCardSuccession
+except ImportError:   # the package under this app is older: nobody takes over from another agent yet
+    PostgresCardSuccession = None
 from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import call_bundle_operation, current_peer_caller_bundle_id
 
 from .project_membership import project_membership_config
@@ -20,10 +24,20 @@ from .project_membership import project_membership_config
 _OWNER_CHECK = "project_agent_launch_owner_check"
 # This app can be reloaded before the package under it is rebuilt: with one that has no such action it is never offered.
 HAND_OVER = getattr(consent_package, "HAND_OVER", "")
+ROTATE_SHARED = getattr(consent_package, "ROTATE_SHARED", "")
+# The actions that give a new agent its Card. Both rest on the worker profile the person saw when they allowed it.
+_GIVES_CARD = {"approve", ROTATE_SHARED} - {""}
 
 
 def launch_consent_store(entrypoint: Any, tenant: str, project: str) -> PostgresAgentLaunchConsent:
     return PostgresAgentLaunchConsent(pool=entrypoint.pg_pool, tenant=tenant, project=project)
+
+
+def _card_succession_store(entrypoint: Any, tenant: str, project: str) -> Any:
+    return PostgresCardSuccession(pool=entrypoint.pg_pool, tenant=tenant, project=project)
+
+
+card_succession_store = _card_succession_store if PostgresCardSuccession is not None else None
 
 
 def _refused(code: str, status: int) -> dict[str, Any]:
@@ -65,7 +79,7 @@ async def agent_launch_consent(
                 return _refused("agent_launch_consent_selected_owner_required", 403)
             if HAND_OVER in scope.actions and eligibility.get("may_hand_over") is not True:
                 return _refused("agent_launch_consent_hand_over_not_allowed", 403)
-            if scope is not None and "approve" in scope.actions:
+            if scope is not None and _GIVES_CARD.intersection(scope.actions):
                 resource = str(eligibility.get("resource") or "")
                 if not resource or not callable(approval_profile):
                     return _refused("agent_launch_approval_profile_unavailable", 503)

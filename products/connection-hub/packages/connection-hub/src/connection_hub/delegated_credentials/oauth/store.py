@@ -1106,6 +1106,16 @@ class GrantStore:
             )
         )
 
+    async def card_credentials_fixed_end(self, registry_access_id: str) -> int | None:
+        """Read-only: when one Card's credentials end for good; ``None``: a live one has no fixed end.
+
+        Only the SQL authority keeps such an end, so without one there is none.
+        """
+        if self._authority_store is None:
+            return None
+        return await self._authority_call(
+            "card_credentials.fixed_end", "card_credentials_fixed_end", str(registry_access_id or "").strip())
+
     async def revoke_access_grant(self, access_token: str) -> bool:
         token = str(access_token or "").strip()
         if not token:

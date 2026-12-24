@@ -179,6 +179,7 @@ from connection_hub.delegated_credentials.controls.model import (
     new_credentialless_card,
 )
 from connection_hub.delegated_credentials.card_lifecycle_plan import build_application_control
+from connection_hub.delegated_credentials.card_succession import HeldCard
 from connection_hub.delegated_credentials.controls.snapshot import (
     CONTROL_SNAPSHOT_PROPERTY,
     control_snapshot_is_exact,
@@ -10697,6 +10698,29 @@ class AutomationAccessService:
         if hierarchy is None:
             raise ControlCardMismatch("control_card_unresolvable")
         return await self._card_view(record_from_card(hierarchy.effective_card))
+
+    async def held_card(self, *, grantor_subject: str, access_id: str) -> HeldCard | None:
+        """One active Card of this person, read now: as stored, under its Control, its invocation policies, and whether
+        its credential ends soon.
+
+        Raises ``ControlCardMismatch`` or ``CardUnavailable`` rather than falling open, and so does a policy or
+        credential store that doesn't answer: a limit nobody could read is not "no limit".
+        """
+        grantor = _clean(grantor_subject)
+        record = await self._load_record(_clean(access_id), grantor_subject=grantor) if grantor else None
+        if record is None or record.grantor_subject != grantor:
+            return None
+        card = effective = card_authority_from_record(record)
+        if record.control_card is not None:
+            hierarchy = await self._control_hierarchy(record)
+            if hierarchy is None:
+                raise ControlCardMismatch("control_card_unresolvable")
+            effective = hierarchy.effective_card
+        policies = await self._invocation_policies.list_for_card(
+            owner_subject=grantor, access_id=record.access_id) if self._invocation_policies is not None else ()
+        end = await self._store.card_credentials_fixed_end(record.access_id)
+        return HeldCard(card=card, effective=effective, policies=tuple(policies),
+                        ends_soon=end is not None and end < time.time() + DELEGATED_SESSION_MAX_TTL_SECONDS)
 
     async def resident_profile_card(
         self,

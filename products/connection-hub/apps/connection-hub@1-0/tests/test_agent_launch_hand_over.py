@@ -116,3 +116,14 @@ def test_beside_a_package_from_before_it_the_app_loads_and_never_offers_it(hub, 
     monkeypatch.setattr(service, "HAND_OVER", alone.HAND_OVER)
     assert hub.consent("read")["may_hand_over"] is False
     assert hub.consent("grant", SCOPE)["ok"] is True
+
+
+def test_replacing_a_shared_agent_is_allowed_by_its_own_name_only(hub):
+    """A permission for launches, today's included, doesn't cover it, and the hand-over one doesn't either."""
+    hub.consent("grant", {**SCOPE, "actions": ["run", "approve", "link", "hand_over"]})
+    assert hub.permits("approve")["ok"] is True
+    assert hub.permits("rotate_shared")["error"] == "agent_launch_consent_outside_scope"
+    hub.consent("grant", {**SCOPE, "actions": ["run", "rotate_shared"]})
+    assert hub.permits("rotate_shared")["ok"] is True
+    assert hub.permits("rotate_shared", machine="laptop")["error"] == "agent_launch_consent_outside_scope"
+    assert hub.permits("approve")["error"] == "agent_launch_consent_outside_scope"
