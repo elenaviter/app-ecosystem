@@ -725,7 +725,7 @@ function RevokeScript({ item }: { item: DelegatedAccessRecord }) {
               <ScriptBlock
                 title="Prolong the credential"
                 script={renewCommand('prolong')}
-                note={'Extends the credential the client holds, while it has not ended. Nothing on the client changes. Add "ttl_seconds" to choose a lifetime; the default is the previous one.'}
+                note={'Extends the credential the client holds, while it has not ended. Nothing on the client changes. It then stays while the client uses it. With "ttl_seconds" (7 days at most) the access ends at that time, even while the client uses it; an installation that can\'t hold such an end refuses it.'}
               />
             ) : null}
             <ScriptBlock
@@ -2210,7 +2210,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         open={pending !== null}
         title={prolong ? `Prolong ${card ? cardTitle(card) : 'this credential'}?` : `Reissue the token of ${card ? cardTitle(card) : 'this card'}?`}
         body={prolong
-          ? 'The credential the client holds gets its previous lifetime again. Nothing on the client changes.'
+          ? 'The access gets its full lifetime again and stays while the client uses it. Nothing on the client changes. An end that you chose before no longer applies.'
           : 'A new token is issued on this card with every grant kept. The current token stops working, and the new one shows once, at the top of this tab.'}
         confirmLabel={prolong ? 'Prolong' : 'Reissue'}
         onCancel={() => setConfirmRenew(null)}

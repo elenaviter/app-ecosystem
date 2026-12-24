@@ -1078,11 +1078,12 @@ class GrantStore:
         return "unbound"
 
     async def set_card_credentials_expiry(self, registry_access_id: str, expires_at: int, *,
-                                          card_revision: int = 0) -> str:
+                                          card_revision: int = 0, moves_with_use: bool = False) -> str:
         """W582: one absolute deadline for a Card's live OAuth credentials (SQL authority only).
 
         W585: ``card_revision`` is the committed Card revision that set it; the
-        family's cap never moves back to an older revision's deadline.
+        family's cap never moves back to an older revision's deadline. ``moves_with_use``: the deadline is no cap, and
+        every later renewal moves it on.
         """
         if self._authority_store is None:
             raise GrantStoreUnavailable("card_credentials.set_expiry.authority_not_configured")
@@ -1093,6 +1094,7 @@ class GrantStore:
                 str(registry_access_id or "").strip(),
                 int(expires_at),
                 card_revision=int(card_revision),
+                moves_with_use=moves_with_use,
             )
         )
 

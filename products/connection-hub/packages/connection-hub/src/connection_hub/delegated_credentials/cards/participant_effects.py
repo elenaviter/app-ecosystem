@@ -158,6 +158,8 @@ def _payload(kind: str, key: str, value: Any, access_id: str,
         "conversation_slice": {"access_id", "owner_subject", "expected_revision", "slice"},
     }[kind]
     bound_elsewhere = kind in ("invocation_policy", "handle_binding")
+    if kind == "credential_lifetime" and value.get("moves_with_use") is True:
+        keys = keys | {"moves_with_use"}
     if set(value) != keys or (not bound_elsewhere and value.get("access_id") != access_id):
         _refuse("card_effect_payload_binding_invalid")
     if "expires_at" in value and (

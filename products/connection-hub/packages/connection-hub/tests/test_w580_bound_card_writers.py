@@ -820,12 +820,12 @@ async def test_a_bound_prolong_without_a_valid_decision_is_refused(tmp_path, red
 
 
 @pytest.mark.asyncio
-async def test_a_bound_prolong_may_not_move_expiry_backward(tmp_path, redis_client):
+async def test_a_bound_prolong_with_a_chosen_end_is_refused_without_the_coordinator(tmp_path, redis_client):
     f = await _bound(tmp_path, redis_client, source="oauth")
     policy = _bind_answer(f, "allow")
     result = await f.service.renew_access(f.user, access_id=f.card.access_id, mode="prolong", ttl_seconds=60)
-    assert result["ok"] is False and result["error"] == "caller_writer_prolong_shape_invalid", result
-    assert [c for c in policy.calls if c[0] == "decide"] == [], "the shape is checked before the policy is asked"
+    assert result["ok"] is False and result["error"] == "delegated_access_chosen_end_unsupported", result
+    assert [c for c in policy.calls if c[0] == "decide"] == [], "refused before the policy is asked"
     assert await _current(f) == f.card
 
 
@@ -833,7 +833,7 @@ async def test_a_bound_prolong_may_not_move_expiry_backward(tmp_path, redis_clie
 async def test_a_bound_prolong_with_a_valid_decision_extends_forward(tmp_path, redis_client):
     f = await _bound(tmp_path, redis_client, source="oauth")
     policy = _bind_answer(f, "allow")
-    result = await f.service.renew_access(f.user, access_id=f.card.access_id, mode="prolong", ttl_seconds=7200)
+    result = await f.service.renew_access(f.user, access_id=f.card.access_id, mode="prolong")
     assert result["ok"] is True, result
     assert ("decide", "prolong") in policy.calls and ("finalize", "committed") in policy.calls
     current = await _current(f)

@@ -218,6 +218,25 @@ async def test_every_kind_dispatches_only_its_exact_bound_payload(kind):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("value", [True, False, 1, "yes", None])
+async def test_a_lifetime_may_say_that_use_moves_it_and_in_one_way_only(value):
+    saved, target = receipt(), SyntheticTarget()
+    payload = saved["effects"][0]["payload"]
+    payload["moves_with_use"] = value
+
+    async def read(tx):
+        return deepcopy(saved)
+    applier = ParticipantEffectApplier(read_receipt=read, targets={"credential_lifetime": target})
+    if value is True:
+        await applier.apply("credential_lifetime", "access", payload, transaction_id=TX)
+        assert target.calls[0][1] == payload
+        return
+    with pytest.raises(ParticipantEffectRefused, match="card_effect_payload_binding_invalid"):
+        await applier.apply("credential_lifetime", "access", payload, transaction_id=TX)
+    assert target.calls == []
+
+
+@pytest.mark.asyncio
 async def test_named_lifetime_noop_reaches_public_callback_unchanged():
     saved = receipt()
     class Target:
