@@ -50,6 +50,13 @@ VNODES_FREE_LOW_PCT = 20.0
 # Either one clears only this many points past its threshold, so a reading at a threshold does not flap.
 FILE_TABLE_HYSTERESIS_PCT = 5.0
 FILE_TABLE_PROBLEMS = ("file_handles_high", "vnodes_low")
+# Docker's virtual machine is one process, and macOS gives one process half of the system's open files. It held 173,200
+# in the minute before the crash of 22 Dec 2026. All else on the Mac holds about 15,000, so Docker can reach its own limit
+# while the system stays under the 60 % above: its count has a line of its own. The clean-up in ``docker_files`` starts at
+# 120,000; this line says that it was not enough.
+DOCKER_FILES_LIMIT = 184_320
+DOCKER_FILES_HIGH = 150_000
+DOCKER_FILES_CLEAR = 140_000
 
 
 @dataclass(frozen=True)
@@ -72,6 +79,7 @@ class Checks:
     memory_readings: tuple = ()             # e.g. ("swap_used_pct=92", "fseventsd_mb=7100", "free_mb=50", "pressure_level=4")
     open_files: Optional[int] = None        # kern.num_files
     max_files: Optional[int] = None         # kern.maxfiles
+    docker_files: Optional[int] = None      # open files of Docker's virtual machine; None: few in all, unread, or no Docker
     free_vnodes: Optional[int] = None       # kern.free_vnodes: entries that can be reused
     max_vnodes: Optional[int] = None        # kern.maxvnodes
     go_cache_gb: Optional[float] = None     # the shared Go build cache (`go env GOCACHE`), decimal GB; read every 10 min
@@ -162,6 +170,9 @@ def problems_of(c: Checks, band: Optional[float] = None, previous: tuple = ()) -
     if c.cert_days_left is not None and c.cert_days_left <= CERT_CRIT_DAYS:
         found.append("vault_cert_critical")
     found += file_table_problems(c, previous)
+    if c.docker_files is not None and c.docker_files >= (
+            DOCKER_FILES_CLEAR if "docker_files_high" in previous else DOCKER_FILES_HIGH):
+        found.append("docker_files_high")
     if band is not None:
         found.append("disk_low")
     return found
@@ -197,7 +208,7 @@ def _action_for(problem: str, c: Checks, consecutive: dict) -> Optional[str]:
 # Problems that keep an incident open but have no safe action. A pass where only these remain counts, for the action
 # limits, as recovered: a disk that stays low for days, or a tunnel that stays down for hours, must not carry Docker
 # restarts from one outage into the next.
-NO_ACTION_PROBLEMS = ("disk_low", "tunnel_down") + FILE_TABLE_PROBLEMS
+NO_ACTION_PROBLEMS = ("disk_low", "tunnel_down", "docker_files_high") + FILE_TABLE_PROBLEMS
 
 
 def recent_actions(s: State, now: float) -> dict:
@@ -295,6 +306,10 @@ def _no_action_reason(problems: list[str], consecutive: dict, c: Checks, band: O
         if problem == "file_handles_high" and c.open_files is not None and c.max_files:
             none.append(f"file_handles_high ({c.open_files} of {c.max_files} open files, "
                         f"{_pct(c.open_files, c.max_files):.0f} %)")
+            continue
+        if problem == "docker_files_high":
+            none.append(f"docker_files_high (Docker holds {c.docker_files} files open, its limit is {DOCKER_FILES_LIMIT}: "
+                        "end what reads many files in a shared folder)")
             continue
         if problem == "vnodes_low" and c.free_vnodes is not None and c.max_vnodes:
             none.append(f"vnodes_low ({c.free_vnodes} of {c.max_vnodes} file entries free, "

@@ -33,7 +33,7 @@ from typing import Callable, Optional
 
 from . import checks as checks_mod
 from . import docker_files, handles, space
-from .decide import DISK_BANDS_GIB, FILE_TABLE_PROBLEMS, GIB, VM_DISK_WARN_GB, Checks, Decision, State, decide, disk_band_lowered
+from .decide import DISK_BANDS_GIB, DOCKER_FILES_CLEAR, FILE_TABLE_PROBLEMS, GIB, VM_DISK_WARN_GB, Checks, Decision, State, decide, disk_band_lowered
 
 ACTION_COMMANDS = {
     "kdcube_start": lambda cfg: ["kdcube", "start", "--workdir", str(cfg.workdir)],
@@ -227,7 +227,7 @@ def temp_folders_reading(observed: Checks, decision: Decision, home: Path, *,
 def file_holders_reading(decision: Decision, *, measure: Callable[[], Optional[dict]]) -> Optional[dict]:
     """Who holds the most open files (``handles.holders``), on every pass while the file table is a problem, so the
     incident shows who grew. Read-only, and taken after the pass's action, so it never delays one."""
-    if not any(p in decision.problems for p in FILE_TABLE_PROBLEMS):
+    if not any(p in decision.problems for p in FILE_TABLE_PROBLEMS + ("docker_files_high",)):
         return None
     try:
         return measure()
@@ -334,6 +334,11 @@ def one_pass(cfg: checks_mod.Config, home: Path, *, dry_run: bool = False,
     previous = load_state(state_path)
     observed = gather(cfg)
     observed = dataclasses.replace(observed, go_cache_gb=go_cache_reading(observed, home, measure=go_cache))
+    if (observed.open_files or 0) >= DOCKER_FILES_CLEAR:       # the whole Mac's count is never below Docker's
+        try:
+            observed = dataclasses.replace(observed, docker_files=docker_open_files())
+        except Exception:  # noqa: BLE001 - a count that fails must never stop the pass
+            pass
     window_path = home / "WINDOW"
     window_open = window_path.exists()
     decision = decide(observed, previous, window_open=window_open)
