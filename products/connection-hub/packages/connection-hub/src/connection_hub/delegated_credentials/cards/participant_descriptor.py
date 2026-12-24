@@ -170,12 +170,14 @@ async def build_participant_callers(
                       "response_key": descriptor.binding.response_key}
             return configured_authority_fetch(call=call, binding_config=config, sign_request=sign)
 
-        def reader_for(scope: str, *, fetch_for=fetch_for, authority=authority):
-            return AuthorityDecisionReader(fetch=fetch_for(scope), authority=authority)
+        def reader_for(scope: str, *, fetch_for=fetch_for, authority=authority, service_id=service_id):
+            return AuthorityDecisionReader(fetch=fetch_for(scope), authority=authority,
+                                           shared_as=(service_id, scope))
 
         def bind(scope: str, *, fetch_for=fetch_for, authority=authority, descriptor=descriptor):
             fetch = fetch_for(scope)
-            decisions = AuthorityDecisionReader(fetch=fetch, authority=authority)
+            decisions = AuthorityDecisionReader(fetch=fetch, authority=authority,
+                                                shared_as=(descriptor.service_id, scope))
             intents = AuthorityCardIntentSource(store=card_store, service=card_service, decisions=decisions,
                                                 fetch=fetch, authority=authority,
                                                 authority_id=descriptor.service_id,
