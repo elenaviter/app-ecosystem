@@ -309,7 +309,7 @@ test('an ungranted operation offers one atomic once-or-always grant, chosen besi
   // policy chosen for each addition (no separate focused grant).
   assert.match(panel, /<InvocationPolicyControl\n\s*operation=\{operation\.name\}/)
   assert.match(panel, /\) : selected \? \(\n(?:.*\n){3}\s*<OperationInvocationChoice/)
-  assert.match(panel, /disabled=\{busy \|\| editSaveProblems\(item\)\.length > 0 \|\| Boolean\(cardSaveBlockedReason\(item, focusedViewer\)\)\}/)
+  assert.match(panel, /disabled=\{busy \|\| editSaveProblems\(item\)\.length > 0 \|\| Boolean\(saveBlockedReason\(item\)\)\}/)
   assert.match(panel, /resource, \[\.\.\.split\.kept, \.\.\.split\.focused\.map\(\(\{ operation \}\) => operation\)\]\]\)/)
   assert.match(panel, /invocationModes\[resource\] = \{ \.\.\.\(invocationModes\[resource\] \|\| \{\}\), \[operation\]: mode \};/)
 
@@ -694,9 +694,9 @@ test('W260: a Card read through a project says so up front, and only its editors
   // No Edit button and a disabled Save for a viewer who only reads; a save is
   // refused with the reason before anything is written.
   assert.match(panel, /cardReadOnlyReason\(item, focusedViewer\) \? null : \(/)
-  assert.match(panel, /const readOnlyReason = cardSaveBlockedReason\(item, focusedViewer\);\n\s+if \(readOnlyReason\) \{\n\s+setEditActionError\(readOnlyReason\);\n\s+return;/)
+  assert.match(panel, /const readOnlyReason = saveBlockedReason\(item\);\n\s+if \(readOnlyReason\) \{\n\s+setEditActionError\(readOnlyReason\);\n\s+return;/)
   // Every save control is blocked for a reader: Save, Save and revoke unticked, and the two others.
-  assert.equal((panel.match(/Boolean\(cardSaveBlockedReason\((item|record), focusedViewer\)\)/g) || []).length, 4)
+  assert.equal((panel.match(/Boolean\(saveBlockedReason\((item|record)\)\)/g) || []).length, 4)
   // The notice shows on the focused Card; nobody is sent to the board's editor.
   assert.match(panel, /accessCardFocusState === 'resolved' && cardReadOnlyReason\(focusedCard, focusedViewer\)/)
   assert.doesNotMatch(panel, /Open Team &gt; People/)

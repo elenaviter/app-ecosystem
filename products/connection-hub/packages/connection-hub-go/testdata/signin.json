@@ -354,7 +354,7 @@
     20.0,
     30.0,
     30.0,
-    5.0
+    10.0
    ],
    "timeout": 300.0,
    "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
@@ -380,6 +380,124 @@
     5.0
    ],
    "timeout": 300.0,
+   "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "exchanges": 5,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "server_names_its_wait",
+   "presented": 1,
+   "script": [
+    "authorization_pending",
+    "status:429:25",
+    "status:429:2",
+    "authorization_pending",
+    "ok"
+   ],
+   "sleeps": [
+    5.0,
+    5.0,
+    25.0,
+    5.0,
+    5.0
+   ],
+   "timeout": 300.0,
+   "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
+   "error": "oauth_device_expired",
+   "exchanges": 3,
+   "expires_in": 60,
+   "interval": 5,
+   "name": "too_many_requests_until_expiry",
+   "presented": 1,
+   "script": [
+    "status:429",
+    "status:429",
+    "status:429",
+    "status:429",
+    "status:429",
+    "status:429",
+    "status:429",
+    "status:429",
+    "status:429",
+    "status:429"
+   ],
+   "sleeps": [
+    5.0,
+    10.0,
+    20.0,
+    25.0
+   ],
+   "timeout": -1
+  },
+  {
+   "error": "oauth_device_access_denied",
+   "exchanges": 2,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "refused_after_too_many_requests",
+   "presented": 1,
+   "script": [
+    "status:429",
+    "access_denied"
+   ],
+   "sleeps": [
+    5.0,
+    10.0
+   ],
+   "timeout": 300.0
+  },
+  {
+   "exchanges": 19,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "person_takes_two_minutes",
+   "presented": 1,
+   "script": [
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "authorization_pending",
+    "ok"
+   ],
+   "sleeps": [
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    5.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0,
+    10.0
+   ],
+   "timeout": -1,
    "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
   },
   {

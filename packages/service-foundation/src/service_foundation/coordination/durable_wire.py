@@ -43,34 +43,43 @@ def _pairs(values: list[tuple[str, Any]]) -> dict[str, Any]:
     return result
 
 
+_SCALARS = frozenset((str, bool, int, type(None)))
+
+
 def _check(value: Any) -> None:
-    if value is None or type(value) in (str, bool, int):
-        if type(value) is str:
-            try:
-                value.encode("utf-8", errors="strict")
-            except UnicodeEncodeError as exc:
-                raise WireRefused("invalid_unicode") from exc
+    """Refuse every type the wire doesn't have. Text that isn't valid Unicode is refused where it is encoded."""
+
+    kind = type(value)
+    if kind in _SCALARS:
         return
-    if type(value) in (list, tuple):
-        for element in value:
-            _check(element)
-        return
-    if type(value) is dict:
+    if kind is dict:
         for key, element in value.items():
             if type(key) is not str:
                 raise WireRefused("non_string_key")
-            _check(key)
-            _check(element)
+            if type(element) not in _SCALARS:
+                _check(element)
+        return
+    if kind is list or kind is tuple:
+        for element in value:
+            if type(element) not in _SCALARS:
+                _check(element)
         return
     raise WireRefused("unsupported_json_value")
+
+
+def _encoded(value: Any) -> bytes:
+    try:
+        return json.dumps(value, sort_keys=True, separators=(",", ":"),
+                          ensure_ascii=False, allow_nan=False).encode("utf-8", "strict")
+    except UnicodeEncodeError as exc:
+        raise WireRefused("invalid_unicode") from exc
 
 
 def canonical_json_bytes(value: Any) -> bytes:
     """UTF-8 JSON: sorted keys, array order kept, integers only, no surrogates."""
 
     _check(value)
-    return json.dumps(value, sort_keys=True, separators=(",", ":"),
-                      ensure_ascii=False, allow_nan=False).encode("utf-8", "strict")
+    return _encoded(value)
 
 
 def parse_canonical_json_bytes(data: bytes) -> Any:
@@ -83,7 +92,7 @@ def parse_canonical_json_bytes(data: bytes) -> Any:
                            parse_float=_reject_float, parse_constant=_reject_constant)
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise WireRefused("invalid_json") from exc
-    if canonical_json_bytes(value) != data:
+    if _encoded(value) != data:  # what was just parsed has only the wire's own types
         raise WireRefused("non_canonical_json")
     return value
 
@@ -171,7 +180,7 @@ class GlobalIntent:
         return sha256_hex(self._bytes)
 
     def as_mapping(self) -> dict[str, Any]:
-        return parse_canonical_json_bytes(self._bytes)
+        return json.loads(self._bytes)  # a fresh copy of this intent's own canonical bytes, encoded above
 
     @classmethod
     def from_canonical_bytes(cls, data: bytes) -> GlobalIntent:

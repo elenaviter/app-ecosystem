@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 
 import { setConnectionsCallOperation } from '../../src/api/client'
+import { noInvocationPolicies } from './invocation-policies'
 import { store } from '../../src/app/store'
 import { DelegatedAccessPanel } from '../../src/features/delegatedAccess/DelegatedAccessPanel'
 import { loadDelegatedAccess } from '../../src/features/delegatedAccess/delegatedAccessSlice'
@@ -52,7 +53,8 @@ const my = {
     binding: { control_id: 'control-person-1', issuer_kind: 'project', issuer_ref: PROJECT_REF, control_revision: 5 } },
 }
 
-setConnectionsCallOperation(async (_method, operation) => {
+setConnectionsCallOperation(async (_method, operation, data) => {
+  if (operation === 'delegated_invocation_policies_read') return noInvocationPolicies(data)
   if (operation === 'project_person_control_get' || operation === 'control_card_get') {
     return { ok: true, access: control, viewer: { can_edit: true, role: 'admin' } } as never
   }

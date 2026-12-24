@@ -174,6 +174,13 @@ func realDeviceClock() deviceClock {
 // often, up to this wait (RFC 8628, section 3.5).
 const maxAwayWaitSeconds = 30.0
 
+// A person who needs longer than a minute isn't asked after every few seconds:
+// servers count these calls by the hour too.
+const (
+	patientAfterSeconds    = 60.0
+	patientIntervalSeconds = 10.0
+)
+
 // serverAway is device._server_away: a poll got no answer from the token
 // endpoint itself: the connection failed, or a gateway answered for a server
 // that restarts or asks for fewer calls (429). It decides nothing about the
@@ -198,8 +205,15 @@ func serverAway(e *Error) bool {
 func pollDeviceToken(ctx context.Context, clock deviceClock, prompt DeviceAuthorizationPrompt, timeoutSeconds float64,
 	exchange func(context.Context) (OAuthTokenSet, error)) (OAuthTokenSet, error) {
 	interval := float64(prompt.Interval)
-	wait := interval
-	deadline := clock.monotonic() + float64(prompt.ExpiresIn)
+	started := clock.monotonic()
+	pace := func() float64 {
+		if clock.monotonic()-started >= patientAfterSeconds {
+			return math.Max(interval, patientIntervalSeconds)
+		}
+		return interval
+	}
+	wait := pace()
+	deadline := started + float64(prompt.ExpiresIn)
 	if timeoutSeconds >= 0 {
 		deadline = math.Min(deadline, clock.monotonic()+math.Max(1.0, timeoutSeconds))
 	}
@@ -224,16 +238,21 @@ func pollDeviceToken(ctx context.Context, clock deviceClock, prompt DeviceAuthor
 		}
 		oauthError, _ := e.Details["oauth_error"].(string)
 		if oauthError == "" && serverAway(e) {
-			wait = math.Min(wait*2, math.Max(interval, maxAwayWaitSeconds))
+			// A 429 that names its wait is asked again exactly then, never sooner than the usual pace.
+			if e.HTTPStatus == 429 && e.RetryAfterSeconds != nil && *e.RetryAfterSeconds > 0 {
+				wait = math.Max(pace(), float64(*e.RetryAfterSeconds))
+			} else {
+				wait = math.Min(wait*2, math.Max(pace(), maxAwayWaitSeconds))
+			}
 			continue
 		}
 		switch oauthError {
 		case "authorization_pending":
-			wait = interval
+			wait = pace()
 			continue
 		case "slow_down":
 			interval += 5
-			wait = interval
+			wait = pace()
 			continue
 		}
 		if code, refused := deviceRefusals[oauthError]; refused {

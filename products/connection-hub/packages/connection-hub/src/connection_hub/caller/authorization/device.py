@@ -116,6 +116,9 @@ class DeviceAuthorizationGrant:
 
 # While the server is away the client asks less and less often, up to this wait (RFC 8628, section 3.5).
 MAX_AWAY_WAIT_SECONDS = 30.0
+# A person who needs longer than a minute isn't asked after every few seconds: servers count these calls by the hour too.
+PATIENT_AFTER_SECONDS = 60.0
+PATIENT_INTERVAL_SECONDS = 10
 
 
 def _server_away(details: Mapping[str, Any]) -> bool:
@@ -182,8 +185,14 @@ class DeviceAuthorizationFlow:
         )
         presenter(prompt)
         interval = prompt.interval
-        wait = float(interval)
-        deadline = self._monotonic() + prompt.expires_in
+        started = self._monotonic()
+
+        def pace() -> float:
+            patient = self._monotonic() - started >= PATIENT_AFTER_SECONDS
+            return float(max(interval, PATIENT_INTERVAL_SECONDS) if patient else interval)
+
+        wait = pace()
+        deadline = started + prompt.expires_in
         if timeout_seconds is not None:
             deadline = min(deadline, self._monotonic() + max(1.0, timeout_seconds))
         while True:
@@ -210,14 +219,16 @@ class DeviceAuthorizationFlow:
                 details = getattr(exc, "details", {})
                 oauth_error = str(details.get("oauth_error") or "")
                 if not oauth_error and _server_away(details):
-                    wait = min(wait * 2, max(float(interval), MAX_AWAY_WAIT_SECONDS))
+                    asked = details.get("retry_after_seconds") if details.get("status") == 429 else None
+                    # A 429 that names its wait is asked again exactly then, never sooner than the usual pace.
+                    wait = max(pace(), float(asked)) if asked else min(wait * 2, max(pace(), MAX_AWAY_WAIT_SECONDS))
                     continue
                 if oauth_error == "authorization_pending":
-                    wait = float(interval)
+                    wait = pace()
                     continue
                 if oauth_error == "slow_down":
                     interval += 5
-                    wait = float(interval)
+                    wait = pace()
                     continue
                 code = {
                     "access_denied": "oauth_device_access_denied",

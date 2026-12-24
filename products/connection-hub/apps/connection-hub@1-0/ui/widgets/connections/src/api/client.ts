@@ -100,8 +100,9 @@ async function operationCsrfToken(operation: string, headers: Headers): Promise<
     parsed = {};
   }
   if (!response.ok) {
-    const detail = parsed.detail ? String(parsed.detail) : text || response.statusText;
-    throw new OperationError(detail || `CSRF preparation failed: ${response.status}`, '', response.status, Boolean(parsed.detail));
+    // The first request of a guarded action: a person without the right is refused here, before the action itself.
+    throw new OperationError(errorDetail(parsed, text || response.statusText) || `CSRF preparation failed: ${response.status}`,
+      errorCode(parsed), response.status, Boolean(errorDetail(parsed, '')));
   }
   if (!parsed.csrf_required) return '';
   const token = String(parsed.csrf_token || '').trim();
@@ -161,7 +162,7 @@ async function request<T>(
     init.body = JSON.stringify({ data: payload });
   }
   if (hostCallOperation && route === 'operations') {
-    const answer = await hostCallOperation<T>(method, operation, payload, { headers: bridgeHeaders });
+    const answer = await hostCallOperation<T>(method, operation, { ...query, ...payload }, { headers: bridgeHeaders });
     collectShown(answer);
     return answer;
   }
@@ -187,8 +188,8 @@ async function request<T>(
   return unwrap<T>(operation, parsed);
 }
 
-export function getOp<T>(operation: string): Promise<T> {
-  return readThroughDrops(() => request<T>('GET', operation));
+export function getOp<T>(operation: string, query: Record<string, string> = {}): Promise<T> {
+  return readThroughDrops(() => request<T>('GET', operation, {}, 'operations', query));
 }
 
 export function postOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {

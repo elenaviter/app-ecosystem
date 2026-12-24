@@ -1,0 +1,133 @@
+// A person approves an agent they started as one question: who asks, for which application, what it may do, Approve or
+// Deny; the editor stays below, and nothing is saved that the page doesn't name. Mounted: the real
+// DelegatedAccessPanel in Chromium. AGENT_JOIN_SHOT_DIR keeps the pictures.
+import assert from 'node:assert/strict'
+import test from 'node:test'
+
+import { launchBrowser, startFixtureServer } from './browser-fixture.mjs'
+
+const SHOTS = process.env.AGENT_JOIN_SHOT_DIR || ''
+const SAVE = 'Save card and connect'
+let browser
+let server
+test.before(async () => {
+  browser = await launchBrowser()
+  if (!browser) return
+  server = await startFixtureServer()
+  // Vite optimizes dependencies on the first load and reloads; a warm-up keeps that out of the checked runs.
+  const page = await browser.newPage()
+  await page.goto(`${server.resolvedUrls.local[0]}tests/fixtures/device-login-notice.html?kind=worker`, { timeout: 60000 })
+  await page.waitForTimeout(2000)
+  await page.close()
+})
+test.after(async () => { await server?.close(); await browser?.close() })
+
+async function open(t, kind, { width = 1280, height = 900 } = {}) {
+  if (!browser) { t.skip('no Chromium available; set PLAYWRIGHT_CHROMIUM_EXECUTABLE to run the mounted screens'); return null }
+  const origin = server.resolvedUrls.local[0]
+  const page = await browser.newPage({ viewport: { width, height } })
+  t.after(() => page.close())
+  await page.route('**/*', (route) => route.request().url().endsWith('/csrf')
+    ? route.fulfill({ status: 200, contentType: 'application/json', body: '{"csrf_required":false}' })
+    : route.request().url().startsWith(origin) ? route.continue() : route.abort())
+  await page.goto(`${origin}tests/fixtures/device-login-notice.html?kind=${kind}`)
+  const button = (name) => page.getByRole('button', { name, exact: true })
+  const list = page.getByTestId('agent-may')
+  return { page, button, list,
+    short: async () => { await list.waitFor(); await button('Approve').waitFor() },
+    whole: async () => { await button(SAVE).waitFor(); assert.equal(await button('Approve').count() + await list.count(), 0, 'the whole editor alone') },
+    said: async () => (await list.locator('p').evaluateAll((rows) => rows.map((row) => row.textContent))).flatMap((text) => text.split(' · ')).sort(),
+    // the editor's own folds, opened until the box can be pressed
+    box: async (text) => {
+      const box = page.locator('label').filter({ hasText: text }).locator('input[type=checkbox]').first()
+      if (await page.getByText('Change what it may do').count() && !await page.locator('.oauth-machine-join__details[open]').count()) await page.getByText('Change what it may do').click()
+      for (let turn = 0; turn < 5 && !await box.isVisible(); turn += 1) {
+        for (const fold of await page.locator('#oauth-card-form [aria-expanded=false], #oauth-card-form details:not([open]) > summary').all()) if (await fold.isVisible()) await fold.click()
+      }
+      return box
+    },
+    sent: async () => { await page.waitForFunction(() => window.__decisions.length === 1); return page.evaluate(() => window.__decisions[0]) },
+    shot: async (name) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true }) } }
+}
+const only = (map) => { assert.equal(Object.keys(map).length, 1, 'one service'); return Object.values(map)[0].slice().sort() }
+
+for (const [size, viewport] of [['wide', { width: 1280, height: 900 }], ['phone', { width: 390, height: 844 }]]) {
+  test(`who asks, for what, and what it may do, on a ${size} screen; Approve saves exactly that`, async (t) => {
+    const view = await open(t, 'worker', viewport)
+    if (!view) return
+    await view.short()
+    await view.shot(`simple-${size}`)
+    assert.equal((await view.page.locator('.oauth-machine-join__sentence').innerText()).trim(), 'claude-first wants to work for you in Library.')
+    for (const text of ['Lab Mac (lab-mac-01)', 'Test person', 'person@example.com']) assert.ok(await view.page.getByText(text).first().isVisible(), text)
+    // the operation the application manages itself was asked for too: neither told nor saved
+    assert.deepEqual(await view.said(), ['Add a book', 'Lend a book', 'Move a book'])
+    assert.ok(await view.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    assert.equal(await view.button('Deny').count(), 1)
+    await view.button('Approve').click()
+    const sent = await view.sent()
+    assert.equal(sent.decision, 'approve')
+    assert.deepEqual(only(sent.resource_operations), ['loan.give', 'shelf.add', 'shelf.move'])
+    assert.deepEqual(only(sent.resource_grants), ['library:use'])
+  })
+
+  test(`a request for much, and one with more to decide, on a ${size} screen`, async (t) => {
+    const many = await open(t, 'many', viewport)
+    if (!many) return
+    await many.short()
+    await many.shot(`much-${size}`)
+    for (const name of ['Approve', 'Deny']) { const at = await many.button(name).boundingBox(); assert.ok(at.y + at.height <= viewport.height, `${name} in view without scrolling`) }
+    assert.equal((await many.said()).length, 93)
+    const more = await open(t, 'agent', viewport)
+    await more.whole()
+    await more.shot(`more-to-decide-${size}`)
+  })
+}
+
+test('an action taken away below is gone from the list above and from what is saved', async (t) => {
+  const view = await open(t, 'worker')
+  if (!view) return
+  await view.short()
+  await (await view.box('Lend a book')).uncheck()
+  assert.deepEqual(await view.said(), ['Add a book', 'Move a book'])
+  await view.button('Approve').click()
+  assert.deepEqual(only((await view.sent()).resource_operations), ['shelf.add', 'shelf.move'])
+})
+
+for (const [name, right, service] of [['a right of the same service that no action needs', /^alone/, 'library'], ['a second service with a right and no action', /^send_as_you/, 'mail']]) {
+  test(`${name}: the whole editor is back, and shows it ticked before it is saved`, async (t) => {
+    const view = await open(t, 'worker')
+    if (!view) return
+    await view.short()
+    await (await view.box(right)).check()
+    await view.whole()
+    await view.shot(`right-added-${service}`)
+    assert.ok(await (await view.box(right)).isChecked())
+    await view.button(SAVE).click()
+    const grants = Object.values((await view.sent()).resource_grants).flat()
+    assert.ok(grants.includes(service === 'mail' ? 'mail:send_as_you' : 'library:alone'), String(grants))
+  })
+}
+
+test('a service reached through another one, whose rights a save adds by itself: the whole editor', async (t) => {
+  const view = await open(t, 'through')
+  if (!view) return
+  await view.whole()
+  await view.button(SAVE).click()
+  const sent = (await view.sent()).resource_grants
+  assert.deepEqual(Object.values(sent).flat().sort(), ['door:admin', 'door:use', 'library:use'], 'what the short page would not have told')
+})
+
+test('the server is away while the page is open: it says so, and the same page approves afterwards', async (t) => {
+  const view = await open(t, 'worker')
+  if (!view) return
+  await view.short()
+  await view.page.evaluate(() => { window.__away = true })
+  await view.button('Approve').click()
+  const alert = view.page.locator('.oauth-agent-join > [role=alert]')
+  await alert.waitFor()
+  assert.equal(await alert.innerText(), "Connection Hub isn't answering right now. Your choices are still here: wait a moment, then try again.")
+  await view.shot('server-away')
+  await view.page.evaluate(() => { window.__away = false })
+  await view.button('Approve').click()
+  assert.equal((await view.sent()).decision, 'approve')
+})

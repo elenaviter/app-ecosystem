@@ -230,6 +230,16 @@ class PostgresCardRows:
         self._observe("pointer", (subject_hash, access_id), int(row["row_revision"]))
         return parse_canonical_json_bytes(bytes(row["document"])), int(row["row_revision"])
 
+    async def read_owner_pointers(self, *, subject_hash: str) -> dict[str, dict]:
+        """Every pointer row of one owner, by access id, in one query, for a listing outside any Card lock. It
+        claims and records nothing, so no later CAS can rest on it."""
+        async with self.pool.acquire() as connection:
+            rows = await connection.fetch(
+                f"""SELECT access_id, document FROM {self.schema}.{TABLE_CARD_POINTERS}
+                    WHERE tenant=$1 AND project=$2 AND subject_hash=$3""",
+                self.tenant, self.project, subject_hash)
+        return {row["access_id"]: parse_canonical_json_bytes(bytes(row["document"])) for row in rows}
+
     async def adopt_pointer(self, *, subject_hash: str, access_id: str, document: dict) -> tuple[dict, int]:
         """First touch under the Card lock: create the row from the file's document unless one exists."""
         self._observed("pointer", (subject_hash, access_id), required=True)  # only a lock holder adopts

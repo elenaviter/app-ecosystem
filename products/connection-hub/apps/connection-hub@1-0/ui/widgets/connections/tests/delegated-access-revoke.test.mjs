@@ -94,7 +94,7 @@ test('widget integration sends the pair, keeps 409 results and refreshes reads w
   assert.match(panel, /Revoke\{item\.card_revision !== undefined/)
   const thunk = slice.slice(slice.indexOf('export const revokeDelegatedAccess'), slice.indexOf('/** A fresh token'))
   assert.match(thunk, /delegatedAccessRevokePayload\(accessId, sendRevision\)/)
-  assert.match(thunk, /getOp<DelegatedAccessListResult>\('delegated_access_list'\)/)
+  assert.match(thunk, /getOp<DelegatedAccessListResult>\('delegated_access_list', \{ invocation_policies: 'omit' \}\)/)
   assert.match(thunk, /revokeTargetAfterReread\(shown, listed\)/)
   assert.match(thunk, /if \(target\.kind === 'changed'\) return revokeRightsChangedResult/)
   // Read once, send once: a refusal after the re-read is never retried here.

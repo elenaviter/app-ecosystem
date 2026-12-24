@@ -1,8 +1,8 @@
 // Shared by the widget's browser layout tests: a Chromium this machine already
 // has, and a Vite server over the widget root that serves tests/fixtures.
 
-import { existsSync, readdirSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import react from '@vitejs/plugin-react'
@@ -40,14 +40,21 @@ export async function startFixtureServer(alias = {}) {
   const serverConfig = await safeViteServer()
   const root = new URL('..', import.meta.url).pathname
   const loaded = await loadConfigFromFile({ command: 'serve', mode: 'test' }, join(root, 'vite.config.ts'))
+  // Test files run side by side, each with its own server. Vite keeps the packages it has prepared in one folder of the
+  // project, and a server that prepares them again takes them away from a page another server is just loading: that page
+  // then stays empty. So each server has a folder of its own.
+  const cacheDir = mkdtempSync(join(tmpdir(), 'hub-fixture-vite-'))
   const server = await createServer({
     root,
+    cacheDir,
     configFile: false,
     plugins: [react()],
     resolve: { alias: { ...loaded.config.resolve.alias, ...alias } },
     server: serverConfig,
     logLevel: 'silent',
   })
+  const close = server.close.bind(server)
+  server.close = async () => { try { await close() } finally { rmSync(cacheDir, { recursive: true, force: true }) } }
   await server.listen()
   return server
 }

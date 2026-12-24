@@ -278,3 +278,65 @@ async def test_manual_secret_card_requires_modes_and_broad_scope_rejects_once(en
     assert rejected["error"] == "invalid_delegated_access_request"
     assert "broad_secret_selector_requires_always" in rejected["message"]
     assert entrypoint.access.create_calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_list_can_leave_the_policies_out_and_then_reads_none(entrypoint):
+    entrypoint.policies.list_for_cards = AsyncMock(side_effect=AssertionError("no policy may be read"))
+
+    listing = await entrypoint.module.ConnectionHubEntrypoint.delegated_access_list(
+        entrypoint.instance, invocation_policies="omit"
+    )
+
+    assert listing["ok"] is True
+    assert [item["access_id"] for item in listing["items"]] == ["access-1"]
+    assert "invocation_policies" not in listing["items"][0]
+
+
+@pytest.mark.asyncio
+async def test_the_policies_of_named_cards_are_read_for_the_signed_in_person(entrypoint):
+    policy = SimpleNamespace(to_public_dict=lambda: {"mode": "once"})
+    entrypoint.policies.list_for_cards = AsyncMock(return_value={"access-1": [policy], "access-2": []})
+
+    answer = await entrypoint.module.ConnectionHubEntrypoint.delegated_invocation_policies_read(
+        entrypoint.instance,
+        data={"access_ids": ["access-1", "access-2", "access-1"], "owner_subject": "somebody-else"},
+    )
+
+    assert answer == {"ok": True, "invocation_policies": {"access-1": [{"mode": "once"}], "access-2": []}}
+    entrypoint.policies.list_for_cards.assert_awaited_once_with(
+        owner_subject="user-1", access_ids=["access-1", "access-2"]
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "named, error",
+    [
+        (None, "access_ids_invalid"),
+        ("access-1", "access_ids_invalid"),
+        ([""], "access_ids_invalid"),
+        ([{"access_id": "access-1"}], "access_ids_invalid"),
+        ([f"access-{index}" for index in range(51)], "access_ids_too_many"),
+    ],
+)
+async def test_the_policy_read_refuses_other_input_and_a_whole_list(entrypoint, named, error):
+    entrypoint.policies.list_for_cards = AsyncMock()
+
+    answer = await entrypoint.module.ConnectionHubEntrypoint.delegated_invocation_policies_read(
+        entrypoint.instance, data={"access_ids": named}
+    )
+
+    assert (answer["ok"], answer["error"], answer["status"]) == (False, error, 400)
+    entrypoint.policies.list_for_cards.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_the_policy_read_needs_a_signed_in_person(entrypoint, monkeypatch):
+    monkeypatch.setattr(entrypoint.module, "_platform_user_payload", lambda *_args, **_kwargs: None)
+
+    answer = await entrypoint.module.ConnectionHubEntrypoint.delegated_invocation_policies_read(
+        entrypoint.instance, data={"access_ids": ["access-1"]}
+    )
+
+    assert answer == {"ok": False, "error": "delegated_access_requires_authenticated_user"}

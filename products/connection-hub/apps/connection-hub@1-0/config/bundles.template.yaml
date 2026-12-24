@@ -61,6 +61,8 @@ bundles:
                 visibility: *default_visibility
               delegated_invocation_policy_set:
                 visibility: *default_visibility
+              delegated_invocation_policies_read:
+                visibility: *default_visibility
               delegated_access_renew:
                 visibility: *default_visibility
               delegated_access_revoke:

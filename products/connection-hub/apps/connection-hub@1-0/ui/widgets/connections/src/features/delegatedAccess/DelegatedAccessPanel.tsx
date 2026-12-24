@@ -16,6 +16,8 @@ import { operationUrl, publicMcpUrl } from '../../api/client';
 import { subscribeConnectionHubEvents } from '../../api/dataBus';
 import { DelegatedResourceCatalog, operationRows } from './DelegatedResourceCatalog';
 import { AgentCardConsentReview } from './AgentCardConsentReview';
+import { agentJoin, agentMay } from './agentJoin';
+import { decisionProblem } from './consentProblem';
 import {
   agentCardConsentRequest,
   agentCardResolutionMessage,
@@ -166,6 +168,8 @@ import {
   restoreFocusedCard,
   retireControlReads,
   loadDelegatedAccess,
+  readInvocationPolicies,
+  retryPolicyReads,
   renewDelegatedAccess,
   revokeDelegatedAccess,
   updateAgentCapabilitySelection,
@@ -227,6 +231,7 @@ import {
 import { cardDetailFacts, cardFaceTitle, cardKindWord, type CardDetailFact } from './cardFace';
 import { callerEditNote, cardOwnerView, controlIssuerLabel, isPersonIssuer, personControlCardHolder, personControlCardTitle, providerAccountsSummary, readableCardLabel } from './cardLabels';
 import { detailedCardOffersEdit } from './cardActions';
+import { policiesToRead, policiesUnreadReason } from './invocationPolicyReads';
 import {
   delegatedAccessRevokePayload,
   isRevokeLookAgain,
@@ -1304,6 +1309,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     loading: delegatedAccessLoading,
     catalogLoaded,
     loadRequestId: delegatedAccessLoadId,
+    policyReads,
     busy,
     error: delegatedAccessError,
   } = useAppSelector((s) => s.delegatedAccess);
@@ -1969,6 +1975,16 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     });
   };
 
+  // The operations a save sends, and the ones the short page of an agent tells. A new Card never carries an operation
+  // the application manages (it needs a managed grant).
+  const operationsToSave = () => Object.fromEntries(
+    selectedResourceEntries.map(([resource]) => {
+      const managed = new Set((createResources.find((option) => option.resource === resource)?.operations || [])
+        .filter((operation) => operation.managed).map((operation) => operation.name));
+      return [resource, (resourceOperations[resource] || []).filter((operation) => !managed.has(operation))];
+    }),
+  );
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canSubmit) return;
@@ -1985,14 +2001,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         selectedResourceEntries.map(([resource]) => resource),
       ),
     );
-    // A new Card never carries an operation the application manages (it needs a managed grant).
-    const selectedResourceOperations = Object.fromEntries(
-      selectedResourceEntries.map(([resource]) => {
-        const managed = new Set((createResources.find((option) => option.resource === resource)?.operations || [])
-          .filter((operation) => operation.managed).map((operation) => operation.name));
-        return [resource, (resourceOperations[resource] || []).filter((operation) => !managed.has(operation))];
-      }),
-    );
+    const selectedResourceOperations = operationsToSave();
     const includesApplicationResource = selectedResourceEntries.some(
       ([resource]) => resource === APPLICATION_API_RESOURCE,
     );
@@ -2052,7 +2061,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           showCurrentChoices();
           return;
         }
-        setOAuthDraftError(error instanceof Error ? error.message : String(error));
+        setOAuthDraftError(decisionProblem(error));
       } finally {
         setOAuthDecisionBusy(false);
       }
@@ -2097,7 +2106,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       }
       window.location.assign(result.redirect_url);
     } catch (error: unknown) {
-      setOAuthDraftError(error instanceof Error ? error.message : String(error));
+      setOAuthDraftError(decisionProblem(error));
     } finally {
       setOAuthDecisionBusy(false);
     }
@@ -2304,6 +2313,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     () => resolvePendingOuterCapability(pendingGrant, resources),
     [pendingGrant, resources],
   );
+  const policiesUnread = (record: DelegatedAccessRecord): string => policiesUnreadReason(
+    record.access_id, items, policyReads,
+  );
   const pendingExistingRecords = pendingGrant
     ? items.filter((record) => (record.client_id || '') === pendingGrant.clientId)
     : [];
@@ -2328,6 +2340,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const pendingOnceUsed = Boolean(pendingGrant?.outerOperation) && pendingExistingRecords.some((record) => (
     onceUsedUp(record.invocation_policies, pendingGrant?.resource || '', pendingGrant?.outerOperation || '')
   ));
+  const pendingPoliciesUnread = pendingExistingRecords.some((record) => Boolean(policiesUnread(record)));
   const pendingOperationAlreadyGranted = Boolean(
     pendingGrant?.outerOperation
       ? pendingExistingRecords.some((record) => (
@@ -3749,13 +3762,18 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     );
   };
 
+  /** Why Save is closed on this Card: it is not this person's to change, or its policies are not read yet. */
+  const saveBlockedReason = (item: DelegatedAccessRecord): string => (
+    cardSaveBlockedReason(item, focusedViewer) || policiesUnread(item)
+  );
+
   const saveEdit = async (item: DelegatedAccessRecord, revokeUnselected = false) => {
     // W587: a stale edit is refused here; no request leaves the browser.
     if (staleEdit(editBaseRevision.current, item.card_revision, editRefusedStale)) {
       setEditActionError(STALE_EDIT_MESSAGE);
       return;
     }
-    const readOnlyReason = cardSaveBlockedReason(item, focusedViewer);
+    const readOnlyReason = saveBlockedReason(item);
     if (readOnlyReason) {
       setEditActionError(readOnlyReason);
       return;
@@ -4486,7 +4504,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                     <small>{pendingOuterCapability.operation.description}</small>
                   ) : null}
                   <small>
-                    <PendingStatus status={pendingSelectionStatus(
+                    <PendingStatus status={pendingPoliciesUnread ? null : pendingSelectionStatus(
                       pendingOperationAlreadyGranted,
                       pendingOperationSelected,
                       true,
@@ -5132,7 +5150,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                         operation={operation.name}
                         policy={policy}
                         draftMode={editInvocationModes[`${resource}:${operation.name}`]}
-                        busy={busy}
+                        busy={busy || Boolean(policiesUnread(item))}
                         onceDisabled={isBroadSecretResource(resource)}
                         // W872 (operator, 2026-10-15): a click changes only the draft; Save sends it.
                         onSet={(mode) => setEditInvocationModes((current) => ({
@@ -5600,6 +5618,14 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       </Field>
     );
   };
+  const renderPoliciesUnread = (item: DelegatedAccessRecord) => (
+    <small role="status">
+      {policiesUnread(item)}
+      {policyReads[item.access_id] === 'failed' ? (
+        <>{' '}<button type="button" className="inline-more" onClick={() => dispatch(retryPolicyReads())}>Try again</button></>
+      ) : null}
+    </small>
+  );
   const linkedControlCard = (item: DelegatedAccessRecord) => (
     item.control_card || item.project_control
   );
@@ -6294,6 +6320,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                 )).join('; ')}
               </div>
             ) : null}
+            {policiesUnread(record) ? <div className="notice">{renderPoliciesUnread(record)}</div> : null}
             {editSaveNotice && !editActionError ? (
               <div className="notice" role="status">{editSaveNotice}</div>
             ) : null}
@@ -6325,10 +6352,10 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
               disabled={busy
                 || problems.length > 0
                 || staleEdit(editBaseRevision.current, record.card_revision, editRefusedStale)
-                || Boolean(cardSaveBlockedReason(record, focusedViewer))
+                || Boolean(saveBlockedReason(record))
                 || (residentCapabilityCard && !residentCapabilityAuthority)
                 || (descriptorCapabilityControl && !descriptorCapabilityAuthority)}
-              title={cardSaveBlockedReason(record, focusedViewer) || problemText || undefined}
+              title={saveBlockedReason(record) || problemText || undefined}
               onClick={() => saveEdit(record)}
             >
               Save
@@ -6340,7 +6367,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                 disabled={busy
                   || problems.length > 0
                   || staleEdit(editBaseRevision.current, record.card_revision, editRefusedStale)
-                  || Boolean(cardSaveBlockedReason(record, focusedViewer))
+                  || Boolean(saveBlockedReason(record))
                   || !residentCapabilityAuthority}
                 title="Save, and withdraw every unticked permission from all of this agent's conversations"
                 onClick={() => setConfirmRevokeUnselected(record)}
@@ -6417,7 +6444,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                                       <small>None selected on these resources.</small>
                                     </Field>
                                   )}
-                                  {invocationPolicyRows(authority).length ? (
+                                  {policiesUnread(item) ? (
+                            <Field label="Invocation">{renderPoliciesUnread(item)}</Field>
+                          ) : invocationPolicyRows(authority).length ? (
                                     <Field label="Invocation">
                                       <FoldedChipRow entries={invocationPolicyRows(authority)} />
                                     </Field>
@@ -6488,8 +6517,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                                   <button
       className="btn"
       type="button"
-      disabled={busy || editSaveProblems(item).length > 0 || Boolean(cardSaveBlockedReason(item, focusedViewer))}
-      title={cardSaveBlockedReason(item, focusedViewer) || editSaveProblems(item)
+      disabled={busy || editSaveProblems(item).length > 0 || Boolean(saveBlockedReason(item))}
+      title={saveBlockedReason(item) || editSaveProblems(item)
         .map((problem) => saveProblemText(problem, (resource) => editResourceTitle(item, resource)))
         .join(' ') || undefined}
       onClick={() => saveEdit(item)}
@@ -6631,7 +6660,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                               <small>None selected on these resources.</small>
                             )}
                           </Field>
-                          {invocationPolicyRows(authority).length ? (
+                          {policiesUnread(item) ? (
+                            <Field label="Invocation">{renderPoliciesUnread(item)}</Field>
+                          ) : invocationPolicyRows(authority).length ? (
                             <Field label="Invocation">
                               <FoldedChipRow entries={invocationPolicyRows(authority)} />
                             </Field>
@@ -6712,8 +6743,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                           <button
       className="btn"
       type="button"
-      disabled={busy || editSaveProblems(item).length > 0 || Boolean(cardSaveBlockedReason(item, focusedViewer))}
-      title={cardSaveBlockedReason(item, focusedViewer) || editSaveProblems(item)
+      disabled={busy || editSaveProblems(item).length > 0 || Boolean(saveBlockedReason(item))}
+      title={saveBlockedReason(item) || editSaveProblems(item)
         .map((problem) => saveProblemText(problem, (resource) => editResourceTitle(item, resource)))
         .join(' ') || undefined}
       onClick={() => saveEdit(item)}
@@ -6922,6 +6953,14 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   // claude-e-main's review: decided from what the draft asks for and what is about to be saved (never the client's own
   // metadata claim); a changed selection falls back to the full composer.
   const machineJoin = oauthDraft ? machineJoinName(oauthDraft, resourceGrants, resourceOperations) : null;
+  // An agent the person started is one question too, while its rights are the requested ones; taking single actions away
+  // keeps the page, and its list tells what is left. A changed computer's request keeps the whole editor.
+  const agent = oauthDraft && machineJoin === null && !sameSet(oauthDraft.oauth.requested_scopes || [], [MACHINE_PROFILE_SCOPE])
+    ? agentJoin(oauthDraft, { grants: resourceGrants, services: namedServiceOperations, accounts: createAccountScope }) : null;
+  const agentService = agent ? createResources.find((option) => option.resource === agent.resource) : undefined;
+  // A save can add rights by itself: a service reached through another one brings that one's rights along.
+  const agentPage = agent && (accessCards !== 'loaded'
+    || (agentService && sameSet(Object.keys(effectiveResourceGrants), [agent.resource]))) ? agent : null;
   // A disabled Approve says what it waits for: the decision in flight, the access-cards list, or the application list
   // it is checked against.
   const approveWaitLine = composeApproveWaitLine({
@@ -6955,7 +6994,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     <section className={`card${oauthDraft ? ' oauth-card-editor' : ''}`}>
       <form id="oauth-card-form" className="form form-flush" onSubmit={submit}>
         {/* On top: the buttons stay in view below a list that can be long, so a notice beside them could go unseen. */}
-        {machineJoin === null ? deviceNotice : null}
+        {machineJoin === null && !agentPage ? deviceNotice : null}
         {oauthDraft ? <OAuthCardRequest draft={oauthDraft} /> : null}
         <label className="form-field">
           <span className="form-label">Card name</span>
@@ -6994,7 +7033,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             </select>
           </label>
         ) : null}
-        {accessCards !== 'loaded' && machineJoin === null ? approveWaitNote : null}
+        {accessCards !== 'loaded' && machineJoin === null && !agentPage ? approveWaitNote : null}
         {accessCards === 'loaded' && !resources.length ? (
           <p className="muted">No delegable resources are configured.</p>
         ) : null}
@@ -7077,6 +7116,54 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       </section>
     );
   }
+  if (oauthDraft && agentPage) {
+    const service = accessCards === 'loaded' ? agentService : undefined;
+    const may = service ? agentMay(effectiveResourceGrants[agentPage.resource] || [], operationsToSave()[agentPage.resource] || [],
+      service, (grant) => grantOptionByName.get(grant)) : [];
+    return (
+      <section className="card oauth-machine-join oauth-agent-join">
+        <p className="oauth-machine-join__sentence">
+          {agentPage.name} wants to work for you{service?.label ? <> in {service.label}</> : null}.
+        </p>
+        <dl className="oauth-card-request__facts">
+          {agentPage.machine ? <><dt>Machine</dt><dd>{agentPage.machine}</dd></> : null}
+          <RuntimeIdentityFields
+            clientMetadata={oauthDraft.client.client_metadata}
+            owner={oauthDraft.grantor.label || oauthDraft.grantor.subject}
+            ownerTitle={oauthDraft.grantor.subject}
+            layout="facts"
+          />
+        </dl>
+        {may.length ? (
+          <div className="oauth-agent-join__may" data-testid="agent-may">
+            <div className="form-title">What it may do</div>
+            <ul>
+              {may.map((row) => (
+                <li key={row.key}>
+                  <details>
+                    <summary>{row.label} <span className="muted">{row.actions.length}</span></summary>
+                    <p className="muted">{row.actions.join(' \u00b7 ')}</p>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {deviceNotice}
+        {catalogChangedNote}
+        {oauthDraftError ? <p className="error" role="alert">{oauthDraftError}</p> : null}
+        {approveWaitNote}
+        <div className="form-actions">
+          <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
+          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Deny</button>
+        </div>
+        <details className="oauth-machine-join__details">
+          <summary>Change what it may do</summary>
+          {createPane}
+        </details>
+      </section>
+    );
+  }
   if (oauthDraft) {
     return (
       <PaneGroup panes={[{
@@ -7087,6 +7174,19 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       }]} />
     );
   }
+  // How often each operation may run is read for the Cards on screen only: the open one, or the detailed list's.
+  const shownAccessIds = new Set([
+    ...pendingExistingRecords.map((record) => record.access_id),
+    ...(editingRecord || viewRecord
+      ? [editingRecord, viewRecord].flatMap((record) => (record ? [record.access_id] : []))
+      : compactList ? [] : [...agentEntries.flatMap(([, records]) => records), ...otherItems]
+        .map((record) => record.access_id)),
+  ]);
+  const policyIdsDue = policiesToRead(items, shownAccessIds, policyReads).join(',');
+  useEffect(() => {
+    if (policyIdsDue) void dispatch(readInvocationPolicies(policyIdsDue.split(',')));
+  }, [dispatch, policyIdsDue]);
+
   return (
     <>
       {issuedTokenPanel}

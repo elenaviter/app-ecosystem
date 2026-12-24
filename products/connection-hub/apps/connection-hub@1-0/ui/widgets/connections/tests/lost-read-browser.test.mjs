@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { launchBrowser, startFixtureServer } from './browser-fixture.mjs'
+import { noInvocationPolicies } from './fixtures/invocation-policies.ts'
 
 const CARDS = { ok: true, platform_user_id: 'person-1', grant_options: [], resources: [], items: [{
   access_id: 'card-1', source: 'automation', state: 'active', label: 'Garden helper', client_id: '', grantor_subject: 'person-1',
@@ -29,8 +30,11 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
       const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
       if (url.pathname.endsWith(`/${list}`)) {
         asked += 1
-        return cut ? fail(route) : json({ [list]: list === 'delegated_access_list' ? cards : { ok: true, edges: [] } })
+        if (cut) return fail(route)
+        if (list !== 'delegated_invocation_policies_read') return json({ [list]: list === 'delegated_access_list' ? cards : { ok: true, edges: [] } })
       }
+      if (url.pathname.endsWith('/delegated_invocation_policies_read')) return json({ delegated_invocation_policies_read: noInvocationPolicies(route.request().postDataJSON().data) })
+      if (url.pathname.endsWith('/delegated_access_list')) return json({ delegated_access_list: cards })
       if (url.pathname.startsWith('/api/')) return json({ ok: true, tenant: 't', project: 'p', auth: {} })
       return url.href.startsWith(origin) ? route.continue() : route.abort()
     })
@@ -87,6 +91,17 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
       await until(45, shows(page, 'Garden helper'))
       assert.match(await text(page), /Garden helper/)
       assert.doesNotMatch(await text(page), /could not be read/)
+      assert.deepEqual(errors, []); await page.close()
+    })
+
+    await t.test('how often each operation may run is asked again too, when only that read is lost', async () => {
+      const { page, errors, until, asked, mend } = await open(true, { list: 'delegated_invocation_policies_read' })
+      await until(20, () => asked() > 0); mend()
+      const before = asked()
+      await until(20, () => asked() > before)
+      await until(2, () => false)
+      assert.match(await text(page), /Garden helper/)
+      assert.doesNotMatch(await text(page), /could not be read|connection dropped|Failed to fetch/)
       assert.deepEqual(errors, []); await page.close()
     })
 
