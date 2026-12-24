@@ -7,16 +7,19 @@ import { placesInUse, type Place } from './launchPlaces';
 
 const operation = 'project_agent_launch_consent';
 const actionLabels = { run: 'Start agents', approve: 'Approve agent Cards', link: 'Add agents to the project',
-  hand_over: 'Hand over the coordinator role' };
+  hand_over: 'Hand over the coordinator role', rotate_shared: 'Replace agents that work in several projects' };
 const actionVerbs = { run: 'start agents', approve: 'approve agent Cards', link: 'add agents to the project',
-  hand_over: 'hand over the coordinator role' };
+  hand_over: 'hand over the coordinator role', rotate_shared: 'replace agents that work in several projects' };
+// Each is offered only when the project's host says so, and never stands without one of the first three.
+const offered = ['hand_over', 'rotate_shared'] as const;
+const needsOffer = (action: string) => (offered as readonly string[]).includes(action);
 type Action = keyof typeof actionLabels;
 type Account = { runtime: 'claude-code' | 'codex'; account: string };
 type Scope = { machines: string[]; accounts: Account[]; actions: Action[]; capacity: number; expires_at: string | null };
 type Consent = { revision: number; version: string; scope: Scope | null };
 type Machine = { host_id: string; label: string };
 type Reply = { ok: boolean; consent?: Consent | null; eligible?: boolean; machines?: Machine[]; in_use?: Place[];
-  may_hand_over?: boolean; error?: string };
+  may_hand_over?: boolean; may_rotate_shared?: boolean; error?: string };
 
 // W2438: every field says what it does behind an info mark, and the form's own small acts are icons with a tooltip.
 const help = {
@@ -26,6 +29,9 @@ const help = {
     + 'Tick all three and a started agent joins with nothing for you to press.',
   handOver: 'The coordinator can make another of your agents coordinator, for example before its week runs out. '
     + 'You get a message each time, and Make coordinator moves the role back.',
+  rotateShared: 'When one of your agents works in this project and in others, a new agent of yours can take over from it in '
+    + 'all of them at once, with nothing for you to press. The new one gets no more rights here than the old one has. '
+    + 'Each of those projects needs this tick.',
   capacity: 'Counts every agent the coordinator started for you from the board that still runs, and a start that '
     + 'waits for your sign-in or approval. When all places are taken, the coordinator can start no more until one is free.',
   expires: 'From this time the coordinator can no longer start, approve or add agents for you. Agents already running keep '
@@ -72,8 +78,7 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
   const [machineIds, setMachineIds] = useState<string[]>([]);
   const [accounts, setAccounts] = useState<Account[]>([{ runtime: 'codex', account: '' }]);
   const [actions, setActions] = useState<Action[]>([]);
-  // Only a person who may move the coordinator role is offered to allow the coordinator to.
-  const [mayHandOver, setMayHandOver] = useState(false);
+  const [offers, setOffers] = useState<string[]>([]);
   const [capacity, setCapacity] = useState<number | null>(null);
   const [expiry, setExpiry] = useState('');
   const [saving, setSaving] = useState(false);
@@ -95,8 +100,9 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         setPlaces(Array.isArray(reply.in_use) ? reply.in_use : null);
         setMachineIds(scope?.machines.filter((id) => reply.machines?.some((machine) => machine.host_id === id)) ?? []);
         setAccounts(scope?.accounts ?? [{ runtime: 'codex', account: '' }]);
-        setMayHandOver(reply.may_hand_over === true);
-        setActions((scope?.actions ?? []).filter((action) => action !== 'hand_over' || reply.may_hand_over === true));
+        const open = offered.filter((action) => reply[`may_${action}`] === true) as string[];
+        setOffers(open);
+        setActions((scope?.actions ?? []).filter((action) => !needsOffer(action) || open.includes(action)));
         setCapacity(scope?.capacity ?? null);
         setExpiry(localExpiry(scope?.expires_at ?? null));
         setLoaded(true);
@@ -108,7 +114,8 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
   const missing = [
     !machineIds.length && 'a machine',
     accounts.some(({ account }) => !account.trim()) && 'a runtime account email for each row',
-    !actions.some((action) => action !== 'hand_over') && (actions.length ? 'one more action (handing over goes with starting, approving or adding agents)' : 'an action'),
+    !actions.some((action) => !needsOffer(action)) && (actions.length
+      ? `one more action (${actions.includes('hand_over') ? 'handing over' : 'replacing agents'} goes with starting, approving or adding agents)` : 'an action'),
     (!Number.isInteger(capacity) || (capacity ?? 0) < 1 || (capacity ?? 0) > 2147483647)
       && 'how many agents the coordinator may have running for you at once (at least 1)',
   ].filter(Boolean) as string[];
@@ -201,11 +208,12 @@ export function AgentLaunchConsentPage({ projectRef, projectName, onClose }: {
         </fieldset>
         <fieldset disabled={saving}>
           <legend>Allowed actions<InfoMark text={help.actions} /></legend>
-          <div className="agent-launch-options">{(Object.keys(actionLabels) as Action[]).filter((action) => action !== 'hand_over' || mayHandOver).map((action) => <label key={action}>
+          <div className="agent-launch-options">{(Object.keys(actionLabels) as Action[]).filter((action) => !needsOffer(action) || offers.includes(action)).map((action) => <label key={action}>
             <input type="checkbox" checked={actions.includes(action)}
               onChange={(event) => setActions(selected(actions, action, event.target.checked))} />
             {actionLabels[action]}
             {action === 'hand_over' && <InfoMark text={help.handOver} />}
+            {action === 'rotate_shared' && <InfoMark text={help.rotateShared} />}
           </label>)}</div>
         </fieldset>
         <div className="agent-launch-limits">

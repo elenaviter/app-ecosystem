@@ -43,8 +43,15 @@ def read(monkeypatch):
 def test_the_host_reads_each_live_consent_with_its_accounts(read):
     answer = read({"project_ref": PROJECT, "owner_subjects": ["ana", "ben"]})
     assert answer == {"ok": True, "consents": [
-        {"owner_subject": "ana", "grant_id": "g1", "grant_version": "2026.12.22.1900.0001", **SCOPE}]}
+        {"owner_subject": "ana", "grant_id": "g1", "grant_version": "2026.12.22.1900.0001",
+         "may_rotate_shared": True, **SCOPE}]}
     assert read.asked == [(PROJECT, ["ana", "ben"])]
+
+
+def test_the_host_is_told_of_no_permission_that_cannot_be_kept_here(read, monkeypatch):
+    monkeypatch.setattr(service, "card_succession_store", None)
+    [consent] = read({"project_ref": PROJECT, "owner_subjects": ["ana"]})["consents"]
+    assert "may_rotate_shared" not in consent
 
 
 @pytest.mark.parametrize("caller", ["", None, "another-app@1-0"])

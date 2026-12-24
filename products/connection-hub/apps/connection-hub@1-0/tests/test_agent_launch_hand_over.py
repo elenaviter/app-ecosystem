@@ -105,6 +105,14 @@ def test_the_form_hears_that_this_person_may_allow_it(hub):
     assert hub.consent("read")["may_hand_over"] is True
 
 
+@pytest.mark.parametrize("host, offered", [({"may_rotate_shared": True}, True), ({}, False), ({"may_rotate_shared": "yes"}, False)])
+def test_replacing_a_shared_agent_is_offered_when_the_host_can_do_it(hub, monkeypatch, host, offered):
+    hub.state.host = host
+    assert hub.consent("read")["may_rotate_shared"] is offered
+    monkeypatch.setattr(service, "card_succession_store", None)   # the package under the app is older
+    assert hub.consent("read")["may_rotate_shared"] is False
+
+
 def test_beside_a_package_from_before_it_the_app_loads_and_never_offers_it(hub, monkeypatch):
     """The app is reloaded alone at times; one that needed the newer package would leave nobody able to sign in."""
     spec = importlib.util.spec_from_file_location(service.__name__, service.__file__)
