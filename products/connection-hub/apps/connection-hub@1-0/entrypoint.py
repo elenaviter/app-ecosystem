@@ -278,7 +278,7 @@ from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
 from .services.durable_authority import ConnectionHubDurableAuthority
 from .services.agent_launch_consent import (
     ROTATE_SHARED, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
-    launch_consent_store, launch_profile_change,
+    launch_consent_store, launch_profile_change, launch_profile_within,
 )
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
@@ -5510,12 +5510,20 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         setattr(request.state, SERVING_RESOLVERS_ATTR, resolvers)
 
     async def _launch_consent_catalog(self, request: Any, profile: Mapping[str, Any], resource: str) -> Dict[str, Any]:
-        """The catalog version a delegated approve may use for this consent (W2478).
+        """The catalog version a delegated approve may use for this consent, and what it may give at most.
 
-        The consent names the catalog version it was saved under. When another version serves now, both are read and
-        the standard worker profile they give the resource is compared without prose: equal, and the consented grants
-        still the profile's, the approve goes on under the active version; otherwise it is refused, naming the change.
+        The consent stands until the person withdraws it, and it covers what they approved. It names the catalog
+        version it was saved under. When another version serves now, both are read and the standard worker profile they
+        give the resource is compared without prose. Equal: the approve goes on under the active version. Different: it
+        goes on too, with ``within``, the approved rights that still stand; what is new is left out. It is refused,
+        naming the change, only when the saved version is gone, when nothing that was approved can be told to stand, or
+        when the platform under this app cannot keep a Card within a limit.
         """
+        import inspect
+
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.routes import (
+            approve_board_launch_device,
+        )
         from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.serving import (
             delegated_serving_resolvers,
         )
@@ -5537,8 +5545,15 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             active=getattr(active, "connections", None), resource=resource, permissions=profile.get("permissions"),
         )
         if change:
-            LOGGER.info("W2478 launch consent catalog changed saved=%s active=%s change=%s", saved, active.version,
-                        json.dumps(change, sort_keys=True))
+            within = launch_profile_within(
+                saved=getattr(baseline, "connections", None) if baseline is not None else None,
+                active=getattr(active, "connections", None), resource=resource, permissions=profile.get("permissions"),
+            )
+            keeps_within = "within" in inspect.signature(approve_board_launch_device).parameters
+            LOGGER.info("launch consent catalog changed saved=%s active=%s kept=%s change=%s", saved, active.version,
+                        within is not None and keeps_within, json.dumps(change, sort_keys=True))
+            if within is not None and keeps_within:
+                return {"ok": True, "catalog_version": str(active.version), "within": within}
             return {"ok": False, "error": "consent_catalog_changed", "status": 409, "change": change,
                     "saved_catalog_version": saved, "active_catalog_version": active.version}
         LOGGER.info("W2478 launch consent kept across a wording-only catalog change saved=%s active=%s",
@@ -5609,12 +5624,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             # person selected. The live owner Cards and launch grant stood above.
             principal = {"user_id": owner, "permissions": profile.get("permissions") or []}
             grant_version = grant["grant_version"]
-            # W2478: a catalog change that leaves her worker profile's operations and grants as they were (a reworded
-            # description) keeps her consent; one that changes them still asks her, naming what changed.
+            # A catalog change never withdraws the consent: the new Card gets what was approved and still stands.
             current = await self._launch_consent_catalog(request, profile, resource)
             if current.get("ok") is not True:
                 return current
             profile = {**profile, "catalog_version": current["catalog_version"]}
+            limit = {"within": current["within"]} if "within" in current else {}
         else:
             required = payload.get("required_grants")
             if (principal_ref != f"user:{owner}" or _protected_lifecycle_actor(self) != owner or not isinstance(required, list)
@@ -5624,11 +5639,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             profile = await prepare_board_launch_profile(request, owner=principal, resource=resource)
             if profile.get("ok") is not True:
                 return profile
-            grant_version = ""
+            grant_version, limit = "", {}
         response = await approve(
             request, owner=principal, board_bundle=provider.provider_bundle_id, resource=resource,
             catalog_version=str(profile.get("catalog_version") or ""),
-            actor_principal=principal_ref, grant_version=grant_version,
+            actor_principal=principal_ref, grant_version=grant_version, **limit,
             **{key: payload[key] for key in fields if key not in ("owner_subject", "resource")},
         )
         result = json.loads(response.body)

@@ -276,3 +276,53 @@ def launch_profile_change(*, saved: Any, active: Any, resource: str, permissions
     if change:
         change["reason"] = "worker_profile_changed"
     return change
+
+
+# Row fields the approved selection is compared by one by one; a change in any other field of the row changes the terms
+# of everything on it, so nothing of the row can be told to be as approved (a new field counts until listed here).
+_ROW_FIELDS_COMPARED_BY_RIGHT = frozenset({"grants", "tools", "authorization_profiles", "managed_grants", "named_services"})
+
+
+def launch_profile_within(*, saved: Any, active: Any, resource: str, permissions: Any) -> dict[str, Any] | None:
+    """What of an approval given under ``saved`` still stands under ``active``: the upper limit of a new Card.
+
+    An operation stays when it was approved, still belongs to the profile, is defined as it was, and needs only grants
+    that were approved and mean what they meant. Everything else is left out: an operation or grant that is new, one
+    that is gone, and one whose definition moved, because how much more it covers cannot be told. ``None`` when nothing
+    can be told or nothing remains; the caller then refuses.
+    """
+    before = worker_profile_projection(saved, resource) if saved is not None else None
+    after = worker_profile_projection(active, resource)
+    if before is None or after is None or before["resource"] != after["resource"]:
+        return None
+    old, new = before["row"], after["row"]
+    if any(old.get(key) != new.get(key) for key in (set(old) | set(new)) - _ROW_FIELDS_COMPARED_BY_RIGHT):
+        return None
+    managed_before, managed_after = set(old.get("managed_grants") or ()), set(new.get("managed_grants") or ())
+    approved = {
+        grant for grant in {str(item) for item in permissions or ()} & set(before["grants"])
+        if before["capabilities"].get(grant) == after["capabilities"].get(grant)
+        and (grant in managed_before) == (grant in managed_after)
+    }
+    tools_before = {str(tool["name"]): tool for tool in old.get("tools") or ()}
+    operations, grants = [], set()
+    for tool in new.get("tools") or ():
+        name = str(tool["name"])
+        needed = set(tool.get("grants") or new.get("grants") or ())
+        previous = tools_before.get(name)
+        if previous is None or not needed or not needed <= approved:
+            continue
+        if {**previous, "grants": None} != {**tool, "grants": None}:
+            continue
+        operations.append(name)
+        grants |= needed
+    if not operations:
+        return None
+    named = {}
+    if old.get("named_services") == new.get("named_services"):
+        named = before["named_service_operations"]
+    return {
+        "resource_operations": {after["resource"]: sorted(operations)},
+        "resource_grants": {after["resource"]: sorted(grants)},
+        "named_service_operations": named,
+    }
