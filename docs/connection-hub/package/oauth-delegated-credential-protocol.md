@@ -268,6 +268,13 @@ one atomic consumer receives the approved authority
   | the common issuer mints the normal Card-bound token set
 ```
 
+Before the person has the link, a sign-in only finds the server, registers its
+client and asks for the link. When a gateway answers one of these with 429, 502,
+503 or 504, the CLI asks again, after the time the answer names or after 2 to 10
+seconds, for at most a minute over all of them, and says that it waits. After that
+it ends with `oauth_server_away`: nothing was changed, and the same command can be
+run again.
+
 The CLI waits for the advertised interval and applies RFC 8628 `slow_down`
 increments. When the server gives no answer of its own (the connection fails, or a
 gateway answers 502, 503 or 504 while it restarts), the CLI keeps asking, at most
