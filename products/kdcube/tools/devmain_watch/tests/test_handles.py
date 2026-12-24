@@ -116,7 +116,8 @@ class RecordTest(unittest.TestCase):
         def runner(argv, **kw):
             self.argvs.append(list(argv))
         return run.one_pass(checks.Config(), self.home, gather=lambda cfg: observed, runner=runner,
-                            go_cache=lambda: None, temp_folders=lambda: None, file_holders=holders)
+                            go_cache=lambda: None, temp_folders=lambda: None, file_holders=holders,
+                            docker_open_files=lambda: None)
 
     def test_the_incident_and_the_active_line_name_the_holders(self):
         d = self.one(FAILED)

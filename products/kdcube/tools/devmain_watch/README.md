@@ -98,6 +98,9 @@ deleted and nothing stops. On 23 Dec 2026 it took dev-main from 165,733 to 127,0
 - **The second try** comes five minutes after a run that worked but freed less than 10,000: something was reading many
   files just then. It happened on 24 Dec 2026, when a search over a shared folder ran at the same moment, and the next
   turn would have been an hour away. A second try that frees little doesn't count towards the stop below.
+- **From 150,000 it does not wait for the hour,** once `DOCKER_FILES_URGENT_ON` lies beside the other switch, and only with the
+  operator's yes to that too. It then runs at most once a minute until the count is lower, also when the hourly runs
+  stopped themselves. Such a run is marked `urgent` in the record and judges nothing.
 - **The record:** one line for each run in `docker_files.jsonl`: time, count before, count at least a minute after,
   seconds, exit code. A count more than 5 minutes late is written down, but judges nothing.
 - **It stops itself** when two hourly runs in a row freed less than 10,000, with the warning `docker_files_stopped`. To let it
