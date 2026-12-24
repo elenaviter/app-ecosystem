@@ -199,6 +199,10 @@ bundles:
           # The project Control holds only the on/off switch; this is the
           # deployment's ceiling. Remove it, or leave it invalid, and every
           # project's switch stays closed.
+          # How the references of your project host's projects begin. Another
+          # application's Controls then keep folding like any other. Empty:
+          # every application's Control is read as a project's own (stricter).
+          project_reference_prefix: ""
           project_resource_families:
           - id: user_external_mcp
             resource_kinds: [remote_mcp]

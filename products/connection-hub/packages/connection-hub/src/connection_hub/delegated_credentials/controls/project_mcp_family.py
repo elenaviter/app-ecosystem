@@ -30,6 +30,12 @@ its own descriptor read and passes to every composition explicitly; there is
 no module state, so one tenant's or request's declaration can never reach
 another's composition. No policy, an invalid declaration or an unknown family
 closes the gate.
+
+Which application Controls are a project's own is the deployment's to say too:
+``connections.delegated_credentials.project_reference_prefix`` is how the
+project host's references begin. Another application's Control then folds like
+any other. Without that setting the Hub knows of no other application, and the
+stricter reading holds: every application Control is read as a project's own.
 """
 
 from __future__ import annotations
@@ -138,12 +144,15 @@ class ProjectFamilyPolicy:
     """One deployment's validated declaration, as an immutable value."""
 
     families: tuple[ProjectResourceFamily, ...] = ()
+    # How a project's reference begins; "" reads every application Control as a project's own.
+    project_reference_prefix: str = ""
 
     @classmethod
-    def from_declaration(cls, entries: Any) -> "ProjectFamilyPolicy":
-        """The declaration's families; anything invalid gives the empty (closed) policy."""
+    def from_declaration(cls, entries: Any, *, project_reference_prefix: Any = "") -> "ProjectFamilyPolicy":
+        """The declaration's families; anything invalid gives no family (closed)."""
+        prefix = project_reference_prefix.strip() if isinstance(project_reference_prefix, str) else ""
         if not isinstance(entries, (list, tuple)):
-            return cls()
+            return cls((), prefix)
         parsed: dict[str, ProjectResourceFamily] = {}
         try:
             for raw in entries:
@@ -152,15 +161,17 @@ class ProjectFamilyPolicy:
                     raise ProjectFamilyConfigError("project_resource_family_duplicate")
                 parsed[family.family_id] = family
         except (ProjectFamilyConfigError, TypeError):
-            return cls()
-        return cls(tuple(parsed[key] for key in sorted(parsed)))
+            return cls((), prefix)
+        return cls(tuple(parsed[key] for key in sorted(parsed)), prefix)
 
     @classmethod
     def from_connections(cls, connections: Any) -> "ProjectFamilyPolicy":
-        """Read ``delegated_credentials.project_resource_families`` from a ``connections`` mapping."""
+        """Read the families and the reference prefix under ``delegated_credentials`` of ``connections``."""
         delegated = connections.get("delegated_credentials") if isinstance(connections, Mapping) else None
-        return cls.from_declaration(
-            delegated.get("project_resource_families") if isinstance(delegated, Mapping) else None)
+        if not isinstance(delegated, Mapping):
+            return cls()
+        return cls.from_declaration(delegated.get("project_resource_families"),
+                                    project_reference_prefix=delegated.get("project_reference_prefix"))
 
     def family(self, family_id: str = EXTERNAL_MCP_FAMILY_ID) -> ProjectResourceFamily | None:
         return next((family for family in self.families if family.family_id == family_id), None)
@@ -174,15 +185,10 @@ class ProjectFamilyPolicy:
 NO_PROJECT_FAMILIES = ProjectFamilyPolicy()
 
 
-# A project's own Control is an application Control issued for a Problem Board project ref; any
-# other application Control (another app's ref) keeps the ordinary fold.
-_PROJECT_REF_PREFIX = "work:project:"
-
-
-def _is_project_control(control: CardAuthority, project_ref: str) -> bool:
+def _is_project_control(control: CardAuthority, project_ref: str, reference_prefix: str) -> bool:
     if control.issuer_kind != _PROJECT_CONTROL_ISSUER_KIND or str(control.issuer_ref or "") != project_ref:
         return False
-    if not project_ref.startswith(_PROJECT_REF_PREFIX) or len(project_ref) <= len(_PROJECT_REF_PREFIX):
+    if reference_prefix and not (project_ref.startswith(reference_prefix) and len(project_ref) > len(reference_prefix)):
         return False
     if not authority_is_credentialless(control) or not control_snapshot_is_exact(control):
         return False
@@ -196,7 +202,7 @@ def _is_project_control(control: CardAuthority, project_ref: str) -> bool:
     return control.access_id == expected
 
 
-def _binds_project_control(child: CardAuthority, control: CardAuthority) -> str:
+def _binds_project_control(child: CardAuthority, control: CardAuthority, reference_prefix: str) -> str:
     """The project ref when ``child`` is bound to exactly that project's P, else ''."""
     binding = child.control_card
     if binding is None or binding.issuer_kind != _PROJECT_CONTROL_ISSUER_KIND:
@@ -206,15 +212,18 @@ def _binds_project_control(child: CardAuthority, control: CardAuthority) -> str:
     holder = str(binding.holder_subject or "").strip() or str(child.grantor_subject or "").strip()
     if not project_ref or binding.control_id != control.access_id or holder != control.grantor_subject:
         return ""
-    return project_ref if _is_project_control(control, project_ref) else ""
+    return project_ref if _is_project_control(control, project_ref, reference_prefix) else ""
 
 
 def project_family_gate(card: CardAuthority, dependencies: tuple[CardAuthority, ...], *,
-                        switch_property: str = EXTERNAL_MCP_FAMILY_PROPERTY) -> bool | None:
+                        switch_property: str = EXTERNAL_MCP_FAMILY_PROPERTY,
+                        project_families: ProjectFamilyPolicy | None = None) -> bool | None:
     """None off a validated project chain; otherwise whether the switch admits connectors.
 
     ``switch_property`` names the project Control property of one family's
     switch (``external_mcp_family`` by default, ``a2a_family`` for A2A).
+    ``project_families`` says whose application Controls are a project's own;
+    without it all of them are.
 
     Validated chains: agent -> P, and My -> C -> P (C a project-person Control
     bound to P). Edge checks of the full hierarchy still run separately.
@@ -223,8 +232,9 @@ def project_family_gate(card: CardAuthority, dependencies: tuple[CardAuthority, 
         project_control_parent, project_held_control,
     )
 
+    prefix = project_families.project_reference_prefix if project_families is not None else ""
     if len(dependencies) == 1:
-        if not _binds_project_control(card, dependencies[0]):
+        if not _binds_project_control(card, dependencies[0], prefix):
             return None
         chain_controls: tuple[CardAuthority, ...] = ()
         project = dependencies[0]
@@ -232,7 +242,7 @@ def project_family_gate(card: CardAuthority, dependencies: tuple[CardAuthority, 
         person_control, project = dependencies
         if project_held_control(card) is None or project_control_parent(person_control) is None:
             return None
-        if not _binds_project_control(person_control, project):
+        if not _binds_project_control(person_control, project, prefix):
             return None
         chain_controls = (person_control,)
     else:

@@ -380,7 +380,17 @@ invalidates the whole list), or no `user_external_mcp` entry, keeps every
 project's switch closed. The declaration is read with the rest
 of the descriptor for each request and handed to each composition as an
 immutable value, so one deployment's declaration never applies to another's
-request. Over a limit, the decision refuses
+request.
+
+**Whose Controls are a project's.** `project_reference_prefix`, beside the
+families, says how the references of your project host's projects begin, for
+example `urn:my-host:project:`. The switch then decides on those chains only,
+and another application's Control folds like any other resource. While it is
+empty or invalid, every application's Control is read as a project's own, so
+connectors pass on none of them without that project's switch: the stricter
+reading.
+
+Over a limit, the decision refuses
 `project_resource_family_resource_limit` or
 `project_resource_family_tool_limit`; it never truncates.
 

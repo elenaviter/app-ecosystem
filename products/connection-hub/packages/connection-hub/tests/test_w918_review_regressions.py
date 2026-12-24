@@ -77,8 +77,24 @@ async def test_unrelated_application_control_keeps_ordinary_and_behavior():
         caller, grantor_subject=CREATOR,
         control_card=dataclasses.replace(caller.control_card, issuer_ref=reference),
     )
-    assert project_family_gate(caller, (p,)) is None
-    assert CONNECTOR_A in (await resolve(caller, [p])).resource_grants
+    named = dataclasses.replace(policy(), project_reference_prefix="work:project:")
+    assert project_family_gate(caller, (p,), project_families=named) is None
+    assert CONNECTOR_A in (await resolve(caller, [p], families=named)).resource_grants
+
+    # The deployment didn't say whose references are projects: the stricter reading, and no right appears.
+    for unnamed in (None, policy()):
+        assert project_family_gate(caller, (p,), project_families=unnamed) is False
+        assert CONNECTOR_A not in (await resolve(caller, [p], families=unnamed)).resource_grants
+
+
+@pytest.mark.parametrize("prefix", ["", "work:project:"])
+async def test_a_project_s_own_switch_decides_with_and_without_the_named_form(prefix):
+    families = dataclasses.replace(policy(), project_reference_prefix=prefix)
+    for switch, admitted in (("on", True), ("off", False), (None, False)):
+        p = project_control(switch)
+        caller = agent(p)
+        assert project_family_gate(caller, (p,), project_families=families) is admitted
+        assert (CONNECTOR_A in (await resolve(caller, [p], families=families)).resource_grants) is admitted
 
 
 async def test_switch_only_screen_save_is_a_real_signed_forward():

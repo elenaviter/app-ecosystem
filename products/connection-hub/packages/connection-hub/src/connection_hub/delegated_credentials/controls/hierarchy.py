@@ -88,7 +88,7 @@ def compose_resolved_control_hierarchy(
     # list them, and none may contribute one. W937: the caller's own A2A
     # connectors the same way, by the project's A2A switch. Every other chain
     # is unchanged.
-    gate = project_family_gate(card, dependencies)
+    gate = project_family_gate(card, dependencies, project_families=project_families)
     switches: dict[str, str] = {}
     if gate is None:
         effective = compose_subtree(card, dependencies)
@@ -100,7 +100,8 @@ def compose_resolved_control_hierarchy(
         for resource_kind, family_id, switch_property in FAMILY_SWITCHES:
             family = (project_families.switched_family(family_id, resource_kind)
                       if project_families is not None else None)
-            switch_on = bool(project_family_gate(card, dependencies, switch_property=switch_property))
+            switch_on = bool(project_family_gate(card, dependencies, switch_property=switch_property,
+                                                 project_families=project_families))
             switches[resource_kind] = "on" if switch_on and family is not None else "off"
             _rest, connector_grants, connector_operations = split_family_resources(card, family)
             if not (switch_on and family is not None and connector_grants):

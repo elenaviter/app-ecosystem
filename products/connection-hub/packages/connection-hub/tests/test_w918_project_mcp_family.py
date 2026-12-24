@@ -139,6 +139,16 @@ def test_the_policy_is_read_from_the_descriptor_and_is_immutable():
         {"delegated_credentials": {"project_resource_families": [FAMILY]}})
     assert families == POLICY and families.family().max_resources == 8
     assert ProjectFamilyPolicy.from_connections({}).family() is None
+    named = ProjectFamilyPolicy.from_connections({"delegated_credentials": {
+        "project_resource_families": [FAMILY], "project_reference_prefix": "urn:host:project:"}})
+    assert named.families == POLICY.families and named.project_reference_prefix == "urn:host:project:"
+    # A broken list of families closes the switch and says nothing about whose Controls are projects.
+    broken = ProjectFamilyPolicy.from_connections({"delegated_credentials": {
+        "project_resource_families": [FAMILY, FAMILY], "project_reference_prefix": "urn:host:project:"}})
+    assert broken.families == () and broken.project_reference_prefix == "urn:host:project:"
+    for wrong in (None, 7, ["urn:host:project:"], "  "):
+        assert ProjectFamilyPolicy.from_connections(
+            {"delegated_credentials": {"project_reference_prefix": wrong}}).project_reference_prefix == ""
     with pytest.raises(dc.FrozenInstanceError):
         families.families = ()
 
