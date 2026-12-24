@@ -90,6 +90,8 @@ result, err := sessions.Authorize(ctx, caller.AuthorizeOptions{
 })
 // Device login instead:
 // caller.AuthorizeOptions{..., Device: true, DevicePresenter: caller.PrintDeviceAuthorization(os.Stderr)}
+// A Card that takes over from another caller of the same person, no wider than that one (device login only):
+// caller.AuthorizeOptions{..., Succeeds: &caller.Succession{ProofProfile: "own", PredecessorAccessID: "<access id>"}}
 ```
 
 It writes the same `profiles.json` record and credential-store entry as the
