@@ -18,6 +18,10 @@ export const READ_AGAIN_MS = [1000, 3000, 8000];
 export const MISSING_PROBE_BASE_MS = 2_000;
 export const MISSING_PROBE_MAX_MS = 60_000;
 
+/** W599 finding 3: the probe's own time limit. It must sit far above a slow but working read, so a list that answers
+ *  late (a person with many Cards whose read takes several seconds) still counts as read, not as still away. */
+export const MISSING_PROBE_TIMEOUT_MS = 30_000;
+
 /** W599: the pause in milliseconds before probe number `attempt` (0-based). The base doubles each time up to the cap,
  *  then a random part of up to the pause's own length is added, so pages opened by different people do not probe at
  *  the same moment. `random` is injectable for tests; it defaults to Math.random and must return a value in [0, 1). */

@@ -253,14 +253,16 @@ export default function App() {
   // back, sets it to the base pause. When a read works, readMissing turns false and the cleanup stops the loop.
   const readMissing = errors.includes(LOST_READ);
   // The operations whose own read is missing right now, so the probe asks one that is actually away (a single list that
-  // keeps failing, or the whole app). Kept in a ref so the loop reads the current set without re-subscribing.
-  const missingOps: string[] = [];
-  if (identityError === LOST_READ) missingOps.push('connection_edges_list');
-  if (authenticatorsError === LOST_READ) missingOps.push('authenticators_list');
-  if (delegatedAccessError === LOST_READ) missingOps.push('delegated_access_list');
-  if (delegatedToKdcubeError === LOST_READ) missingOps.push('delegated_to_kdcube_catalog');
-  if (providerConnectionsError === LOST_READ) missingOps.push('connections_catalog');
-  if (remoteMcpError === LOST_READ) missingOps.push('remote_mcp_connectors_list');
+  // keeps failing, or the whole app). Each carries the same query its own read sends, so the probe is the light read
+  // the list uses (delegated_access_list omits the per-operation policies — delegatedAccessSlice.ts). Kept in a ref so
+  // the loop reads the current set without re-subscribing.
+  const missingOps: { operation: string; query?: Record<string, string> }[] = [];
+  if (identityError === LOST_READ) missingOps.push({ operation: 'connection_edges_list' });
+  if (authenticatorsError === LOST_READ) missingOps.push({ operation: 'authenticators_list' });
+  if (delegatedAccessError === LOST_READ) missingOps.push({ operation: 'delegated_access_list', query: { invocation_policies: 'omit' } });
+  if (delegatedToKdcubeError === LOST_READ) missingOps.push({ operation: 'delegated_to_kdcube_catalog' });
+  if (providerConnectionsError === LOST_READ) missingOps.push({ operation: 'connections_catalog' });
+  if (remoteMcpError === LOST_READ) missingOps.push({ operation: 'remote_mcp_connectors_list' });
   const missingOpsRef = useRef(missingOps);
   missingOpsRef.current = missingOps;
   useEffect(() => {
@@ -280,10 +282,10 @@ export default function App() {
       if (stopped || inFlight) return;
       // Out of view: send nothing, but keep lengthening the pause so a page left in the background is never a cost.
       if (document.visibilityState !== 'visible') { schedule(nextProbeDelay(attempt)); attempt += 1; return; }
-      const operation = missingOpsRef.current[0];
+      const op = missingOpsRef.current[0];
       inFlight = true;
       let back = false;
-      try { back = operation ? await probeOperationReachable(operation) : true; }
+      try { back = op ? await probeOperationReachable(op.operation, op.query) : true; }
       finally { inFlight = false; }
       if (stopped) return;
       if (back) {

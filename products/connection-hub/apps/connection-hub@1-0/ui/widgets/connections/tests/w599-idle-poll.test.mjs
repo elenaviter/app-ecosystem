@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-import { MISSING_PROBE_BASE_MS, MISSING_PROBE_MAX_MS, nextProbeDelay } from '../src/api/lostRead.ts'
+import { MISSING_PROBE_BASE_MS, MISSING_PROBE_MAX_MS, MISSING_PROBE_TIMEOUT_MS, nextProbeDelay } from '../src/api/lostRead.ts'
 
 test('the pause doubles each time up to the cap', () => {
   const noJitter = () => 0
@@ -26,17 +26,23 @@ test('a random part of up to one pause is added, so pages do not all ask at the 
   }
 })
 
-test('the probe is one single-attempt read of a missing list, asking the Hub app, never all six lists', () => {
+test('the probe is one single-attempt read of a missing list, the page own light read, with a time limit above a slow read', () => {
   const client = readFileSync(new URL('../src/api/client.ts', import.meta.url), 'utf8')
   const start = client.indexOf('export async function probeOperationReachable')
-  assert.ok(start >= 0, 'probeOperationReachable(operation) exists')
-  const probe = client.slice(start, start + 900)
+  assert.ok(start >= 0, 'probeOperationReachable(operation, query, timeoutMs) exists')
+  const probe = client.slice(start, start + 1200)
   assert.match(probe, /apiUrl\('operations', operation\)/, "reads the given operation on the Hub app, not the platform's config")
   assert.doesNotMatch(probe, /cp-frontend-config/, 'no longer the platform endpoint, which answers while the app restarts')
   assert.match(probe, /method: 'GET'/, 'a read')
-  assert.match(probe, /AbortController/, 'has a short time limit')
+  assert.match(probe, /searchParams\.set/, "sends the page's own query (finding 3: the light read, with omit), not the heavy form")
+  assert.match(probe, /MISSING_PROBE_TIMEOUT_MS/, 'a time limit far above a slow but working read')
+  assert.doesNotMatch(probe, /\b2000\b|2_000/, 'not the old 2 s limit that cut off a slow read')
   assert.match(probe, /\[502, 503, 504\]/, 'a gateway page while the app restarts is not an answer')
   assert.doesNotMatch(probe, /readThroughDrops/, 'one attempt, without its three repeats')
+})
+
+test('the probe time limit is well above a slow but working read', () => {
+  assert.ok(MISSING_PROBE_TIMEOUT_MS >= 20_000, `far above a few-second read (is ${MISSING_PROBE_TIMEOUT_MS} ms)`)
 })
 
 test('while a list is lost the page probes one missing list on a growing pause, never all six on a fixed clock', () => {
@@ -44,8 +50,9 @@ test('while a list is lost the page probes one missing list on a growing pause, 
   const start = app.indexOf('const readMissing =')
   assert.ok(start >= 0, 'the readMissing effect exists')
   const effect = app.slice(start, app.indexOf('[readMissing, refresh]'))
-  assert.match(effect, /probeOperationReachable\(operation\)/, 'it probes one of the missing list operations')
+  assert.match(effect, /probeOperationReachable\(op\.operation, op\.query\)/, 'it probes one missing list with its own query')
   assert.match(effect, /missingOpsRef\.current\[0\]/, 'it asks a list that is actually away')
+  assert.match(effect, /delegated_access_list', query: \{ invocation_policies: 'omit' \}/, 'the Cards probe is the light read, omit included (finding 3)')
   assert.match(effect, /nextProbeDelay\(/, 'it waits a growing pause between probes')
   assert.match(effect, /void refresh\(\)/, 'when a read works it reads the lists once')
   assert.doesNotMatch(effect, /setInterval/, 'no fixed-clock interval that re-reads the lists')

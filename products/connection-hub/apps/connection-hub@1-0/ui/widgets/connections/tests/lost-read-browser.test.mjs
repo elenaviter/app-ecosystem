@@ -28,13 +28,16 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
   // a wasteful refresh during the outage would show.
   const open = async (broken, { fail = cutOff, list = 'delegated_access_list', tab = 'delegatedAccess' } = {}) => {
     const page = await browser.newPage({ viewport: { width: 1000, height: 800 } })
-    const errors = []; let asked = 0; let other = 0; let cards = CARDS; let cut = broken
+    const errors = []; let asked = 0; let other = 0; let heavy = 0; let cards = CARDS; let cut = broken
     page.on('pageerror', (error) => errors.push(String(error)))
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
       const json = (body) => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) })
       if (url.pathname.endsWith(`/${list}`)) {
         asked += 1
+        // W599 finding 3: a read of the Cards list without invocation_policies is the heavy per-Card form; the page's
+        // own read and the probe both send it, so this must stay zero.
+        if (list === 'delegated_access_list' && !url.searchParams.has('invocation_policies')) heavy += 1
         if (cut) return fail(route)
         if (list !== 'delegated_invocation_policies_read') return json({ [list]: list === 'delegated_access_list' ? cards : { ok: true, edges: [] } })
       }
@@ -51,7 +54,7 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
     const online = () => page.evaluate(() => window.dispatchEvent(new Event('online')))
     // Returning to the tab fires visibilitychange and focus right after each other (the pair that once spawned extra loops).
     const returnToTab = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')) })
-    return { page, errors, until, online, returnToTab, asked: () => asked, other: () => other, answer: (next) => { cards = next }, mend: () => { cut = false } }
+    return { page, errors, until, online, returnToTab, asked: () => asked, other: () => other, heavy: () => heavy, answer: (next) => { cards = next }, mend: () => { cut = false } }
   }
   const text = (page) => page.locator('body').innerText()
   const shows = (page, words) => async () => (await text(page)).includes(words)
@@ -126,6 +129,21 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
       // One loop at the 60 s cap makes ~5 to 10 probes in ten minutes; the old bug left four loops (~40) after three returns.
       assert.ok(none >= 1 && none <= 15, `one loop over ten minutes (saw ${none})`)
       assert.ok(three <= none + 6, `three returns leave one loop, not four (no return ${none}, three returns ${three})`)
+    })
+
+    await t.test('W599 finding 3: the Cards probe is the light read (omit), never the heavy per-Card form, and it recovers', async () => {
+      const { page, errors, until, asked, heavy, online, mend } = await open(true)
+      await until(40, shows(page, 'could not be read'))
+      const askedAtStart = asked()
+      await until(120, () => false) // the probe reads the Cards several times while they are away
+      assert.ok(asked() > askedAtStart, 'the probe keeps reading the Cards list while it is away')
+      assert.equal(heavy(), 0, 'every Cards read — startup and every probe — sends invocation_policies=omit, never the heavy per-Card form')
+      assert.deepEqual(errors, [])
+      mend(); await online()
+      await until(45, shows(page, 'Garden helper'))
+      assert.match(await text(page), /Garden helper/)
+      assert.equal(heavy(), 0, 'recovery reads the Cards in the light form too')
+      assert.deepEqual(errors, []); await page.close()
     })
 
     await t.test('a restarting server answers 502: read again by itself, and its raw page is never shown', async () => {
