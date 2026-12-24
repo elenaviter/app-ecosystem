@@ -42,7 +42,7 @@ import type {
   ProjectPersonControlViewer,
 } from '../../api/types';
 import { withInvocationPolicy } from './invocationChoice';
-import { withKnownPolicies, withReadPolicies, type PolicyReadState } from './invocationPolicyReads';
+import { applyReadIfReading, withKnownPolicies, withReadPolicies, type PolicyReadState } from './invocationPolicyReads';
 
 export interface DelegatedAccessState {
   platformUserId: string;
@@ -72,6 +72,9 @@ export interface DelegatedAccessState {
   controlReadIds: string[];
   /** Reads of the shown Cards' invocation policies, by access id; no entry once read (`invocationPolicyReads.ts`). */
   policyReads: Record<string, PolicyReadState>;
+  /** Which read each `reading` Card waits for (the thunk request id). A save or a newer read replaces it, so a stale
+   *  answer in flight is ignored. No entry once the Card is read, due, or failed. */
+  policyReadReq: Record<string, string>;
   error: string;
 }
 
@@ -90,8 +93,18 @@ const initialState: DelegatedAccessState = {
   controlReads: 0,
   controlReadIds: [],
   policyReads: {},
+  policyReadReq: {},
   error: '',
 };
+
+/** A save touched this Card while its policies were being read: read once more, and drop the read in flight so its
+ *  stale answer wins nothing. */
+function rereadAfterSave(state: DelegatedAccessState, accessId: string): void {
+  if (state.policyReads[accessId] === 'reading') {
+    state.policyReads[accessId] = 'due';
+    delete state.policyReadReq[accessId];
+  }
+}
 
 function message(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
@@ -663,6 +676,8 @@ const delegatedAccessSlice = createSlice({
         const listed = withKnownPolicies(state.items, action.payload.items || []);
         state.items = listed.items;
         state.policyReads = listed.reads;
+        // The list replaces which Cards are due; the reads they awaited are gone too, so no answer in flight is taken.
+        state.policyReadReq = {};
         state.grantOptions = action.payload.grant_options || [];
         state.resources = action.payload.resources || [];
       })
@@ -673,22 +688,39 @@ const delegatedAccessSlice = createSlice({
         state.error = action.payload ?? 'Failed to load delegated access';
       })
       .addCase(readInvocationPolicies.pending, (state, action) => {
-        action.meta.arg.forEach((accessId) => { state.policyReads[accessId] = 'reading'; });
+        action.meta.arg.forEach((accessId) => {
+          state.policyReads[accessId] = 'reading';
+          state.policyReadReq[accessId] = action.meta.requestId;
+        });
       })
       .addCase(readInvocationPolicies.fulfilled, (state, action) => {
-        state.items = state.items.map((item) => withReadPolicies(item, action.payload));
-        // The same Card opened by its own read shows what was read too.
-        if (state.focusedCard && !state.focusedCard.invocation_policies) {
+        const rid = action.meta.requestId;
+        state.items = state.items.map((item) =>
+          applyReadIfReading(item, action.payload, state.policyReadReq[item.access_id], rid));
+        // The same Card opened by its own read shows what was read too, unless a save or newer read has superseded it.
+        if (
+          state.focusedCard
+          && !state.focusedCard.invocation_policies
+          && state.policyReadReq[state.focusedCard.access_id] === rid
+        ) {
           state.focusedCard = withReadPolicies(state.focusedCard, action.payload);
         }
-        // A list read since then has marked its Cards due again; those stay due.
+        // Only the Card still waiting for this exact read is resolved; one superseded by a save or a newer read is left
+        // as it was (due, and read again).
         action.meta.arg.forEach((accessId) => {
+          if (state.policyReadReq[accessId] !== rid) return;
+          delete state.policyReadReq[accessId];
           if (!action.payload[accessId]) state.policyReads[accessId] = 'failed';
-          else if (state.policyReads[accessId] === 'reading') delete state.policyReads[accessId];
+          else delete state.policyReads[accessId];
         });
       })
       .addCase(readInvocationPolicies.rejected, (state, action) => {
-        action.meta.arg.forEach((accessId) => { state.policyReads[accessId] = 'failed'; });
+        const rid = action.meta.requestId;
+        action.meta.arg.forEach((accessId) => {
+          if (state.policyReadReq[accessId] !== rid) return;
+          delete state.policyReadReq[accessId];
+          state.policyReads[accessId] = 'failed';
+        });
       })
       .addCase(loadProjectAgentCard.fulfilled, (state, action) => {
         state.focusedCard = action.payload;
@@ -798,6 +830,7 @@ const delegatedAccessSlice = createSlice({
           if (state.issuedAccess?.access_id === updated.access_id) {
             state.issuedAccess = updated;
           }
+          rereadAfterSave(state, updated.access_id);
         }
       })
       .addCase(updateDelegatedAccess.rejected, (state, action) => {
@@ -821,6 +854,7 @@ const delegatedAccessSlice = createSlice({
           if (state.focusedCard?.access_id === updated.access_id) {
             state.focusedCard = updated;
           }
+          rereadAfterSave(state, updated.access_id);
         }
       })
       .addCase(updateAgentCapabilitySelection.rejected, (state, action) => {
@@ -876,6 +910,7 @@ const delegatedAccessSlice = createSlice({
         // write does not move card_revision. Updating only the list left the switch on its old mode until the
         // Card was read again.
         if (state.focusedCard) state.focusedCard = withPolicy(state.focusedCard);
+        rereadAfterSave(state, policy.authority.access_id);
       })
       .addCase(setDelegatedInvocationPolicy.rejected, (state, action) => {
         state.busy = false;

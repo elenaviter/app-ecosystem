@@ -55,6 +55,20 @@ export function withReadPolicies<T extends CardWithPolicies>(
   return { ...item, invocation_policies: merged };
 }
 
+/** A read already under way must not overwrite a Card saved or re-listed since the read began. Each `reading` Card
+ *  remembers the exact read it waits for (its thunk request id); an answer is taken only when it is that read's.
+ *  A save marks the Card `due` and forgets the request id, so the stale answer in flight applies nothing and a fresh
+ *  read is started. Without this a first "only once", saved while the read was on its way, would be dropped by the
+ *  merge above and the page would show "every time" until the next reload. */
+export function applyReadIfReading<T extends CardWithPolicies>(
+  item: T,
+  read: Record<string, DelegatedInvocationPolicy[]>,
+  awaitedRequestId: string | undefined,
+  answerRequestId: string,
+): T {
+  return awaitedRequestId === answerRequestId ? withReadPolicies(item, read) : item;
+}
+
 /** Why this Card cannot be saved yet, or nothing. Until its policies are read, the page would show an operation
  *  allowed once as allowed every time. The listed Card decides: a Card the list does not hold came by a read of its
  *  own, whose answer is all there is. */

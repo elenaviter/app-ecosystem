@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
-  POLICY_READ_LIMIT, policiesToRead, policiesUnreadReason, withKnownPolicies, withReadPolicies,
+  POLICY_READ_LIMIT, applyReadIfReading, policiesToRead, policiesUnreadReason, withKnownPolicies, withReadPolicies,
 } from '../src/features/delegatedAccess/invocationPolicyReads.ts'
 
 const policy = (id, revision = 1, mode = 'always') => ({ policy_id: id, revision, mode, authority: { access_id: 'a' } })
@@ -50,4 +50,15 @@ test('a listed Card without its policies cannot be saved; every other Card is as
   assert.match(policiesUnreadReason('a', unread, { a: 'failed' }), /Try again/)
   assert.equal(policiesUnreadReason('a', [{ access_id: 'a', invocation_policies: [] }], { a: 'due' }), '')
   assert.equal(policiesUnreadReason('control', unread, {}), '')
+})
+
+test('a read under way is taken only for the exact read a Card waits for (the stale answer never wins)', () => {
+  const read = { c: [policy('p', 1, 'always')] }
+  // The answer is this Card's awaited read: taken.
+  assert.deepEqual(applyReadIfReading({ access_id: 'c' }, read, 'R2', 'R2').invocation_policies, read.c)
+  // A save, or a newer read, replaced the awaited id: the stale answer applies nothing.
+  const saved = { access_id: 'c', invocation_policies: [policy('q', 1, 'once')] }
+  assert.deepEqual(applyReadIfReading(saved, read, 'R2', 'R1'), saved)
+  // The Card awaits no read (saved and forgotten): unchanged.
+  assert.deepEqual(applyReadIfReading(saved, read, undefined, 'R1'), saved)
 })
