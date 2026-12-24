@@ -12,6 +12,7 @@ BUNDLE_ROOT = Path(__file__).resolve().parents[1]
 _name, _entrypoint = load_dynamic_module_for_path(BUNDLE_ROOT / "entrypoint.py")
 launch_profile_change = _entrypoint.launch_profile_change
 worker_profile_projection = sys.modules[launch_profile_change.__module__].worker_profile_projection
+launch_profile_within = _entrypoint.launch_profile_within
 
 GRANT = "work:relay"
 BOARD = "*/api/bundles/*/problem-board/public/mcp/problem_board*"
@@ -128,3 +129,90 @@ def test_a_new_operation_outside_her_profile_and_regrouping_keep_her_consent():
     row["tools"]["worker.publish"]["group"] = "Publishing"
     row["label"] = "The board"
     assert launch_profile_change(saved=saved, active=active, resource=BOARD, permissions=[GRANT]) == {}
+
+
+def _within(saved, active, permissions=(GRANT,)):
+    return launch_profile_within(saved=saved, active=active, resource=BOARD, permissions=list(permissions))
+
+
+def _changed(connections: dict, change) -> dict:
+    changed = copy.deepcopy(connections)
+    oauth = changed["delegated_credentials"]["oauth"]
+    change(oauth["resources"][0], {item["grant"]: item for item in oauth["capabilities"]})
+    return changed
+
+
+def _operations(within) -> list:
+    return within["resource_operations"][BOARD]
+
+
+def test_an_unchanged_catalog_leaves_everything_that_was_approved():
+    within = _within(_connections(), _connections(description="Reworded"))
+    assert within == {"resource_operations": {BOARD: ["project.agent.control", "worker.publish"]},
+                      "resource_grants": {BOARD: [GRANT]}, "named_service_operations": {}}
+
+
+def test_a_new_operation_is_left_out_also_when_it_needs_only_an_approved_grant():
+    def add(row, _):
+        row["tools"]["artifact.delete"] = {"label": "Delete", "grants": [GRANT]}
+        row["authorization_profiles"]["worker"]["operations"].append("artifact.delete")
+
+    assert _within(_connections(), _changed(_connections(), add)) == _within(_connections(), _connections())
+
+
+def test_a_profile_that_names_every_operation_is_read_as_it_was_when_approved():
+    def add(row, _):
+        row["tools"]["artifact.delete"] = {"label": "Delete", "grants": [GRANT]}
+
+    saved = _connections(operations=("*",))
+    within = _within(saved, _changed(saved, add), permissions=(GRANT, "work:coordinate"))
+    assert _operations(within) == ["assignment.assign", "project.agent.control", "worker.publish"]
+
+
+def test_a_removed_operation_is_left_out_and_the_rest_stays():
+    active = _connections(operations=("worker.publish",))
+    assert _operations(_within(_connections(), active)) == ["worker.publish"]
+
+
+def test_an_operation_that_needs_a_grant_nobody_approved_is_left_out():
+    within = _within(_connections(), _connections(control_grants=(GRANT, "work:coordinate")))
+    assert _operations(within) == ["worker.publish"]
+    assert within["resource_grants"] == {BOARD: [GRANT]}
+
+
+def test_a_grant_that_means_something_else_now_takes_its_operations_with_it():
+    saved = _connections(operations=("worker.publish", "assignment.assign"))
+    active = _changed(saved, lambda _, capabilities: capabilities["work:coordinate"].update(delegable_roles=["admin"]))
+    within = _within(saved, active, permissions=(GRANT, "work:coordinate"))
+    assert _operations(within) == ["worker.publish"] and within["resource_grants"] == {BOARD: [GRANT]}
+
+
+def test_a_grant_that_only_its_application_sets_now_is_left_out():
+    saved = _connections(operations=("worker.publish", "assignment.assign"))
+    active = _changed(saved, lambda row, _: row.update(managed_grants=["work:coordinate"]))
+    assert _operations(_within(saved, active, permissions=(GRANT, "work:coordinate"))) == ["worker.publish"]
+
+
+def test_only_what_the_person_approved_counts_not_what_the_saved_catalog_offered():
+    saved = _connections(operations=("worker.publish", "assignment.assign"))
+    assert _operations(_within(saved, saved, permissions=(GRANT,))) == ["worker.publish"]
+
+
+def test_nothing_stands_when_it_cannot_be_told_or_nothing_remains():
+    good = _connections()
+    assert _within(None, good) is None
+    assert _within(_changed(good, lambda row, _: row.pop("authorization_profiles")), good) is None
+    assert _within(good, _changed(good, lambda row, _: row.pop("authorization_profiles"))) is None
+    assert _within(good, _connections(operations=("assignment.assign",))) is None
+    assert _within(good, good, permissions=()) is None
+    for field, value in (("entry_bound", True), ("admin_only", True), ("identity_scope", "family")):
+        assert _within(good, _with_row(good, **{field: value})) is None, field
+
+
+def test_a_grant_added_to_the_row_reaches_no_operation_that_names_none_of_its_own():
+    """An operation without grants of its own takes the row's; a wider row makes it need more than was approved."""
+    saved = _changed(_connections(operations=("worker.publish", "project.agent.control")),
+                     lambda row, _: (row["tools"]["worker.publish"].pop("grants"), row.update(grants=[GRANT]),
+                                     row["tools"].pop("assignment.assign")))
+    active = _changed(saved, lambda row, _: row.update(grants=[GRANT, "work:coordinate"]))
+    assert _operations(_within(saved, active)) == ["project.agent.control"]

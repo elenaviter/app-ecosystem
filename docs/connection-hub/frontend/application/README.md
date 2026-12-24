@@ -379,6 +379,26 @@ project host asks for a decision for a specific machine, runtime account, and
 action. Connection Hub checks the latest consent and the owner's live project
 Cards. The coordinator uses its own Card.
 
+**The consent stands until the person withdraws it or it expires.** It covers
+what they approved, as the catalog version they approved it under described it.
+When the catalog changes later, a start goes on and nobody is asked again:
+
+| What changed since the approval | What the new Card gets |
+| --- | --- |
+| Only wording or grouping | everything that was approved |
+| An operation or grant was added to the profile | everything that was approved; the new one is left out |
+| One was removed | the rest |
+| One is defined differently: it needs a grant nobody approved, or its grant means something else now | the rest |
+
+Connection Hub names the approved rights that still stand, and the platform
+keeps the new Card within them. The start is refused with
+`consent_catalog_changed`, naming the change, when the saved catalog version
+can't be read back, when nothing of the approval is left, when the terms of the
+whole resource changed (`entry_bound`, `admin_only`, `identity_scope` and every
+field that isn't compared right by right), or when the platform under the app
+is an older one that can't keep a Card within a limit. A person who saves the
+consent again approves the profile as it is then.
+
 ## Surfaces
 
 - `named_service` (operations) — the whole `connections` contract.
