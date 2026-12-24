@@ -725,7 +725,7 @@ function RevokeScript({ item }: { item: DelegatedAccessRecord }) {
               <ScriptBlock
                 title="Prolong the credential"
                 script={renewCommand('prolong')}
-                note={'Extends the credential the client holds, while it has not ended. Nothing on the client changes. It then stays while the client uses it. With "ttl_seconds" (7 days at most) the access ends at that time, even while the client uses it.'}
+                note={'Extends the credential the client holds, while it has not ended. Nothing on the client changes. It then stays while the client uses it. With "ttl_seconds" (7 days at most) the access ends at that time, even while the client uses it; an installation that can\'t hold such an end refuses it.'}
               />
             ) : null}
             <ScriptBlock

@@ -14217,6 +14217,19 @@ class AutomationAccessService:
                     else "An agent's credential renews itself the next time the agent is granted from the chat."
                 ),
             }
+        coordinated = getattr(self, "_card_coordinator", None) is not None
+        if chosen and not coordinated:
+            # Only the coordinated write fixes an end. Without it the client's next renewal would move the end on, so the
+            # person would be told a date that doesn't hold.
+            return {
+                "ok": False,
+                "error": "delegated_access_chosen_end_unsupported",
+                "status": 409,
+                "message": (
+                    "This installation can't end an access at a chosen time: the client's next renewal would move it on. "
+                    "Switch on connections.card_transactions.enabled, or prolong without ttl_seconds."
+                ),
+            }
         # The precondition read applies the shared Card fence, so a Card with
         # an unresolved transaction is refused BEFORE the credential's life is
         # extended (W580 finding 1). A stage that lands after this read and
@@ -14243,7 +14256,6 @@ class AutomationAccessService:
             expires_at=new_expires_at,
             provenance=provenance,
         )
-        coordinated = getattr(self, "_card_coordinator", None) is not None
         if coordinated:
             # Ops 13:19: a credential that has already ended is refused, Card
             # unchanged, exactly as before routing. The check is read-only and
