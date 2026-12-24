@@ -36,7 +36,6 @@ KNOWN: dict[str, int] = {
     f"{CARDS}/agent_lifecycle_plan.py": 1,
     f"{CARDS}/cards/save_preview.py": 11,
     f"{CARDS}/controls/project_mcp_family.py": 1,
-    f"{CARDS}/legacy_binding_repair.py": 1,
 }
 
 
