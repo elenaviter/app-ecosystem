@@ -156,7 +156,8 @@ def _stamp(original: CardAuthority, candidate: CardAuthority, *, kind: str,
 async def _profile_candidate(host: Any, *, original: CardAuthority, active: Any,
                              decision: ProjectAuthorizationDecision, profile: str,
                              resource: str, given: Sequence[str] = (), keep_current: bool = False) -> CardAuthority:
-    if profile not in {"worker", "coordinator"} or not _text(resource):
+    # Any profile the resource itself declares, by its exact name; one it does not declare is refused below.
+    if not _text(profile) or profile != profile.lower() or not _text(resource):
         raise _refuse("agent_plan_profile_invalid")
     if active is None:
         raise _refuse("agent_plan_catalog_unavailable")

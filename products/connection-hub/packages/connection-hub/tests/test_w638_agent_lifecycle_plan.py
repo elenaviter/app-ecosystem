@@ -259,6 +259,16 @@ async def test_a_card_from_which_all_of_the_profile_was_taken_off_is_refused_not
 
 
 @pytest.mark.asyncio
+async def test_a_host_may_name_any_profile_its_resource_declares_and_no_other():
+    assert await _apply([READ], ("work:observe",), profile="planner", keep_current=True) \
+        == ({READ, ASSIGN}, {"observe", "coordinate"})
+    for profile, code in (("unknown", "agent_plan_profile_not_declared"), ("Planner", "agent_plan_profile_invalid"),
+                          ("", "agent_plan_profile_invalid"), (None, "agent_plan_profile_invalid")):
+        with pytest.raises(DecisionRefused, match=code):
+            await _apply([READ], ("work:observe",), profile=profile)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("options", [{"keep_current": False}, {"keep_current": 1}, {"given_operations": "x"},
                                      {"given_operations": [READ, READ]}, {"given_operations": [" x"]},
                                      {"given_operations": [1]}, {"given_operations": ["x"] * 2000}])

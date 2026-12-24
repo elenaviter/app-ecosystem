@@ -56,6 +56,11 @@ BOARD_CONNECTIONS = {
                             "label": "Coordinator",
                             "operations": ["*"],
                         },
+                        "planner": {
+                            "scope": "work:profile:planner",
+                            "label": "Planner",
+                            "operations": ["project.plan.item", "assignment.assign"],
+                        },
                     },
                 },
             ],
@@ -126,7 +131,7 @@ async def test_an_undeclared_profile_is_refused_naming_the_declared_ones():
         "error": "delegated_access_profile_not_declared",
         "status": 409,
         "profile": "admin",
-        "available_profiles": ["coordinator", "worker"],
+        "available_profiles": ["coordinator", "planner", "worker"],
     }
 
 
