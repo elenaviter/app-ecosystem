@@ -95,8 +95,8 @@ async function operationCsrfToken(operation: string, headers: Headers): Promise<
     parsed = {};
   }
   if (!response.ok) {
-    const detail = parsed.detail ? String(parsed.detail) : text || response.statusText;
-    throw new Error(detail || `CSRF preparation failed: ${response.status}`);
+    // The first request of a guarded action: a person without the right is refused here, before the action itself.
+    throw new Error(errorDetail(parsed, text || response.statusText) || `CSRF preparation failed: ${response.status}`);
   }
   if (!parsed.csrf_required) return '';
   const token = String(parsed.csrf_token || '').trim();
