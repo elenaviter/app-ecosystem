@@ -5,6 +5,7 @@ import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 
 import { setConnectionsCallOperation } from '../../src/api/client'
+import { noInvocationPolicies } from './invocation-policies'
 import { store } from '../../src/app/store'
 import { DelegatedAccessPanel } from '../../src/features/delegatedAccess/DelegatedAccessPanel'
 import { loadDelegatedAccess } from '../../src/features/delegatedAccess/delegatedAccessSlice'
@@ -83,6 +84,7 @@ try {
 const remember = () => { try { sessionStorage.setItem('w34-calls', JSON.stringify(calls)) } catch { /* ignore */ } }
 
 setConnectionsCallOperation(async (_method, operation, data) => {
+  if (operation === 'delegated_invocation_policies_read') return noInvocationPolicies(data)
   calls.push({ operation, data: JSON.parse(JSON.stringify(data || {})) })
   remember()
   if (operation === 'delegated_access_list') {

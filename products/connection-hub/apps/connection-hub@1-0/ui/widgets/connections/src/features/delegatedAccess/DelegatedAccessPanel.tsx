@@ -168,6 +168,8 @@ import {
   restoreFocusedCard,
   retireControlReads,
   loadDelegatedAccess,
+  readInvocationPolicies,
+  retryPolicyReads,
   renewDelegatedAccess,
   revokeDelegatedAccess,
   updateAgentCapabilitySelection,
@@ -229,6 +231,7 @@ import {
 import { cardDetailFacts, cardFaceTitle, cardKindWord, type CardDetailFact } from './cardFace';
 import { callerEditNote, cardOwnerView, controlIssuerLabel, isPersonIssuer, personControlCardHolder, personControlCardTitle, providerAccountsSummary, readableCardLabel } from './cardLabels';
 import { detailedCardOffersEdit } from './cardActions';
+import { policiesToRead, policiesUnreadReason } from './invocationPolicyReads';
 import {
   delegatedAccessRevokePayload,
   isRevokeLookAgain,
@@ -1306,6 +1309,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     loading: delegatedAccessLoading,
     catalogLoaded,
     loadRequestId: delegatedAccessLoadId,
+    policyReads,
     busy,
     error: delegatedAccessError,
   } = useAppSelector((s) => s.delegatedAccess);
@@ -2309,6 +2313,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     () => resolvePendingOuterCapability(pendingGrant, resources),
     [pendingGrant, resources],
   );
+  const policiesUnread = (record: DelegatedAccessRecord): string => policiesUnreadReason(
+    record.access_id, items, policyReads,
+  );
   const pendingExistingRecords = pendingGrant
     ? items.filter((record) => (record.client_id || '') === pendingGrant.clientId)
     : [];
@@ -2333,6 +2340,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const pendingOnceUsed = Boolean(pendingGrant?.outerOperation) && pendingExistingRecords.some((record) => (
     onceUsedUp(record.invocation_policies, pendingGrant?.resource || '', pendingGrant?.outerOperation || '')
   ));
+  const pendingPoliciesUnread = pendingExistingRecords.some((record) => Boolean(policiesUnread(record)));
   const pendingOperationAlreadyGranted = Boolean(
     pendingGrant?.outerOperation
       ? pendingExistingRecords.some((record) => (
@@ -3754,13 +3762,18 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     );
   };
 
+  /** Why Save is closed on this Card: it is not this person's to change, or its policies are not read yet. */
+  const saveBlockedReason = (item: DelegatedAccessRecord): string => (
+    cardSaveBlockedReason(item, focusedViewer) || policiesUnread(item)
+  );
+
   const saveEdit = async (item: DelegatedAccessRecord, revokeUnselected = false) => {
     // W587: a stale edit is refused here; no request leaves the browser.
     if (staleEdit(editBaseRevision.current, item.card_revision, editRefusedStale)) {
       setEditActionError(STALE_EDIT_MESSAGE);
       return;
     }
-    const readOnlyReason = cardSaveBlockedReason(item, focusedViewer);
+    const readOnlyReason = saveBlockedReason(item);
     if (readOnlyReason) {
       setEditActionError(readOnlyReason);
       return;
@@ -4491,7 +4504,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                     <small>{pendingOuterCapability.operation.description}</small>
                   ) : null}
                   <small>
-                    <PendingStatus status={pendingSelectionStatus(
+                    <PendingStatus status={pendingPoliciesUnread ? null : pendingSelectionStatus(
                       pendingOperationAlreadyGranted,
                       pendingOperationSelected,
                       true,
@@ -5137,7 +5150,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                         operation={operation.name}
                         policy={policy}
                         draftMode={editInvocationModes[`${resource}:${operation.name}`]}
-                        busy={busy}
+                        busy={busy || Boolean(policiesUnread(item))}
                         onceDisabled={isBroadSecretResource(resource)}
                         // W872 (operator, 2026-10-15): a click changes only the draft; Save sends it.
                         onSet={(mode) => setEditInvocationModes((current) => ({
@@ -5605,6 +5618,14 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       </Field>
     );
   };
+  const renderPoliciesUnread = (item: DelegatedAccessRecord) => (
+    <small role="status">
+      {policiesUnread(item)}
+      {policyReads[item.access_id] === 'failed' ? (
+        <>{' '}<button type="button" className="inline-more" onClick={() => dispatch(retryPolicyReads())}>Try again</button></>
+      ) : null}
+    </small>
+  );
   const linkedControlCard = (item: DelegatedAccessRecord) => (
     item.control_card || item.project_control
   );
@@ -6299,6 +6320,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                 )).join('; ')}
               </div>
             ) : null}
+            {policiesUnread(record) ? <div className="notice">{renderPoliciesUnread(record)}</div> : null}
             {editSaveNotice && !editActionError ? (
               <div className="notice" role="status">{editSaveNotice}</div>
             ) : null}
@@ -6330,10 +6352,10 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
               disabled={busy
                 || problems.length > 0
                 || staleEdit(editBaseRevision.current, record.card_revision, editRefusedStale)
-                || Boolean(cardSaveBlockedReason(record, focusedViewer))
+                || Boolean(saveBlockedReason(record))
                 || (residentCapabilityCard && !residentCapabilityAuthority)
                 || (descriptorCapabilityControl && !descriptorCapabilityAuthority)}
-              title={cardSaveBlockedReason(record, focusedViewer) || problemText || undefined}
+              title={saveBlockedReason(record) || problemText || undefined}
               onClick={() => saveEdit(record)}
             >
               Save
@@ -6345,7 +6367,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                 disabled={busy
                   || problems.length > 0
                   || staleEdit(editBaseRevision.current, record.card_revision, editRefusedStale)
-                  || Boolean(cardSaveBlockedReason(record, focusedViewer))
+                  || Boolean(saveBlockedReason(record))
                   || !residentCapabilityAuthority}
                 title="Save, and withdraw every unticked permission from all of this agent's conversations"
                 onClick={() => setConfirmRevokeUnselected(record)}
@@ -6422,7 +6444,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                                       <small>None selected on these resources.</small>
                                     </Field>
                                   )}
-                                  {invocationPolicyRows(authority).length ? (
+                                  {policiesUnread(item) ? (
+                            <Field label="Invocation">{renderPoliciesUnread(item)}</Field>
+                          ) : invocationPolicyRows(authority).length ? (
                                     <Field label="Invocation">
                                       <FoldedChipRow entries={invocationPolicyRows(authority)} />
                                     </Field>
@@ -6493,8 +6517,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                                   <button
       className="btn"
       type="button"
-      disabled={busy || editSaveProblems(item).length > 0 || Boolean(cardSaveBlockedReason(item, focusedViewer))}
-      title={cardSaveBlockedReason(item, focusedViewer) || editSaveProblems(item)
+      disabled={busy || editSaveProblems(item).length > 0 || Boolean(saveBlockedReason(item))}
+      title={saveBlockedReason(item) || editSaveProblems(item)
         .map((problem) => saveProblemText(problem, (resource) => editResourceTitle(item, resource)))
         .join(' ') || undefined}
       onClick={() => saveEdit(item)}
@@ -6636,7 +6660,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                               <small>None selected on these resources.</small>
                             )}
                           </Field>
-                          {invocationPolicyRows(authority).length ? (
+                          {policiesUnread(item) ? (
+                            <Field label="Invocation">{renderPoliciesUnread(item)}</Field>
+                          ) : invocationPolicyRows(authority).length ? (
                             <Field label="Invocation">
                               <FoldedChipRow entries={invocationPolicyRows(authority)} />
                             </Field>
@@ -6717,8 +6743,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                           <button
       className="btn"
       type="button"
-      disabled={busy || editSaveProblems(item).length > 0 || Boolean(cardSaveBlockedReason(item, focusedViewer))}
-      title={cardSaveBlockedReason(item, focusedViewer) || editSaveProblems(item)
+      disabled={busy || editSaveProblems(item).length > 0 || Boolean(saveBlockedReason(item))}
+      title={saveBlockedReason(item) || editSaveProblems(item)
         .map((problem) => saveProblemText(problem, (resource) => editResourceTitle(item, resource)))
         .join(' ') || undefined}
       onClick={() => saveEdit(item)}
@@ -7136,6 +7162,19 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       }]} />
     );
   }
+  // How often each operation may run is read for the Cards on screen only: the open one, or the detailed list's.
+  const shownAccessIds = new Set([
+    ...pendingExistingRecords.map((record) => record.access_id),
+    ...(editingRecord || viewRecord
+      ? [editingRecord, viewRecord].flatMap((record) => (record ? [record.access_id] : []))
+      : compactList ? [] : [...agentEntries.flatMap(([, records]) => records), ...otherItems]
+        .map((record) => record.access_id)),
+  ]);
+  const policyIdsDue = policiesToRead(items, shownAccessIds, policyReads).join(',');
+  useEffect(() => {
+    if (policyIdsDue) void dispatch(readInvocationPolicies(policyIdsDue.split(',')));
+  }, [dispatch, policyIdsDue]);
+
   return (
     <>
       {issuedTokenPanel}

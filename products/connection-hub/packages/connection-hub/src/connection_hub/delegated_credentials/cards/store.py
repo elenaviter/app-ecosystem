@@ -315,6 +315,41 @@ class BundleStorageDelegatedCardStore:
         of refusing while the coordinator's decision or its effects are outstanding.
         """
         payload = await self.read_pointer_document(subject_hash=subject_hash, access_id=access_id)
+        return await self._resolve_pointer_document(
+            payload, subject_hash=subject_hash, access_id=access_id, consult_decision=consult_decision)
+
+    async def read_listed_pointers(
+        self, *, subject_hash: str, access_ids: list[str]
+    ) -> dict[str, CardCurrentPointer | None]:
+        """The committed pointer of each of one owner's Cards, for a listing (``consult_decision=False``).
+
+        Where the pointers are database rows, one query reads them all; a Card without a row still reads its
+        file. An operation that holds Card locks reads Card by Card, because each such read is recorded or
+        claims its row.
+        """
+        from ...concurrency import bounded_gather
+        from .locks import current_lock_session
+        from .pointer_authority import ABSENT_POINTER
+
+        documents: dict[str, dict] = {}
+        read_all = getattr(self.card_rows, "read_owner_pointers", None)
+        if read_all is not None and current_lock_session() is None:
+            documents = await read_all(subject_hash=subject_hash)
+
+        async def one(access_id: str) -> CardCurrentPointer | None:
+            document = documents.get(access_id)
+            if document is None:
+                return await self.read_current(subject_hash=subject_hash, access_id=access_id,
+                                               consult_decision=False)
+            return await self._resolve_pointer_document(
+                None if document == ABSENT_POINTER else document,
+                subject_hash=subject_hash, access_id=access_id, consult_decision=False)
+
+        return dict(zip(access_ids, await bounded_gather([one(access_id) for access_id in access_ids])))
+
+    async def _resolve_pointer_document(
+        self, payload: dict | None, *, subject_hash: str, access_id: str, consult_decision: bool
+    ) -> CardCurrentPointer | None:
         if payload is None:
             return None
         # Old readers reject this schema. New readers resolve staged pointers
@@ -347,26 +382,39 @@ class BundleStorageDelegatedCardStore:
     async def _read_revision_payload(
         self, *, subject_hash: str, access_id: str, revision_name: str
     ) -> dict | None:
+        # The check comes first: a rollback removes a staged file before its marker, so a file read before the
+        # check could pass it. Only a pointer that names the revision allows the other order.
         if not await self._revision_is_committed(subject_hash=subject_hash, access_id=access_id,
                                                 revision_name=revision_name):
             return None
-        payload = await read_json_or_none(
-            self.revision_path(
-                subject_hash=subject_hash, access_id=access_id, revision_name=revision_name
-            )
-        )
-        if isinstance(payload, dict):
-            payload.pop(VERSION_RECORD_KEY, None)  # W661: who and when beside the Card value, never in it
-        return payload
+        return self._card_value(await self._read_revision_document(
+            subject_hash=subject_hash, access_id=access_id, revision_name=revision_name))
+
+    async def _read_revision_document(self, *, subject_hash: str, access_id: str, revision_name: str) -> Any:
+        """The revision file as written, its version record included. It never changes once written, so a reader
+        that needs the record and the Card value reads it once."""
+        return await read_json_or_none(
+            self.revision_path(subject_hash=subject_hash, access_id=access_id, revision_name=revision_name))
+
+    @staticmethod
+    def _card_value(document: Any) -> Any:
+        if isinstance(document, dict):
+            document.pop(VERSION_RECORD_KEY, None)  # W661: who and when beside the Card value, never in it
+        return document
+
+    @staticmethod
+    def _version_record(document: Any) -> dict | None:
+        record = document.get(VERSION_RECORD_KEY) if isinstance(document, dict) else None
+        return dict(record) if isinstance(record, dict) else None
 
     async def read_version_record(self, *, subject_hash: str, access_id: str, revision_name: str) -> dict | None:
         """W661: the version's own record {txn, actor, at, catalog, binding}; one direct read, None if absent."""
-        payload = await read_json_or_none(
-            self.revision_path(subject_hash=subject_hash, access_id=access_id, revision_name=revision_name))
-        record = payload.get(VERSION_RECORD_KEY) if isinstance(payload, dict) else None
-        return dict(record) if isinstance(record, dict) else None
+        return self._version_record(await self._read_revision_document(
+            subject_hash=subject_hash, access_id=access_id, revision_name=revision_name))
 
-    async def _revision_is_committed(self, *, subject_hash: str, access_id: str, revision_name: str) -> bool:
+    async def _revision_is_committed(self, *, subject_hash: str, access_id: str, revision_name: str,
+                                     document: Any = None) -> bool:
+        """``document`` is the revision file when the caller has already read it."""
         path = self.revision_path(subject_hash=subject_hash, access_id=access_id, revision_name=revision_name)
         update_marker = await read_json_or_none(path.with_suffix(".issuer-update.json"))
         if update_marker is not None:
@@ -388,8 +436,8 @@ class BundleStorageDelegatedCardStore:
         if version_marker is None:
             # W756: the old publisher removed sidecars before its effects.
             # The immutable record still binds this version to that transaction.
-            record = await self.read_version_record(subject_hash=subject_hash, access_id=access_id,
-                                                    revision_name=revision_name)
+            record = self._version_record(document) if document is not None else await self.read_version_record(
+                subject_hash=subject_hash, access_id=access_id, revision_name=revision_name)
             if record is not None and record.get("txn"):
                 version_marker = {"txn": record["txn"]}
         if version_marker is not None:
@@ -419,34 +467,40 @@ class BundleStorageDelegatedCardStore:
         return receipt["state"] == "committed"
 
     async def assert_current_version_readable(self, *, subject_hash: str, access_id: str,
-                                              current: Any = None) -> None:
+                                              current: Any = None, record: Any = None) -> None:
         """The durable CardVersion serving fence, also used by cache hits."""
         from .transaction_store import assert_current_version_readable
         await assert_current_version_readable(self, subject_hash=subject_hash, access_id=access_id,
-                                              current=current)
+                                              current=current, record=record)
 
     async def read_current_authority(
-        self, *, subject_hash: str, access_id: str, consult_decision: bool = True
+        self, *, subject_hash: str, access_id: str, consult_decision: bool = True,
+        pointer: CardCurrentPointer | None = None,
     ) -> tuple[CardCurrentPointer, CardAuthority] | None:
         """The latest committed revision, with its pointer's hash verified.
 
         ``None`` means the card is confirmed absent. A pointer that names a
         missing or altered revision raises: that is corruption, not absence.
+        ``pointer`` is the committed pointer when a listing has just read it.
         """
-        pointer = await self.read_current(
-            subject_hash=subject_hash, access_id=access_id, consult_decision=consult_decision
-        )
+        if pointer is None:
+            pointer = await self.read_current(
+                subject_hash=subject_hash, access_id=access_id, consult_decision=consult_decision
+            )
         if pointer is None:
             return None
+        # One read of the revision file serves the version fence, the commit check and the Card value. The
+        # committed pointer names this revision and its hash, so the file cannot be a version rolled back since.
+        document = await self._read_revision_document(
+            subject_hash=subject_hash, access_id=access_id, revision_name=pointer.revision_name)
         await self.assert_current_version_readable(subject_hash=subject_hash, access_id=access_id,
-                                                  current=pointer)
-        payload = await self._read_revision_payload(
-            subject_hash=subject_hash,
-            access_id=access_id,
-            revision_name=pointer.revision_name,
-        )
-        if payload is None:
+                                                  current=pointer,
+                                                  record=self._version_record(document) or {})
+        if document is None or not await self._revision_is_committed(
+                subject_hash=subject_hash, access_id=access_id, revision_name=pointer.revision_name,
+                document=document):
             raise CardStorageError("current_revision_missing")
+        payload = self._card_value(document)
         # Verify the immutable object exactly as it was written. A v1 reader
         # projects flat operations into the v2 in-memory map, which must not
         # change the hash used by its already-committed current pointer.

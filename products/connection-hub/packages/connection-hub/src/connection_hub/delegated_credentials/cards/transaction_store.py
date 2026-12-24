@@ -1693,11 +1693,12 @@ async def _finish_published(store: Any, marker: dict[str, Any], run_effect: Any)
     _fsync_directory(card_version_marker_path(store, marker["txn"]).parent)
 
 
-async def _current_txn(store: Any, current: Any, *, subject_hash: str, access_id: str) -> str:
-    """The card-version txn that wrote the current version: its record, else its sidecar; "" for older writers."""
-    record = await store.read_version_record(subject_hash=subject_hash, access_id=access_id,
-                                             revision_name=current.revision_name) \
-        if hasattr(store, "read_version_record") else None
+async def _current_txn(store: Any, current: Any, *, subject_hash: str, access_id: str, record: Any = None) -> str:
+    """The card-version txn that wrote the current version: its record, else its sidecar; "" for older writers.
+    ``record`` is that version's record when the caller has already read it."""
+    if record is None and hasattr(store, "read_version_record"):
+        record = await store.read_version_record(subject_hash=subject_hash, access_id=access_id,
+                                                 revision_name=current.revision_name)
     if record and type(record.get("txn")) is str:
         return record["txn"]
     sidecar = await read_json_or_none(card_version_revision_marker_path(
@@ -1706,7 +1707,7 @@ async def _current_txn(store: Any, current: Any, *, subject_hash: str, access_id
 
 
 async def assert_current_version_readable(store: Any, *, subject_hash: str, access_id: str,
-                                         current: Any = None) -> None:
+                                         current: Any = None, record: Any = None) -> None:
     """One current/version/marker lookup, no history scan or decision-port call.
 
     The immutable version record covers older publishers that removed the
@@ -1717,7 +1718,7 @@ async def assert_current_version_readable(store: Any, *, subject_hash: str, acce
         current = await store.read_current(subject_hash=subject_hash, access_id=access_id)
     if current is None:
         return
-    txn = await _current_txn(store, current, subject_hash=subject_hash, access_id=access_id)
+    txn = await _current_txn(store, current, subject_hash=subject_hash, access_id=access_id, record=record)
     if not txn:
         return
     marker = await read_card_version_marker(store, txn)

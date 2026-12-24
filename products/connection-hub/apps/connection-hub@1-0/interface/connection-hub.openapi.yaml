@@ -956,6 +956,26 @@ paths:
         "200":
           description: One decision per requested operation, in order, or a named refusal of the whole list.
 
+  /bundles/{tenant}/{project}/{bundle_id}/operations/delegated_invocation_policies_read:
+    post:
+      tags: [Delegated Access]
+      summary: Read the once-or-always policies of up to 50 of the signed-in person's Cards.
+      operationId: delegated_invocation_policies_read
+      x-kdcube-result-alias: delegated_invocation_policies_read
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DelegatedInvocationPoliciesReadEnvelope"
+      responses:
+        "200":
+          description: The policies of each named Card by access id; a Card of another person answers with none.
+
   /bundles/{tenant}/{project}/{bundle_id}/operations/delegated_invocation_policy_set:
     post:
       tags: [Delegated Access]
@@ -2012,6 +2032,20 @@ components:
                   uniqueItems: true
                 request_resource: { type: string }
                 surface: { type: string, default: application }
+    DelegatedInvocationPoliciesReadEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              required: [access_ids]
+              properties:
+                access_ids:
+                  type: array
+                  maxItems: 50
+                  items: { type: string }
     DelegatedInvocationPolicyEnvelope:
       allOf:
         - $ref: "#/components/schemas/Envelope"
