@@ -34,8 +34,9 @@ closes the gate.
 Which application Controls are a project's own is the deployment's to say too:
 ``connections.delegated_credentials.project_reference_prefix`` is how the
 project host's references begin. Another application's Control then folds like
-any other. Without that setting the Hub knows of no other application, and the
-stricter reading holds: every application Control is read as a project's own.
+any other. Without that setting the Hub knows of no other application, and
+every application Control is read as a project's own. A switch that says off is
+obeyed on any application's Control, so a mistyped setting never lifts one.
 """
 
 from __future__ import annotations
@@ -185,6 +186,12 @@ class ProjectFamilyPolicy:
 NO_PROJECT_FAMILIES = ProjectFamilyPolicy()
 
 
+def _says_off(control: CardAuthority) -> bool:
+    """A switch is written on this Control and isn't on."""
+    properties = dict(control.properties or {})
+    return any(properties.get(name) not in (None, FAMILY_ON) for _kind, _family, name in FAMILY_SWITCHES)
+
+
 def _is_project_control(control: CardAuthority, project_ref: str, reference_prefix: str) -> bool:
     if control.issuer_kind != _PROJECT_CONTROL_ISSUER_KIND or str(control.issuer_ref or "") != project_ref:
         return False
@@ -223,7 +230,7 @@ def project_family_gate(card: CardAuthority, dependencies: tuple[CardAuthority, 
     ``switch_property`` names the project Control property of one family's
     switch (``external_mcp_family`` by default, ``a2a_family`` for A2A).
     ``project_families`` says whose application Controls are a project's own;
-    without it all of them are.
+    without it all of them are, and so is each chain on which a switch says off.
 
     Validated chains: agent -> P, and My -> C -> P (C a project-person Control
     bound to P). Edge checks of the full hierarchy still run separately.
@@ -233,6 +240,8 @@ def project_family_gate(card: CardAuthority, dependencies: tuple[CardAuthority, 
     )
 
     prefix = project_families.project_reference_prefix if project_families is not None else ""
+    if any(_says_off(control) for control in dependencies):
+        prefix = ""  # An "off" holds whoever's Control says it: a mistyped prefix takes none out of force.
     if len(dependencies) == 1:
         if not _binds_project_control(card, dependencies[0], prefix):
             return None

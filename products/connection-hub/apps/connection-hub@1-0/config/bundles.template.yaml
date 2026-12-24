@@ -201,7 +201,9 @@ bundles:
           # project's switch stays closed.
           # How the references of your project host's projects begin. Another
           # application's Controls then keep folding like any other. Empty:
-          # every application's Control is read as a project's own (stricter).
+          # every application's Control is read as a project's own. Check it
+          # against a real reference: with a prefix that matches none, a
+          # project's switch that is on lets no connector pass.
           project_reference_prefix: ""
           project_resource_families:
           - id: user_external_mcp

@@ -87,6 +87,24 @@ async def test_unrelated_application_control_keeps_ordinary_and_behavior():
         assert CONNECTOR_A not in (await resolve(caller, [p], families=unnamed)).resource_grants
 
 
+async def test_a_mistyped_prefix_takes_no_switch_that_is_off_out_of_force():
+    mistyped = dataclasses.replace(policy(), project_reference_prefix="work:projct:")
+
+    def holding(switch):
+        return dataclasses.replace(project_control(switch, selection=(CONNECTOR_A,)),
+                                   resource_grants={CONNECTOR_A: ("external_mcp:use",)})
+
+    p = holding("off")
+    assert project_family_gate(agent(p), (p,), project_families=mistyped) is False
+    assert CONNECTOR_A not in (await resolve(agent(p), [p], families=mistyped)).resource_grants
+    # On: the project's own rule isn't found, and a connector its Control doesn't hold stays out.
+    p = project_control("on")
+    assert CONNECTOR_A not in (await resolve(agent(p), [p], families=mistyped)).resource_grants
+    # A person's own "off" under a project that is on.
+    my, c, p, _ = person_chain("on", "off")
+    assert project_family_gate(my, (c, p), project_families=mistyped) is False
+
+
 @pytest.mark.parametrize("prefix", ["", "work:project:"])
 async def test_a_project_s_own_switch_decides_with_and_without_the_named_form(prefix):
     families = dataclasses.replace(policy(), project_reference_prefix=prefix)
