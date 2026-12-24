@@ -126,11 +126,13 @@ def test_the_live_consents_of_several_people_leave_out_the_revoked_the_expired_a
 
 def test_handing_over_the_role_goes_with_a_launch_action():
     assert _scope(actions=["run", "hand_over"]).actions == ("hand_over", "run")
-    with pytest.raises(AgentLaunchConsentError, match="agent_launch_consent_launch_action_required"):
-        _scope(actions=["hand_over"])
+    for alone in (["hand_over"], ["rotate_shared"], ["hand_over", "rotate_shared"]):
+        with pytest.raises(AgentLaunchConsentError, match="agent_launch_consent_launch_action_required"):
+            _scope(actions=alone)
 
 
-def test_the_hand_over_choice_is_kept_beside_the_scope_so_an_older_version_still_reads_every_consent():
+@pytest.mark.parametrize("own", ["hand_over", "rotate_shared"])
+def test_a_choice_of_its_own_is_kept_beside_the_scope_so_an_older_version_still_reads_every_consent(own):
     """W2642: a version from before this action refuses a scope that names it, and with it everyone's in one read."""
     dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
@@ -144,8 +146,8 @@ def test_the_hand_over_choice_is_kept_beside_the_scope_so_an_older_version_still
         try:
             await store.ensure_schema()
             await store.ensure_schema()
-            saved = await store.save(**keys, scope=_scope(actions=["run", "hand_over"]), expected_revision=0)
-            assert saved["scope"]["actions"] == ["hand_over", "run"]
+            saved = await store.save(**keys, scope=_scope(actions=["run", own]), expected_revision=0)
+            assert saved["scope"]["actions"] == sorted(["run", own])
             assert await store.read(**keys) == saved
             assert await store.read_live(project_ref="work:project:one", owner_subjects=["ana"]) == {"ana": saved}
             async with pool.acquire() as connection:
