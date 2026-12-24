@@ -167,7 +167,9 @@ type flowScenario struct {
 	Probe         string         `json:"probe"`
 	Callback      string         `json:"callback"`
 	Existing      bool           `json:"existing"`
-	Succession    bool           `json:"-"`
+	// Away holds, by path, the refusals of a server that is away: a status, and after a colon the wait it names.
+	Away       map[string][]string `json:"away"`
+	Succession bool                `json:"-"`
 }
 
 type flowCase struct {
@@ -203,6 +205,7 @@ type fakeAuthorizationServer struct {
 	scenario flowScenario
 	requests []flowRequest
 	device   []string
+	away     map[string][]string
 	mcp      *fakeMCP
 	// afterRevoke, when set, runs once the revocation is answered (tests of
 	// what follows a revocation).
@@ -221,6 +224,10 @@ func (f *fakeAuthorizationServer) use(scenario flowScenario) {
 	defer f.mu.Unlock()
 	f.scenario = scenario
 	f.requests = nil
+	f.away = map[string][]string{}
+	for path, answers := range scenario.Away {
+		f.away[path] = append([]string(nil), answers...)
+	}
 	f.device = append([]string(nil), scenario.DeviceScript...)
 	if len(f.device) == 0 {
 		f.device = []string{"ok"}
@@ -284,7 +291,21 @@ func (f *fakeAuthorizationServer) serve(w http.ResponseWriter, r *http.Request) 
 	if !(r.URL.Path == "/mcp" && r.Header.Get("Authorization") != "") {
 		f.requests = append(f.requests, record)
 	}
+	refusal := ""
+	if waiting := f.away[r.URL.Path]; len(waiting) > 0 {
+		refusal, f.away[r.URL.Path] = waiting[0], waiting[1:]
+	}
 	f.mu.Unlock()
+	if refusal != "" {
+		status, after, _ := strings.Cut(refusal, ":")
+		if after != "" {
+			w.Header().Set("Retry-After", after)
+		}
+		code, _ := strconv.Atoi(status)
+		w.WriteHeader(code)
+		_, _ = w.Write([]byte("{}"))
+		return
+	}
 	switch r.URL.Path {
 	case "/mcp":
 		if auth := r.Header.Get("Authorization"); auth != "" {
@@ -549,7 +570,9 @@ func runFlowCase(t *testing.T, c flowCase, reconnect bool) {
 		} else {
 			details := map[string]any{}
 			for key, value := range e.Details {
-				details[key] = value
+				if key != "request_id" {
+					details[key] = value
+				}
 			}
 			if !jsonEqual(c.Outcome.Details, fake.normalizeFlow(details)) {
 				t.Errorf("%s: details %v, want %v", c.Name, details, c.Outcome.Details)

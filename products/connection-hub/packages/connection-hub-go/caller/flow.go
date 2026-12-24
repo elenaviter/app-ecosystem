@@ -72,6 +72,7 @@ type browserAuthorization struct {
 	callbackPort                 *int
 	timeout                      time.Duration
 	opener                       BrowserOpener
+	wait                         *signInWait
 }
 
 // authorizeBrowser is BrowserAuthorizationFlow.authorize_discovered: PKCE
@@ -100,7 +101,9 @@ func (c *oauthClient) authorizeBrowser(ctx context.Context, request browserAutho
 	defer callback.Close()
 	registration := request.registration
 	registration.redirectURI = callback.RedirectURI()
-	client, err := c.registerNativeClient(ctx, server, registration)
+	client, err := askPatiently(ctx, request.wait, func() (oauthClientRegistration, error) {
+		return c.registerNativeClient(ctx, server, registration)
+	})
 	if err != nil {
 		return oauthGrant{}, err
 	}
