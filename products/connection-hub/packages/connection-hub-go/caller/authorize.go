@@ -175,6 +175,10 @@ func (s *OAuthProfileSessions) Authorize(ctx context.Context, options AuthorizeO
 		if options.DevicePresenter == nil {
 			return none, authorizationError("oauth_device_authorization_unavailable", "Device authorization is unavailable in this process.")
 		}
+		if options.Succeeds != nil && !located.AuthorizationServer.SupportsDeviceSuccession {
+			// It would read the request as an ordinary sign-in, for a Card that nothing narrows.
+			return none, authorizationError("oauth_succession_unsupported", "The authorization server can't give a Card that takes over from another yet.")
+		}
 		succession, err := s.successionProof(ctx, options.Succeeds, target)
 		if err != nil {
 			return none, err
