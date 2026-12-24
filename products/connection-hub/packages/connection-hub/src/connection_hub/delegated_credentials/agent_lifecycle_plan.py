@@ -19,6 +19,7 @@ from .cards.model import CARD_STATE_ACTIVE, CARD_STATE_REVOKED, CardAuthority, C
 from .cards.store import subject_hash_for
 from .catalog.descriptors import next_resource_acceptance
 from .controls.model import control_card_id_for_issuer
+from .live_grant import EVERY_OPERATION
 from .oauth.consent import requested_card_selection
 from .project_authorization import (
     PROJECT_AGENT_CARD_APPLY_PROFILE, PROJECT_AGENT_CARD_ATTACH, PROJECT_AGENT_CARD_ATTACH_SCOPED,
@@ -68,6 +69,23 @@ _FIELDS = {
     REVOKE_SCOPED_AGENT: _COMMON,
     REMOVE_AGENT: _COMMON,
 }
+# W2955: what a host may add to APPLY_AGENT_PROFILE, so that a new role neither gives back what was taken off the Card
+# nor takes away what it has. Without them the Card's selection becomes the profile, as before.
+#   given_operations: what this Card was given so far. One of them that it no longer holds was taken off, and stays off.
+#   keep_current: true keeps every operation and grant the Card holds now.
+PROFILE_OPTIONS = frozenset({"given_operations", "keep_current"})
+_MAX_GIVEN = 1024
+
+
+def profile_options_valid(update: Mapping[str, Any]) -> bool:
+    """Each option present only on the profile step, and exactly of its form."""
+    if not PROFILE_OPTIONS & set(update):
+        return True
+    given = update.get("given_operations", [])
+    return (update.get("kind") == APPLY_AGENT_PROFILE and update.get("keep_current", True) is True
+            and type(given) is list and len(given) <= _MAX_GIVEN
+            and all(type(name) is str and 0 < len(name) <= 256 and name == name.strip() for name in given)
+            and len(set(given)) == len(given))
 
 
 def _refuse(code: str) -> DecisionRefused:
@@ -138,8 +156,9 @@ def _stamp(original: CardAuthority, candidate: CardAuthority, *, kind: str,
 
 async def _profile_candidate(host: Any, *, original: CardAuthority, active: Any,
                              decision: ProjectAuthorizationDecision, profile: str,
-                             resource: str) -> CardAuthority:
-    if profile not in {"worker", "coordinator"} or not _text(resource):
+                             resource: str, given: Sequence[str] = (), keep_current: bool = False) -> CardAuthority:
+    # Any profile the resource itself declares, by its exact name; one it does not declare is refused below.
+    if not _text(profile) or profile != profile.lower() or not _text(resource):
         raise _refuse("agent_plan_profile_invalid")
     if active is None:
         raise _refuse("agent_plan_catalog_unavailable")
@@ -160,11 +179,24 @@ async def _profile_candidate(host: Any, *, original: CardAuthority, active: Any,
         selected_operations = dict(selection.get("resource_operations") or {})
         if not selected_grants:
             raise _refuse("agent_plan_profile_empty")
-        del grants[key]
-        operations.pop(key, None)
+        held_grants, held = grants.pop(key), operations.pop(key, [])
+        needs = {tool.name: tuple(tool.grants or row.grants) for tool in row.tools}
+        if EVERY_OPERATION in held:
+            # Every operation, as far as the Card's grants reach: by name, or each one would look taken off below.
+            held = [name for name, asks in needs.items() if set(asks) <= set(held_grants)]
+        taken_off = set(given) - set(held)
         for selected_key, values in selected_grants.items():
+            chosen_operations = list(selected_operations.get(selected_key) or ())
+            if taken_off:
+                chosen_operations = [name for name in chosen_operations if name not in taken_off]
+                values = dict.fromkeys(grant for name in chosen_operations for grant in needs.get(name, ()))
+                if not chosen_operations and not (keep_current and held):
+                    raise _refuse("agent_plan_profile_empty")
+            if keep_current:
+                chosen_operations = list(dict.fromkeys([*held, *chosen_operations]))
+                values = dict.fromkeys([*held_grants, *values])
             grants[selected_key] = list(values)
-            operations[selected_key] = list(selected_operations.get(selected_key) or ())
+            operations[selected_key] = chosen_operations
         changed = True
     if not changed:
         raise _refuse("agent_plan_profile_resource_missing")
@@ -208,7 +240,7 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
     has already ended, or, in the same plan, its replacement already bound under P.
     """
     kind = update.get("kind") if isinstance(update, Mapping) else None
-    if (kind not in _FIELDS or set(update) != _FIELDS[kind]
+    if (kind not in _FIELDS or set(update) - PROFILE_OPTIONS != _FIELDS[kind] or not profile_options_valid(update)
             or not isinstance(original, CardAuthority)
             or not isinstance(decision, ProjectAuthorizationDecision)
             or not all(_text(value) for value in (project_ref, actor_subject, request_id))
@@ -290,7 +322,8 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
     else:
         _existing_binding(original, project_ref=project_ref, decision=decision)
         candidate = await _profile_candidate(host, original=original, active=active, decision=decision,
-            profile=update["profile"], resource=update["resource"])
+            profile=update["profile"], resource=update["resource"],
+            given=update.get("given_operations", ()), keep_current=update.get("keep_current", False))
         action = "update"
     candidate = _stamp(original, candidate, kind=kind, actor_subject=actor_subject,
         project_ref=project_ref, request_id=request_id, now=now,
@@ -304,5 +337,5 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
 __all__ = ["AGENT_ATTACH_OPERATION", "AGENT_ATTACH_SCOPED_OPERATION", "AGENT_DETACH_OPERATION",
     "AGENT_PROFILE_OPERATION", "AGENT_REMOVE_OPERATION", "AGENT_REVOKE_REPLACED_OPERATION",
     "AGENT_REVOKE_SCOPED_OPERATION",
-    "AGENT_UPDATE_STEPS", "APPLY_AGENT_PROFILE", "ATTACH_AGENT", "ATTACH_SCOPED_AGENT", "DETACH_AGENT",
-    "REMOVE_AGENT", "REVOKE_REPLACED_AGENT", "REVOKE_SCOPED_AGENT", "build_agent_lifecycle_update"]
+    "AGENT_UPDATE_STEPS", "APPLY_AGENT_PROFILE", "PROFILE_OPTIONS", "ATTACH_AGENT", "ATTACH_SCOPED_AGENT", "DETACH_AGENT",
+    "REMOVE_AGENT", "REVOKE_REPLACED_AGENT", "REVOKE_SCOPED_AGENT", "build_agent_lifecycle_update", "profile_options_valid"]
