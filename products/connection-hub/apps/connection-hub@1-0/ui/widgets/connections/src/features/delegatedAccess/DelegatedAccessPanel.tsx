@@ -827,22 +827,32 @@ function agentMayMore(may: { label: string; actions: readonly string[] }[]): str
   return `It may do ${actions} ${actions === 1 ? 'thing' : 'things'}: ${named}${rest}. Scroll to read them all.`;
 }
 
-/** Whether the element, once mounted, is in view or was scrolled past. */
-function useReached(): [(node: HTMLElement | null) => void, boolean] {
+/** The row of answers at the lower edge, and whether the end of a list above it has come out from behind it. The row's
+ *  real height counts: a message or large text makes it higher. */
+function useAnswerRow(): { row: (node: HTMLElement | null) => void; end: (node: HTMLElement | null) => void; reached: boolean } {
+  const [row, setRow] = useState<HTMLElement | null>(null);
+  const [end, setEnd] = useState<HTMLElement | null>(null);
   const [reached, setReached] = useState(false);
-  const observer = useRef<IntersectionObserver | null>(null);
-  const attach = useCallback((node: HTMLElement | null) => {
-    observer.current?.disconnect();
-    observer.current = null;
-    if (!node) return;
-    // the button row covers the lowest part of the screen, so what lies behind it isn't in view
-    observer.current = new IntersectionObserver((entries) => {
-      const last = entries[entries.length - 1];
-      setReached(last.isIntersecting || last.boundingClientRect.top < 0);
-    }, { rootMargin: '0px 0px -56px 0px' });
-    observer.current.observe(node);
-  }, []);
-  return [attach, reached];
+  useEffect(() => {
+    if (!row) return;
+    let seen: IntersectionObserver | null = null;
+    const measure = () => {
+      const height = Math.ceil(row.getBoundingClientRect().height);
+      row.parentElement?.style.setProperty('--answer-row', `${height}px`);
+      seen?.disconnect();
+      if (!end) return;
+      // The page is often a frame in another page: without `root` the margin would count from the outer window's edge.
+      seen = new IntersectionObserver((entries) => {
+        const last = entries[entries.length - 1];
+        setReached(last.isIntersecting || last.boundingClientRect.top < 0);
+      }, { root: document, rootMargin: `0px 0px -${height}px 0px` });
+      seen.observe(end);
+    };
+    const size = new ResizeObserver(measure);
+    size.observe(row);
+    return () => { size.disconnect(); seen?.disconnect(); };
+  }, [row, end]);
+  return { row: setRow, end: setEnd, reached };
 }
 
 function OAuthCardRequest({ draft }: { draft: OAuthConsentDraft }) {
@@ -2639,7 +2649,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     editInvocationModes,
     editAcceptedOperations,
   });
-  const [agentMayEnd, agentMaySeen] = useReached();
+  const answers = useAnswerRow();
   const editSeedRef = useRef<string>('');
   const [editSeedRevision, setEditSeedRevision] = useState(0);
   const currentSnapshot = editSnapshot();
@@ -7016,6 +7026,14 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       {CONSENT_CATALOG_CHANGED_NOTICE}
     </p>
   ) : null;
+  // On the two short pages these stand with the buttons: whoever presses Approve sees at once what came of it.
+  const answerNotes = (
+    <>
+      {catalogChangedNote}
+      {oauthDraftError ? <p className="error" role="alert">{oauthDraftError}</p> : null}
+      {approveWaitNote}
+    </>
+  );
   const deviceNotice = oauthDraft?.device_authorization
     ? <DeviceLoginNotice code={oauthDraft.device_authorization.user_code} /> : null;
   const createPane = (
@@ -7129,10 +7147,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         <p className="oauth-machine-join__sentence">{machineJoin} wants to join the board as your machine.</p>
         {deviceNotice}
         {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
-        {catalogChangedNote}
-        {oauthDraftError ? <p className="error" role="alert">{oauthDraftError}</p> : null}
-        {approveWaitNote}
-        <div className="form-actions form-actions--sticky">
+        <div className="form-actions form-actions--sticky" ref={answers.row}>
+          {answerNotes}
           <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
           {/* The device asked; not approving it is a refusal the device hears at once (the decision endpoint's deny). */}
           <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Deny</button>
@@ -7178,12 +7194,10 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             </ul>
           </div>
         ) : null}
-        <span ref={agentMayEnd} aria-hidden="true" />
-        {catalogChangedNote}
-        {oauthDraftError ? <p className="error" role="alert">{oauthDraftError}</p> : null}
-        {approveWaitNote}
-        <div className="form-actions form-actions--sticky">
-          {may.length && !agentMaySeen ? <p className="oauth-agent-join__more" data-testid="agent-may-more">{agentMayMore(may)}</p> : null}
+        {may.length ? <span ref={answers.end} aria-hidden="true" /> : null}
+        <div className="form-actions form-actions--sticky" ref={answers.row}>
+          {answerNotes}
+          {may.length && !answers.reached ? <p className="oauth-agent-join__more" data-testid="agent-may-more">{agentMayMore(may)}</p> : null}
           <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
           <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Deny</button>
         </div>

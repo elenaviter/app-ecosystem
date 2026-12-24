@@ -4551,13 +4551,15 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
 .oauth-machine-join > .oauth-device-notice { margin: 0 0 14px; }
 /* the shadow closes the pixel that rounding leaves open under the row */
 .oauth-machine-join > .form-actions--sticky { margin: 8px -14px 0; padding: 10px 14px; box-shadow: 0 2px 0 var(--surface); }
-.oauth-machine-join summary { scroll-margin-bottom: 110px; }
+/* whatever the keyboard reaches is scrolled clear of the row, as high as it is just now */
+.oauth-machine-join :is(summary, button, input, select, textarea, a) { scroll-margin-bottom: calc(var(--answer-row, 110px) + 4px); }
+.oauth-machine-join > .form-actions--sticky > :is(.error, .note, .muted) { flex: 1 0 100%; margin: 0; }
 .oauth-agent-join__more { flex: 1 0 100%; margin: 0; color: var(--text-2); font-size: 12.5px; }
 /* a low frame, or large text: the line stands beside the buttons, so the code to compare stays in sight too */
 @media (max-height: 340px) {
-  .oauth-machine-join > .form-actions--sticky { flex-wrap: nowrap; padding-block: 5px; }
+  .oauth-machine-join > .form-actions--sticky { padding-block: 5px; }
   .oauth-machine-join > .oauth-device-notice { padding-block: 6px; }
-  .oauth-agent-join__more { flex: 1 1 0; order: 1; min-width: 0; font-size: 12px; line-height: 1.3; }
+  .oauth-agent-join__more { flex: 1 1 110px; order: 1; min-width: 0; font-size: 12px; line-height: 1.3; }
 }
 .oauth-agent-join .oauth-card-request__facts { grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0 0 14px; font-size: 13px; }
 .oauth-agent-join .oauth-card-request__facts dd { margin-bottom: 0; }

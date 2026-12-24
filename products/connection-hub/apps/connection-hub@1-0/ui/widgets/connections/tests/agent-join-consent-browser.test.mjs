@@ -123,7 +123,7 @@ test('the server is away while the page is open: it says so, and the same page a
   await view.short()
   await view.page.evaluate(() => { window.__away = true })
   await view.button('Approve').click()
-  const alert = view.page.locator('.oauth-agent-join > [role=alert]')
+  const alert = view.page.locator('.oauth-agent-join > .form-actions > [role=alert]')
   await alert.waitFor()
   assert.equal(await alert.innerText(), "Connection Hub isn't answering right now. Your choices are still here: wait a moment, then try again.")
   await view.shot('server-away')
@@ -162,5 +162,57 @@ for (const [frame, viewport] of [['laptop frame', { width: 522, height: 380 }], 
     }
     await view.page.getByText('Change what it may do').scrollIntoViewIfNeeded()
     await more.waitFor({ state: 'detached' })
+  })
+}
+
+// As it is really shown: a frame in the middle of a taller page. The browser then measures from the frame's own edge only
+// when it is told to, and nothing of this shows in a page opened by itself.
+async function framed(t, kind, { width, height }) {
+  if (!browser) { t.skip('no Chromium available; set PLAYWRIGHT_CHROMIUM_EXECUTABLE to run the mounted screens'); return null }
+  const origin = server.resolvedUrls.local[0]
+  const page = await browser.newPage({ viewport: { width: 1280, height: 900 } })
+  t.after(() => page.close())
+  await page.route('**/*', (route) => {
+    const url = route.request().url()
+    if (url.endsWith('/outer')) return route.fulfill({ status: 200, contentType: 'text/html', body: `<body style="margin:0;padding-top:120px"><iframe style="width:${width}px;height:${height}px;border:0" src="/tests/fixtures/device-login-notice.html?kind=${kind}"></iframe>` })
+    if (url.endsWith('/csrf')) return route.fulfill({ status: 200, contentType: 'application/json', body: '{"csrf_required":false}' })
+    return url.startsWith(origin) ? route.continue() : route.abort()
+  })
+  await page.goto(`${origin}outer`)
+  const frame = page.frames().find((one) => one.parentFrame()) || await page.waitForEvent('frameattached')
+  await frame.getByRole('button', { name: 'Approve', exact: true }).waitFor({ timeout: 20000 })
+  // where something ends inside the frame, and where the row of answers begins
+  const places = (selector) => frame.evaluate((name) => ({ end: [...document.querySelectorAll(name)].at(-1).getBoundingClientRect().bottom, row: document.querySelector('.oauth-machine-join > .form-actions').getBoundingClientRect().top }), selector)
+  return { page, frame, places }
+}
+
+for (const [size, box] of [['laptop', { width: 522, height: 380 }], ['phone', { width: 322, height: 484 }], ['small phone', { width: 307, height: 307 }], ['large text', { width: 348, height: 253 }]]) {
+  test(`in a frame of another page (${size}): the line stays until the last group has come out from behind the buttons`, async (t) => {
+    const view = await framed(t, 'many', box)
+    if (!view) return
+    const more = view.frame.getByTestId('agent-may-more')
+    await more.waitFor()
+    let before = 0
+    for (let step = 0; step < 60; step += 1) {
+      await view.frame.evaluate(() => new Promise((done) => requestAnimationFrame(() => setTimeout(done, 40))))
+      const last = await view.places('.oauth-agent-join__may li')
+      if (!await more.count()) { assert.ok(last.end <= last.row, `the line went while the last group ended at ${last.end}, the buttons at ${last.row}`); break }
+      before += 1
+      assert.ok(step < 59, 'the line never went')
+      await view.frame.evaluate(() => window.scrollBy(0, 8))
+    }
+    assert.ok(before > 0)
+  })
+
+  for (const kind of ['machine', 'many']) test(`in a frame of another page (${size}), ${kind}: an Approve that failed says so in sight`, async (t) => {
+    const view = await framed(t, kind, box)
+    if (!view) return
+    await view.frame.evaluate(() => { window.__away = true })
+    await view.frame.getByRole('button', { name: 'Approve', exact: true }).click()
+    const alert = view.frame.getByRole('alert')
+    await alert.waitFor()
+    if (SHOTS) await view.page.screenshot({ path: `${SHOTS}/refused-${kind}-${size.replace(' ', '-')}.png`, clip: { x: 0, y: 120, ...box } })
+    const at = await view.frame.evaluate(() => ['[role=alert]', '.oauth-machine-join > .form-actions > .btn', '.oauth-machine-join > .form-actions > .btn-ghost'].map((name) => { const box = document.querySelector(name).getBoundingClientRect(); return [box.top, box.bottom, innerHeight] }))
+    for (const [top, bottom, height] of at) assert.ok(top >= 0 && bottom <= height, `${top} to ${bottom} of ${height}`)
   })
 }
