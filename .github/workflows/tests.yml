@@ -94,12 +94,23 @@ jobs:
     timeout-minutes: 15
     defaults:
       run:
-        working-directory: products/connection-hub/apps/connection-hub@1-0/ui/widgets/connections
+        working-directory: ecosystem/products/connection-hub/apps/connection-hub@1-0/ui/widgets/connections
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: ecosystem
+      - uses: actions/checkout@v4
+        with:
+          repository: kdcube/kdcube
+          ref: ${{ inputs.platform || 'work/w553-tests-with-services' }}
+          path: platform
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
+      # A running KDCube puts the platform's session helper there before it builds the page.
+      - run: |
+          mkdir -p _shared
+          cp -R "$GITHUB_WORKSPACE/platform/app/ai-app/src/kdcube-ai-app/npm/packages/components-core/src" _shared/components-core
       - run: npm ci --no-audit --no-fund
       - run: npx playwright-core install --with-deps chromium
       - run: npm run build
