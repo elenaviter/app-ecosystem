@@ -29,6 +29,10 @@ ROTATE_SHARED = getattr(consent_package, "ROTATE_SHARED", "")
 _GIVES_CARD = {"approve", ROTATE_SHARED} - {""}
 
 
+class OwnerCardsUnavailable(RuntimeError):
+    """The person's Cards can't be read now: neither a yes nor a no."""
+
+
 def launch_consent_store(entrypoint: Any, tenant: str, project: str) -> PostgresAgentLaunchConsent:
     return PostgresAgentLaunchConsent(pool=entrypoint.pg_pool, tenant=tenant, project=project)
 
@@ -102,10 +106,16 @@ async def agent_launch_consent(
 
 async def agent_launch_permission(
     entrypoint: Any, data: Mapping[str, Any], *, tenant_project: tuple[str, str],
-    owner_cards: Callable[[str, str, str, list[str]], Awaitable[bool]],
+    owner_cards: Callable[..., Awaitable[bool]],
     include_approval_profile: bool = False,
 ) -> dict[str, Any]:
-    """Return one live decision to the project host for a caller it has already checked."""
+    """Return one live decision to the project host for a caller it has already checked.
+
+    With ``owner_operation`` the host asks something narrower: do this person's live Cards carry this one operation?
+    The answer says ``allowed`` and names the operation; what the person lent for launches is not read, and nothing starts.
+    """
+    if "owner_operation" in data:
+        return await _owner_operation(entrypoint, data, owner_cards=owner_cards)
     project_ref, owner, machine, runtime, account_fingerprint, action = (
         data.get(key) for key in ("project_ref", "owner_subject", "machine", "runtime", "account_fingerprint", "action")
     )
@@ -140,6 +150,26 @@ async def agent_launch_permission(
     if include_approval_profile:
         result["approval_profile"] = consent.get("approval_profile")
     return result
+
+
+async def _owner_operation(
+    entrypoint: Any, data: Mapping[str, Any], *, owner_cards: Callable[..., Awaitable[bool]],
+) -> dict[str, Any]:
+    asked = {key: data.get(key) for key in ("project_ref", "owner_subject", "resource", "owner_operation")}
+    grants = data.get("required_grants")
+    if (any(not isinstance(value, str) or not value.strip() or len(value) > 512 for value in asked.values())
+            or not isinstance(grants, list) or any(not isinstance(grant, str) or not grant for grant in grants)):
+        return _refused("agent_launch_consent_request_invalid", 400)
+    operation = asked["owner_operation"]
+    try:
+        provider = project_membership_config(entrypoint)
+        if not provider.provider_bundle_id or current_peer_caller_bundle_id() != provider.provider_bundle_id:
+            return _refused("agent_launch_consent_project_host_required", 403)
+        allowed = await owner_cards(asked["owner_subject"], asked["project_ref"], asked["resource"], grants,
+                                    operation=operation)
+    except Exception:
+        return _refused("agent_launch_consent_unavailable", 503)
+    return {"ok": True, "owner_operation": operation, "allowed": allowed is True}
 
 
 MAX_POOL = 200

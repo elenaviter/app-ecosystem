@@ -277,7 +277,7 @@ from .surfaces.delegated_gateway import (
 from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
 from .services.durable_authority import ConnectionHubDurableAuthority
 from .services.agent_launch_consent import (
-    ROTATE_SHARED, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
+    ROTATE_SHARED, OwnerCardsUnavailable, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
     launch_consent_store, launch_profile_change, launch_profile_within,
 )
 from .services.issuer_authorities import (
@@ -5434,19 +5434,22 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
     async def _launch_owner_cards(
         self, request: Any, owner: str, project_ref: str, resource: str, required_grants: list[str],
+        operation: str = "project.link_worker",
     ) -> bool:
         answer = await (await _automation_access_service(self, request)).project_operation_authorize(
-            {"user_id": owner}, project_ref=project_ref, resource=resource, operation="project.link_worker",
+            {"user_id": owner}, project_ref=project_ref, resource=resource, operation=operation,
             required_grants=required_grants, surface="application",
         )
+        if answer.get("allowed") is not True and answer.get("retryable") is True:
+            raise OwnerCardsUnavailable("card_unreadable")   # a Card nobody can read now is not a missing one
         return answer.get("ok") is True and answer.get("allowed") is True
 
     @api(method="POST", alias="project_agent_launch_authorize", route="operations")
     async def project_agent_launch_authorize(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
     ) -> Dict[str, Any]:
-        async def owner_cards(owner: str, project_ref: str, resource: str, required_grants: list[str]) -> bool:
-            return await self._launch_owner_cards(request, owner, project_ref, resource, required_grants)
+        async def owner_cards(owner: str, project_ref: str, resource: str, required_grants: list[str], **asked: str) -> bool:
+            return await self._launch_owner_cards(request, owner, project_ref, resource, required_grants, **asked)
 
         return await agent_launch_permission(
             self, _payload(data, **kwargs), tenant_project=_runtime_tenant_project(self), owner_cards=owner_cards,
@@ -5632,8 +5635,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             limit = {"within": current["within"]} if "within" in current else {}
         else:
             required = payload.get("required_grants")
-            if (principal_ref != f"user:{owner}" or _protected_lifecycle_actor(self) != owner or not isinstance(required, list)
-                    or not await owner_cards(owner, payload["project_ref"], resource, required)):
+            try:
+                held = (principal_ref == f"user:{owner}" and _protected_lifecycle_actor(self) == owner
+                        and isinstance(required, list)
+                        and await owner_cards(owner, payload["project_ref"], resource, required))
+            except OwnerCardsUnavailable:
+                return {"ok": False, "error": "agent_launch_consent_unavailable", "status": 503}
+            if not held:
                 return {"ok": False, "error": "agent_launch_consent_owner_card_required", "status": 403}
             principal = _platform_user_payload(self)
             profile = await prepare_board_launch_profile(request, owner=principal, resource=resource)
