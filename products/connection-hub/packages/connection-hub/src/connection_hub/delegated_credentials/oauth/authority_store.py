@@ -646,7 +646,8 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                            family.card_revision AS card_revision,
                            LEAST(COALESCE(family.cap_expires_at, 'infinity'::timestamptz),
                                  COALESCE(to_timestamp($2::bigint), 'infinity'::timestamptz))
-                               <= clock_timestamp() AS cap_passed
+                               <= clock_timestamp() AS cap_passed,
+                           family.cap_expires_at IS NOT NULL AS capped
                     FROM {self.schema}.{TABLE_REFRESH_GENERATIONS} AS generation
                     JOIN {self.schema}.{TABLE_FAMILIES} AS family
                       ON family.family_id = generation.family_id
@@ -740,6 +741,8 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                         current_generation,
                     )
                 if not reuse_detected:
+                    if current.get("capped"):
+                        await self._free_issued_cap(connection, family_id)
                     await connection.execute(
                         f"""
                         INSERT INTO {self.schema}.{TABLE_REFRESH_GENERATIONS} (
