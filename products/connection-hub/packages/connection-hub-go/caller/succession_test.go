@@ -38,13 +38,16 @@ func TestDeviceLoginNamesThePredecessor(t *testing.T) {
 	for name, wrong := range map[string]struct {
 		succeeds Succession
 		browser  bool
+		older    bool
 	}{
 		"no such profile":    {succeeds: Succession{ProofProfile: "absent", PredecessorAccessID: "acc_old"}},
 		"no predecessor":     {succeeds: Succession{ProofProfile: "own"}},
 		"its own Card":       {succeeds: Succession{ProofProfile: "own", PredecessorAccessID: "acc_42"}},
 		"not a device login": {succeeds: Succession{ProofProfile: "own", PredecessorAccessID: "acc_old"}, browser: true},
+		"an older server":    {succeeds: Succession{ProofProfile: "own", PredecessorAccessID: "acc_old"}, older: true},
 	} {
-		fake.use(flowScenario{})
+		fake.use(flowScenario{Succession: !wrong.older})
+		clearDiscoveryCache()
 		refused := options
 		refused.Succeeds, refused.Device = &wrong.succeeds, !wrong.browser
 		if _, err := sessions.Authorize(ctx, refused); err == nil || asked() != nil {
@@ -52,7 +55,8 @@ func TestDeviceLoginNamesThePredecessor(t *testing.T) {
 		}
 	}
 
-	fake.use(flowScenario{Token: map[string]any{"access_token": "access-2", "refresh_token": "refresh-2", "token_type": "Bearer",
+	clearDiscoveryCache()
+	fake.use(flowScenario{Succession: true, Token: map[string]any{"access_token": "access-2", "refresh_token": "refresh-2", "token_type": "Bearer",
 		"expires_in": 3600, "access_id": "acc_43", "card_kind": "agent"}})
 	options.Succeeds = &Succession{ProofProfile: "own", PredecessorAccessID: "acc_old"}
 	if _, err := sessions.Authorize(ctx, options); err != nil {
