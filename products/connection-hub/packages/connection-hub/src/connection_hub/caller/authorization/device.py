@@ -120,10 +120,10 @@ MAX_AWAY_WAIT_SECONDS = 30.0
 
 def _server_away(details: Mapping[str, Any]) -> bool:
     """Whether a poll got no answer from the token endpoint itself: the connection failed, or a gateway answered for a
-    server that restarts. It decides nothing about the request, which the server still holds, so the client goes on
-    asking until the request expires."""
+    server that restarts or asks for fewer calls (429). It decides nothing about the request, which the server still
+    holds, so the client goes on asking, less and less often, until the request expires."""
     status = details.get("status")
-    return status in (502, 503, 504) if status else bool(details.get("failure_kind"))
+    return status in (429, 502, 503, 504) if status else bool(details.get("failure_kind"))
 
 
 class DeviceAuthorizationFlow:

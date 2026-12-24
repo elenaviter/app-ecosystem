@@ -176,11 +176,12 @@ const maxAwayWaitSeconds = 30.0
 
 // serverAway is device._server_away: a poll got no answer from the token
 // endpoint itself: the connection failed, or a gateway answered for a server
-// that restarts. It decides nothing about the request, which the server still
-// holds, so the client goes on asking until the request expires.
+// that restarts or asks for fewer calls (429). It decides nothing about the
+// request, which the server still holds, so the client goes on asking, less and
+// less often, until the request expires.
 func serverAway(e *Error) bool {
 	switch e.HTTPStatus {
-	case 502, 503, 504:
+	case 429, 502, 503, 504:
 		return true
 	case 0:
 		kind, _ := e.Details["failure_kind"].(string)
