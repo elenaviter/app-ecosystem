@@ -24,8 +24,10 @@ from __future__ import annotations
 import re
 import secrets
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Mapping
+from typing import Any, Awaitable, Callable, Iterator, Mapping
 
 from service_foundation.coordination.durable_decision_log import DecisionRefused, GlobalIntent
 
@@ -93,8 +95,47 @@ class _AuthorityReads:
             phase=phase, request_echo=request_echo, now=int(self._clock()))
 
 
+# What the authority has already proved within the operation that runs now: (reader, transaction id) -> record.
+_VERIFIED: ContextVar[dict[tuple[Any, str], AuthorityDecisionRecord] | None] = ContextVar(
+    "authority_verified_in_this_operation", default=None)
+
+
+@contextmanager
+def one_operation() -> Iterator[None]:
+    """Within this block a decision the authority has proved is not asked for again.
+
+    One operation reads the same transaction's decision at many steps. A committed or aborted decision is final, and
+    a transaction's intent never changes, so both are kept until the block ends. An undecided transaction is asked
+    for again at every read, because it can be decided at any moment. Nothing outlives the block.
+    """
+    token = _VERIFIED.set({})
+    try:
+        yield
+    finally:
+        _VERIFIED.reset(token)
+
+
 class AuthorityDecisionReader(_AuthorityReads):
+    """``shared_as`` names the authority and scope: only readers with the same name share what one of them verified."""
+
+    def __init__(self, *, shared_as: tuple[str, ...] | None = None, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._shared_as = self if shared_as is None else shared_as
+
     async def read(self, transaction_id: str) -> AuthorityDecisionRecord | None:
+        verified = _VERIFIED.get()
+        if verified is None:
+            return await self._read(transaction_id, None)
+        key = (self._shared_as, transaction_id)
+        known = verified.get(key)
+        if known is not None and known.terminal:
+            return known
+        record = await self._read(transaction_id, known)
+        if record is not None:
+            verified[key] = record
+        return record
+
+    async def _read(self, transaction_id: str, known: AuthorityDecisionRecord | None) -> AuthorityDecisionRecord | None:
         try:
             verified = await self.verified(transaction_id, "decision")
         except TransactionAuthorityRefused as exc:
@@ -102,6 +143,8 @@ class AuthorityDecisionReader(_AuthorityReads):
                 return None
             if exc.reason != "authority_decision_pending":
                 raise DecisionRefused(exc.reason) from None
+            if known is not None:
+                return known  # still undecided, and its intent is already verified
             try:
                 verified = await self.verified(transaction_id, "stage")
             except TransactionAuthorityRefused as stage_exc:
