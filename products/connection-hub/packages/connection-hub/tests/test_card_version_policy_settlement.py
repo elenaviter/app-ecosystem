@@ -125,6 +125,7 @@ async def test_oauth_issuance_persistence_keeps_its_own_predecessor_record(tmp_p
     host = object.__new__(AutomationAccessService)
     host._caller_writers = None
     host._card_coordinator = None
+    host._store = SimpleNamespace()  # no key store here: a renewal then has no chosen end to show
 
     async def persist(card, _handles, *, subject_hash, expected_revision):
         await service.commit(card, subject_hash=subject_hash, expected_revision=expected_revision,
