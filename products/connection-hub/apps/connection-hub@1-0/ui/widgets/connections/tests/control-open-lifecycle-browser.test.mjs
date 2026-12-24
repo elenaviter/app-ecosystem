@@ -61,7 +61,8 @@ async function pageForCase(){
  const page=await browser.newPage({viewport:{width:1280,height:1000}});pages.push(page);page.setDefaultTimeout(8000);
  await page.route('**/*',async route=>{const url=route.request().url();if(url===origin+'pr717-review.html')return route.fulfill({contentType:'text/html',body:await server.transformIndexHtml('/pr717-review.html','<div id="root"></div><script type="module" src="/@id/__x00__pr717-review"></script>')});if(url.endsWith('/csrf'))return route.fulfill({contentType:'application/json',body:'{"csrf_required":false}'});return url.startsWith(origin)?route.continue():route.abort()});
  await page.goto(origin+'pr717-review.html');
- await page.waitForFunction(()=>window.__ready===true);
+ // The page server prepares everything at the first load, which a slow runner needs longer for. Nothing of the product is checked here.
+ await page.waitForFunction(()=>window.__ready===true,null,{timeout:30000});
  await page.clock.install();
  await page.evaluate(()=>window.__mount());
  await page.getByText('Opening the requested Card...',{exact:true}).waitFor();
