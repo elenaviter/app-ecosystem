@@ -982,7 +982,7 @@ class _RestartingEditQuestion:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("reason", "viewer_reason"), [
-    ("project_membership_provider_not_ready", "project_board_restarting"),
+    ("project_membership_provider_not_ready", "project_host_restarting"),
     ("project_membership_provider_unavailable", "project_person_control_permission_unavailable"),
 ])
 async def test_an_unanswered_edit_question_deny_is_not_an_admin_refusal(reason, viewer_reason) -> None:

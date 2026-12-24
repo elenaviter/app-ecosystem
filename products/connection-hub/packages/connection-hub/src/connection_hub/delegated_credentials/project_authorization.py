@@ -54,14 +54,14 @@ PROJECT_INVITATION_CONTROL_REVOKE = "project.invitation_control.revoke"
 # fails closed as retryable instead of forbidden.
 PROJECT_MEMBERSHIP_PROVIDER_UNAVAILABLE = "project_membership_provider_unavailable"
 PROJECT_MEMBERSHIP_PROVIDER_NOT_READY = "project_membership_provider_not_ready"
-PROJECT_BOARD_RESTARTING = "project_board_restarting"
+PROJECT_HOST_RESTARTING = "project_host_restarting"
 
 
 def unanswered_policy_refusal(reason: str, *, error: str) -> dict[str, Any] | None:
     """A retryable 503 for a decision the project host never gave, else None."""
 
     if reason == PROJECT_MEMBERSHIP_PROVIDER_NOT_READY:
-        error = PROJECT_BOARD_RESTARTING
+        error = PROJECT_HOST_RESTARTING
     elif reason != PROJECT_MEMBERSHIP_PROVIDER_UNAVAILABLE:
         return None
     return {"ok": False, "error": error, "reason": reason, "retryable": True, "status": 503}
@@ -894,7 +894,7 @@ __all__ = [
     "PROJECT_CONTROL_CREATE",
     "PROJECT_DELETE",
     "ProjectControlLocator",
-    "PROJECT_BOARD_RESTARTING",
+    "PROJECT_HOST_RESTARTING",
     "PROJECT_MEMBERSHIP_PROVIDER_NOT_READY",
     "PROJECT_MEMBERSHIP_PROVIDER_UNAVAILABLE",
     "unanswered_policy_refusal",

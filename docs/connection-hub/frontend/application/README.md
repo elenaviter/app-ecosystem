@@ -484,8 +484,8 @@ Cards. The coordinator uses its own Card.
     (`control_card_update`, `delegated_access_update`, applying a profile or
     adding operations) a W260 project Control Card (`issuer_kind` `project`,
     stored under its creator) is refused with 409
-    `card_transactions_direct_write_refused` ("This project's Control Card is
-    changed through its project: open it from the project in Problem Board.")
+    `card_transactions_direct_write_refused` ("This Control Card belongs to
+    a project. Open the project and change it there.")
     and nothing changes, so every change is one the project allowed and is
     bounded by what the acting person may delegate. Only the creation's own
     first selection (`control_card_create` with `initial_profile`, while the

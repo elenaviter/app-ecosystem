@@ -30,18 +30,13 @@ KNOWN: dict[str, int] = {
     f"{APP}/services/agent_launch_consent.py": 3,
     f"{UI}/AgentLaunchConsentPage.tsx": 15,
     f"{UI}/DelegatedAccessPanel.tsx": 2,
-    f"{UI}/accessCardFocus.ts": 1,
-    f"{UI}/cardEditability.ts": 1,
     f"{UI}/cardLabels.ts": 3,
     f"{UI}/projectNames.ts": 1,
     f"{UI}/projectPersonControl.ts": 1,
-    f"{PACKAGE}/card_save_codes.py": 1,
     f"{CARDS}/agent_lifecycle_plan.py": 1,
-    f"{CARDS}/automation_access.py": 1,
     f"{CARDS}/cards/save_preview.py": 11,
     f"{CARDS}/controls/project_mcp_family.py": 1,
     f"{CARDS}/legacy_binding_repair.py": 1,
-    f"{CARDS}/project_authorization.py": 3,
 }
 
 
