@@ -30,7 +30,7 @@ class DockerFilesTest(unittest.TestCase):
         def runner(argv, **kw):
             if argv[0] == "docker":
                 self.calls.append(list(argv))
-                if isinstance(self.rc, Exception):
+                if isinstance(self.rc, BaseException):
                     raise self.rc
                 self.count -= self.frees
             return subprocess.CompletedProcess(argv, self.rc)
@@ -119,6 +119,28 @@ class DockerFilesTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 2)             # a good run waits its hour again
         self.at(3900)
         self.assertEqual(len(self.calls), 3)
+
+    def test_a_second_try_that_is_cut_off_is_not_repeated_before_the_hour(self):
+        self.count, self.frees = 165_000, 0
+        self.at(0)
+        self.at(60)
+        self.rc = KeyboardInterrupt()                    # the watch is ended while the command runs
+        with self.assertRaises(KeyboardInterrupt):
+            self.at(300)
+        self.rc = 0
+        for t in (600, 900, 3899):
+            self.at(t)
+        self.assertEqual(len(self.calls), 2)
+        self.at(3900)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_a_dry_run_after_a_poor_run_says_it_once_then_hourly(self):
+        self.count, self.frees = 165_000, 0
+        self.at(0)
+        self.at(60)
+        for t in (300, 600, 900, 3899, 3900):
+            self.at(t, dry_run=True)
+        self.assertEqual((len(self.calls), sum("dry_run" in x for x in self.log())), (1, 2))
 
     def test_a_poor_second_try_waits_the_hour_and_does_not_stop_it(self):
         self.count, self.frees = 165_000, 0

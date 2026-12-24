@@ -94,9 +94,10 @@ def keep_low(home: Path, *, now: float, total: Optional[int], blocked: Optional[
                 state["skipped"] = blocked
             elif dry_run:
                 line = {"at": now, "before": count, "dry_run": True}
-                state.update(last_at=now, skipped=None)
+                state.update(last_at=now, skipped=None, again=False)
             else:
-                state.update(last_at=now, skipped=None)
+                second = state.get("again", False)
+                state.update(last_at=now, skipped=None, again=False)
                 _save(home, state)                       # first, so a run that hangs is not started again
                 started = time.time()
                 try:
@@ -106,7 +107,7 @@ def keep_low(home: Path, *, now: float, total: Optional[int], blocked: Optional[
                 except OSError:
                     rc = 127
                 state["pending"] = {"at": now, "before": count, "rc": rc, "seconds": round(time.time() - started, 1)}
-                if state.pop("again", False):
+                if second:
                     state["pending"]["second_try"] = True
     if state != before_state:
         _save(home, state)
