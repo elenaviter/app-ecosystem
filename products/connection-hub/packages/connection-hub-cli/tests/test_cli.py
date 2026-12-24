@@ -317,7 +317,7 @@ def test_direct_oauth_install_does_not_require_a_local_native_store(
     tmp_path,
     monkeypatch,
 ) -> None:
-    def unavailable_store():
+    def unavailable_store(**_selection):
         raise CredentialError(
             "unavailable_keyring_backend",
             "Linux Secret Service is unavailable.",
@@ -350,7 +350,7 @@ def test_bridge_install_remains_closed_when_the_native_store_is_unavailable(
     tmp_path,
     monkeypatch,
 ) -> None:
-    def unavailable_store():
+    def unavailable_store(**_selection):
         raise CredentialError(
             "unavailable_keyring_backend",
             "Linux Secret Service is unavailable.",
