@@ -49,6 +49,18 @@ _TEXT = ("request_secret_ref", "receipt_secret_ref", "receipt_signer_id", "audie
 _AUTHORITY_TEXT = ("service_id", "audience", "secret_ref", "request_signer_id", "request_secret_ref")
 
 
+def _save_impact_profiles(service_id: str, raw: Any) -> tuple[str, str] | None:
+    """The caller's ``(ordinary, protected)`` profile names, or None: then only its Save previews are refused."""
+    if raw is None:
+        return None
+    if isinstance(raw, Mapping) and set(raw) == {"ordinary", "protected"}:
+        names = tuple(raw[key].strip().lower() if type(raw[key]) is str else "" for key in ("ordinary", "protected"))
+        if all(name and len(name) <= 256 and name.isprintable() for name in names) and names[0] != names[1]:
+            return names
+    LOGGER.warning("[connection-hub.card-transactions] save_impact_profiles invalid caller=%s", service_id)
+    return None
+
+
 @dataclass(frozen=True)
 class ParticipantCallerDescriptor:
     service_id: str
@@ -68,6 +80,7 @@ class ParticipantCallerDescriptor:
     binding: AuthorityBindingConfig
 
     save_impact_resource: str = ""
+    save_impact_profiles: tuple[str, str] | None = None
 
     @classmethod
     def from_mapping(cls, service_id: str, raw: Any) -> "ParticipantCallerDescriptor":
@@ -92,6 +105,7 @@ class ParticipantCallerDescriptor:
             raise ValueError("participant_caller_descriptor_invalid")
         return cls(service_id=service_id, scope_field=scope_field, census_scope_prefix=census_scope_prefix,
                    plan_scope_prefix=plan_scope_prefix, binding=binding, save_impact_resource=save_impact_resource,
+                   save_impact_profiles=_save_impact_profiles(service_id, raw.get("save_impact_profiles")),
                    authority_service_id=values.pop("authority_service_id"),
                    authority_audience=values.pop("authority_audience"),
                    authority_secret_ref=values.pop("authority_secret_ref"),
@@ -190,6 +204,7 @@ async def build_participant_callers(
             hub_resource=descriptor.hub_resource, bind=bind, scope_field=descriptor.scope_field,
             census_scope_prefix=descriptor.census_scope_prefix, plan_scope_prefix=descriptor.plan_scope_prefix,
             save_impact_resource=descriptor.save_impact_resource,
+            save_impact_profiles=descriptor.save_impact_profiles,
             plan_authorization=PeerLifecyclePlanAuthorization(
                 call=call, bundle_id=descriptor.binding.bundle_id,
                 signer_id=descriptor.authority_request_signer_id, secret=signer_secret))

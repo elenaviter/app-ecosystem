@@ -1241,6 +1241,8 @@ connections:
         hub_resource: connection-hub@1-0      # the Hub bundle the peer's proof names
         scope_field: project_ref              # intent payload key = request scope
         census_scope_prefix: "work:project:"  # scopes the peer may census-read; absent = none
+        save_impact_resource: <resource>      # Save previews (card-save-preview.md); absent = none
+        save_impact_profiles: {ordinary: worker, protected: coordinator}  # needed for them
         authority:
           service_id: <peer authority signer id>
           audience: connection-hub@1-0

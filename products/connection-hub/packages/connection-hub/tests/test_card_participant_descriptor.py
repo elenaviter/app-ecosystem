@@ -69,6 +69,19 @@ def test_a_well_formed_descriptor_is_read_and_a_malformed_one_is_left_out():
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("raw, names", [
+    (None, None), ({"ordinary": "worker", "protected": "Coordinator "}, ("worker", "coordinator")),
+    ({"ordinary": "worker"}, None), ({"ordinary": "worker", "protected": ""}, None),
+    ({"ordinary": "worker", "protected": "Worker"}, None), ({"ordinary": "worker", "protected": 1}, None),
+    ({"ordinary": "a", "protected": "b", "more": "c"}, None), ("worker", None), (["worker", "coordinator"], None),
+])
+async def test_wrong_preview_profiles_cost_the_caller_its_previews_only(raw, names):
+    built = await build_participant_callers(_connections(save_impact_profiles=raw), resolve_secret=_resolve, call=None,
+                                            card_store=None, card_service=None)
+    assert built.callers[PEER].save_impact_profiles == names
+
+
+@pytest.mark.asyncio
 async def test_a_caller_with_a_missing_or_short_secret_is_left_out():
     async def short(reference):
         return "short" if reference == "refs.receipt" else SECRETS[reference]
