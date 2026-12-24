@@ -16,6 +16,8 @@ import { operationUrl, publicMcpUrl } from '../../api/client';
 import { subscribeConnectionHubEvents } from '../../api/dataBus';
 import { DelegatedResourceCatalog, operationRows } from './DelegatedResourceCatalog';
 import { AgentCardConsentReview } from './AgentCardConsentReview';
+import { agentJoin, agentMay } from './agentJoin';
+import { decisionProblem } from './consentProblem';
 import {
   agentCardConsentRequest,
   agentCardResolutionMessage,
@@ -1969,6 +1971,16 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     });
   };
 
+  // The operations a save sends, and the ones the short page of an agent tells. A new Card never carries an operation
+  // the application manages (it needs a managed grant).
+  const operationsToSave = () => Object.fromEntries(
+    selectedResourceEntries.map(([resource]) => {
+      const managed = new Set((createResources.find((option) => option.resource === resource)?.operations || [])
+        .filter((operation) => operation.managed).map((operation) => operation.name));
+      return [resource, (resourceOperations[resource] || []).filter((operation) => !managed.has(operation))];
+    }),
+  );
+
   const submit = async (event: FormEvent) => {
     event.preventDefault();
     if (!canSubmit) return;
@@ -1985,14 +1997,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         selectedResourceEntries.map(([resource]) => resource),
       ),
     );
-    // A new Card never carries an operation the application manages (it needs a managed grant).
-    const selectedResourceOperations = Object.fromEntries(
-      selectedResourceEntries.map(([resource]) => {
-        const managed = new Set((createResources.find((option) => option.resource === resource)?.operations || [])
-          .filter((operation) => operation.managed).map((operation) => operation.name));
-        return [resource, (resourceOperations[resource] || []).filter((operation) => !managed.has(operation))];
-      }),
-    );
+    const selectedResourceOperations = operationsToSave();
     const includesApplicationResource = selectedResourceEntries.some(
       ([resource]) => resource === APPLICATION_API_RESOURCE,
     );
@@ -2052,7 +2057,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           showCurrentChoices();
           return;
         }
-        setOAuthDraftError(error instanceof Error ? error.message : String(error));
+        setOAuthDraftError(decisionProblem(error));
       } finally {
         setOAuthDecisionBusy(false);
       }
@@ -2097,7 +2102,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       }
       window.location.assign(result.redirect_url);
     } catch (error: unknown) {
-      setOAuthDraftError(error instanceof Error ? error.message : String(error));
+      setOAuthDraftError(decisionProblem(error));
     } finally {
       setOAuthDecisionBusy(false);
     }
@@ -6910,6 +6915,14 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   // claude-e-main's review: decided from what the draft asks for and what is about to be saved (never the client's own
   // metadata claim); a changed selection falls back to the full composer.
   const machineJoin = oauthDraft ? machineJoinName(oauthDraft, resourceGrants, resourceOperations) : null;
+  // An agent the person started is one question too, while its rights are the requested ones; taking single actions away
+  // keeps the page, and its list tells what is left. A changed computer's request keeps the whole editor.
+  const agent = oauthDraft && machineJoin === null && !sameSet(oauthDraft.oauth.requested_scopes || [], [MACHINE_PROFILE_SCOPE])
+    ? agentJoin(oauthDraft, { grants: resourceGrants, services: namedServiceOperations, accounts: createAccountScope }) : null;
+  const agentService = agent ? createResources.find((option) => option.resource === agent.resource) : undefined;
+  // A save can add rights by itself: a service reached through another one brings that one's rights along.
+  const agentPage = agent && (accessCards !== 'loaded'
+    || (agentService && sameSet(Object.keys(effectiveResourceGrants), [agent.resource]))) ? agent : null;
   // A disabled Approve says what it waits for: the decision in flight, the access-cards list, or the application list
   // it is checked against.
   const approveWaitLine = composeApproveWaitLine({
@@ -6943,7 +6956,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     <section className={`card${oauthDraft ? ' oauth-card-editor' : ''}`}>
       <form id="oauth-card-form" className="form form-flush" onSubmit={submit}>
         {/* On top: the buttons stay in view below a list that can be long, so a notice beside them could go unseen. */}
-        {machineJoin === null ? deviceNotice : null}
+        {machineJoin === null && !agentPage ? deviceNotice : null}
         {oauthDraft ? <OAuthCardRequest draft={oauthDraft} /> : null}
         <label className="form-field">
           <span className="form-label">Card name</span>
@@ -6982,7 +6995,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             </select>
           </label>
         ) : null}
-        {accessCards !== 'loaded' && machineJoin === null ? approveWaitNote : null}
+        {accessCards !== 'loaded' && machineJoin === null && !agentPage ? approveWaitNote : null}
         {accessCards === 'loaded' && !resources.length ? (
           <p className="muted">No delegable resources are configured.</p>
         ) : null}
@@ -7060,6 +7073,54 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         </div>
         <details className="oauth-machine-join__details">
           <summary>Details</summary>
+          {createPane}
+        </details>
+      </section>
+    );
+  }
+  if (oauthDraft && agentPage) {
+    const service = accessCards === 'loaded' ? agentService : undefined;
+    const may = service ? agentMay(effectiveResourceGrants[agentPage.resource] || [], operationsToSave()[agentPage.resource] || [],
+      service, (grant) => grantOptionByName.get(grant)) : [];
+    return (
+      <section className="card oauth-machine-join oauth-agent-join">
+        <p className="oauth-machine-join__sentence">
+          {agentPage.name} wants to work for you{service?.label ? <> in {service.label}</> : null}.
+        </p>
+        <dl className="oauth-card-request__facts">
+          {agentPage.machine ? <><dt>Machine</dt><dd>{agentPage.machine}</dd></> : null}
+          <RuntimeIdentityFields
+            clientMetadata={oauthDraft.client.client_metadata}
+            owner={oauthDraft.grantor.label || oauthDraft.grantor.subject}
+            ownerTitle={oauthDraft.grantor.subject}
+            layout="facts"
+          />
+        </dl>
+        {may.length ? (
+          <div className="oauth-agent-join__may" data-testid="agent-may">
+            <div className="form-title">What it may do</div>
+            <ul>
+              {may.map((row) => (
+                <li key={row.key}>
+                  <details>
+                    <summary>{row.label} <span className="muted">{row.actions.length}</span></summary>
+                    <p className="muted">{row.actions.join(' \u00b7 ')}</p>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {deviceNotice}
+        {catalogChangedNote}
+        {oauthDraftError ? <p className="error" role="alert">{oauthDraftError}</p> : null}
+        {approveWaitNote}
+        <div className="form-actions">
+          <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
+          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Deny</button>
+        </div>
+        <details className="oauth-machine-join__details">
+          <summary>Change what it may do</summary>
           {createPane}
         </details>
       </section>

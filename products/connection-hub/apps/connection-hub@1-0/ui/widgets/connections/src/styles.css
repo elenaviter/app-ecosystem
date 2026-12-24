@@ -36,6 +36,8 @@
   --warn:         #f59e0b;
   --warn-rgb:     245, 158, 11;
   --warn-text:    #B45309;
+  --warn-surface: #fffbe6;   /* every notice box */
+  --warn-line:    #f0d978;
   --danger:       #f87171;
   --danger-rgb:   248, 113, 113;
   --danger-text:  #B91C1C;
@@ -236,9 +238,9 @@ h2 {
 
 /* Something changed under the person's choices and asks them to look again. */
 .note.note-warning {
-  background: rgba(var(--warn-rgb), 0.08);
+  background: var(--warn-surface);
   color: var(--warn-text);
-  border-color: rgba(var(--warn-rgb), 0.4);
+  border-color: var(--warn-line);
 }
 
 /* Per-tab guide: one line on what the tab does + expandable doc links. */
@@ -338,9 +340,9 @@ h2 {
 }
 
 .notice.warning {
-  background: rgba(var(--warn-rgb), 0.1);
+  background: var(--warn-surface);
   color: var(--warn-text);
-  border-color: rgba(var(--warn-rgb), 0.4);
+  border-color: var(--warn-line);
 }
 
 .muted {
@@ -3342,9 +3344,9 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
   container: resource-drift / inline-size;
   margin: 8px 0 0;
   padding: 8px 10px;
-  border: 1px solid rgba(var(--warn-rgb), 0.5);
+  border: 1px solid var(--warn-line);
   border-radius: var(--r-md);
-  background: rgba(var(--warn-rgb), 0.06);
+  background: var(--warn-surface);
   font-size: 12.5px;
   line-height: 1.45;
 }
@@ -4544,14 +4546,19 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
 .oauth-machine-join__details > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 /* the composer under Details shows no second pair of actions: Approve and Cancel above are the page's only ones */
 .oauth-machine-join__details .form-actions { display: none; }
+.oauth-agent-join .oauth-card-request__facts { margin: 0 0 14px; font-size: 13px; }
+.oauth-agent-join__may { margin: 0 0 14px; }
+.oauth-agent-join__may ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0 18px; }
+.oauth-agent-join__may summary { cursor: pointer; padding: 4px 0; font-size: 13px; }
+.oauth-agent-join__may p { margin: 0 0 6px 16px; font-size: 12px; overflow-wrap: anywhere; }
 
 /* A descriptor Control whose descriptor allows every action of a service. */
 .resource-boundaries-open-actions {
   margin: 8px 0;
   padding: 10px 12px;
-  border: 1px solid var(--warn-line, #e8c66b);
+  border: 1px solid var(--warn-line);
   border-radius: 8px;
-  background: var(--warn-surface, #fdf6e3);
+  background: var(--warn-surface);
 }
 
 .resource-boundaries-open-actions p {
