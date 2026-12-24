@@ -2167,6 +2167,10 @@ async def _automation_access_service_for(
     service.bind_project_invitation_binding_resolver(
         await _project_invitation_binding_resolver(entrypoint)
     )
+    pool = getattr(entrypoint, "pg_pool", None)
+    if card_succession_store is not None and pool is not None and hasattr(service, "bind_card_succession"):
+        service.bind_card_succession(claims=card_succession_store(entrypoint, tenant, project),
+                                     consents=launch_consent_store(entrypoint, tenant, project))
     actor, classification, snapshot_tenant, snapshot_project = _protected_lifecycle_read_context(entrypoint)
     service.bind_issuer_snapshot_registry(issuer_snapshots, actor_subject=actor,
         actor_classification=classification, tenant=snapshot_tenant, project=snapshot_project)

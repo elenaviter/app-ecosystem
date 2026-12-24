@@ -50,14 +50,13 @@ def test_scope_requires_explicit_actions_accounts_machines_and_capacity():
             _scope(**fields)
 
 
-def test_consent_revisions_serialize_and_revocation_survives_restart():
+def test_consent_revisions_serialize_and_revocation_survives_restart(create_pool):
     dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("requires a disposable PostgreSQL database")
-    import asyncpg
 
     async def check():
-        pool = await asyncpg.create_pool(dsn)
+        pool = await create_pool(dsn)
         tenant = f"launch_test_{uuid.uuid4().hex[:12]}"
         store = PostgresAgentLaunchConsent(pool=pool, tenant=tenant, project="test")
         try:
@@ -85,14 +84,13 @@ def test_consent_revisions_serialize_and_revocation_survives_restart():
     asyncio.run(check())
 
 
-def test_the_live_consents_of_several_people_leave_out_the_revoked_the_expired_and_everyone_not_named():
+def test_the_live_consents_of_several_people_leave_out_the_revoked_the_expired_and_everyone_not_named(create_pool):
     dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("requires a disposable PostgreSQL database")
-    import asyncpg
 
     async def check():
-        pool = await asyncpg.create_pool(dsn)
+        pool = await create_pool(dsn)
         store = PostgresAgentLaunchConsent(pool=pool, tenant=f"launch_test_{uuid.uuid4().hex[:12]}", project="test")
         one = "work:project:one"
         try:
@@ -132,15 +130,14 @@ def test_handing_over_the_role_goes_with_a_launch_action():
 
 
 @pytest.mark.parametrize("own", ["hand_over", "rotate_shared"])
-def test_a_choice_of_its_own_is_kept_beside_the_scope_so_an_older_version_still_reads_every_consent(own):
+def test_a_choice_of_its_own_is_kept_beside_the_scope_so_an_older_version_still_reads_every_consent(own, create_pool):
     """W2642: a version from before this action refuses a scope that names it, and with it everyone's in one read."""
     dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("requires a disposable PostgreSQL database")
-    import asyncpg
 
     async def check():
-        pool = await asyncpg.create_pool(dsn)
+        pool = await create_pool(dsn)
         store = PostgresAgentLaunchConsent(pool=pool, tenant=f"launch_test_{uuid.uuid4().hex[:12]}", project="test")
         keys = {"project_ref": "work:project:one", "owner_subject": "ana"}
         try:
@@ -152,7 +149,11 @@ def test_a_choice_of_its_own_is_kept_beside_the_scope_so_an_older_version_still_
             assert await store.read_live(project_ref="work:project:one", owner_subjects=["ana"]) == {"ana": saved}
             async with pool.acquire() as connection:
                 stored = await connection.fetchval(f"SELECT scope->'actions' FROM {store._table}")
-            assert json.loads(stored) == ["run"]
+            assert (json.loads(stored) if isinstance(stored, str) else stored) == ["run"]
+            if not isinstance(stored, str):   # a pool with a codec: a version before this one stored one JSON string
+                async with pool.acquire() as connection:
+                    await connection.execute(f"UPDATE {store._table} SET scope=to_jsonb(scope::text)")
+                assert await store.read(**keys) == saved, "it is still read"
             unticked = await store.save(**keys, scope=_scope(actions=["run"]), expected_revision=1)
             assert unticked["scope"]["actions"] == ["run"] and await store.read(**keys) == unticked
         finally:

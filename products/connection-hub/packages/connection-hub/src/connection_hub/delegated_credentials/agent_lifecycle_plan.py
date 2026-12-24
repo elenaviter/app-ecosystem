@@ -279,8 +279,12 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
     if kind == ATTACH_SCOPED_AGENT:
         # Only the Card's owner links a further project, with a new Card of its own consent:
         # unbound, unscoped and never stamped by a project lifecycle step.
+        # Another actor may bind only the Card a succession gave here, on the owner's permission
+        # for that act (``card_succession.may_attach_for_owner``); the Card is new all the same.
         if actor_subject != original.grantor_subject:
-            raise _refuse("agent_plan_scoped_actor_not_owner")
+            may_attach = getattr(host, "may_attach_succeeding_card", None)
+            if may_attach is None or await may_attach(card=original, project_ref=project_ref) is not True:
+                raise _refuse("agent_plan_scoped_actor_not_owner")
         if (original.control_card is not None or original.scope_ref
                 or AUDIT_KEY in (original.provenance or {})):
             raise _refuse("agent_plan_scoped_card_not_new")

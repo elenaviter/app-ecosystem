@@ -18,12 +18,16 @@ from connection_hub.delegated_credentials.agent_lifecycle_plan import (
     AGENT_ATTACH_SCOPED_OPERATION, AGENT_REVOKE_SCOPED_OPERATION, ATTACH_AGENT, ATTACH_SCOPED_AGENT,
     AUDIT_KEY, DETACH_AGENT, REVOKE_REPLACED_AGENT, REVOKE_SCOPED_AGENT,
 )
+from connection_hub.delegated_credentials.agent_launch_consent import ROTATE_SHARED, fingerprint_account
+from connection_hub.delegated_credentials.automation_access import AutomationAccessService
 from connection_hub.delegated_credentials.card_lifecycle_plan import plan_card_lifecycle
+from connection_hub.delegated_credentials.card_succession import SucceedingCard, may_attach_for_owner
 from connection_hub.delegated_credentials.cards.card_group import validate_group_candidate
 from connection_hub.delegated_credentials.cards.lifecycle_plan_operation import UPDATE_STEPS, plan_steps
 from connection_hub.delegated_credentials.cards.model import (
     CARD_STATE_ACTIVE, CARD_STATE_REVOKED, CardAuthority, ControlCardBinding,
 )
+from connection_hub.delegated_credentials.cards.resolver import CardUnavailable
 from connection_hub.delegated_credentials.cards.store import subject_hash_for
 from connection_hub.delegated_credentials.project_authorization import (
     PROJECT_AGENT_CARD_ATTACH_SCOPED, PROJECT_AGENT_CARD_REVOKE_SCOPED, PROJECT_PERSON_CONTROL_OPERATIONS,
@@ -115,6 +119,113 @@ async def test_only_the_cards_owner_may_link_a_further_project():
     p = _p()
     new = _card("new-card")
     _refused(await _plan(_Host(p, new), [_step(ATTACH_SCOPED_AGENT, new, p)], p, actor=CREATOR), "agent_plan_scoped_actor_not_owner")
+
+
+# A Card that a succession gave may be bound by the one who asked for it, on the owner's permission for that act.
+
+STUDIO = {"machine": "studio", "runtime": "claude-code", "account_fingerprint": fingerprint_account("a@example.test")}
+
+
+class _Succession(_Host):
+    """A host whose stores hold one given Card and the owner's permission; each test takes one ground away."""
+
+    def __init__(self, *cards, given=None, consent=None, actions=("run", ROTATE_SHARED), expires_at=None):
+        super().__init__(*cards)
+        self.given = SucceedingCard(**{"access_id": "new-card", "project_ref": PROJECT, "owner_subject": TARGET, **STUDIO,
+                                       **(given or {})})
+        self.consent = {"scope": {"machines": ["studio"], "accounts": [{"runtime": "claude-code", "account": "a@example.test"}],
+                                  "actions": list(actions), "capacity": 1, "expires_at": expires_at}} \
+            if consent is None else consent
+        self.asked = []
+
+    async def may_attach_succeeding_card(self, *, card, project_ref):
+        return await may_attach_for_owner(self, self, card=card, project_ref=project_ref)
+
+    async def given_card(self, *, access_id):
+        return self.given if self.given.access_id == access_id else None
+
+    async def read(self, *, project_ref, owner_subject):
+        self.asked.append((project_ref, owner_subject))
+        return self.consent or None
+
+
+def _agent_card(access_id="new-card", **changes):
+    return _card(access_id, **{"card_kind": "agent", **changes})
+
+
+async def _bind(host, card, *, actor=CREATOR):
+    p = _p()
+    host.cards = type(host.cards)(p, card)
+    return await _plan(host, [_step(ATTACH_SCOPED_AGENT, card, p)], p, actor=actor)
+
+
+@pytest.mark.parametrize("ground", [
+    {"consent": {}}, {"consent": {"scope": None}},                                   # never given, or withdrawn
+    {"actions": ("run", "approve", "link")}, {"actions": ("run", "hand_over")},      # a permission for other acts
+    {"expires_at": "2020-01-01T00:00:00+00:00"},
+    {"given": {"access_id": "another-card"}},                                        # not a Card a succession gave
+    {"given": {"project_ref": OTHER_PROJECT}}, {"given": {"owner_subject": CREATOR}},
+    {"given": {"machine": "laptop"}}, {"given": {"runtime": "codex"}}, {"given": {"account_fingerprint": "f" * 64}},
+])
+@pytest.mark.asyncio
+async def test_another_actor_is_refused_when_one_ground_is_missing(ground):
+    card = _agent_card()
+    _refused(await _bind(_Succession(card, **ground), card), "agent_plan_scoped_actor_not_owner")
+
+
+@pytest.mark.parametrize("change, code", [
+    ({"card_kind": "automation"}, "agent_plan_scoped_actor_not_owner"),
+    ({"bound_under": _p()}, "agent_plan_scoped_card_not_new"),
+    ({"scope": PROJECT}, "agent_plan_scoped_card_not_new"),
+    ({"provenance": {AUDIT_KEY: {"action": ATTACH_SCOPED_AGENT}}}, "agent_plan_scoped_card_not_new"),
+])
+@pytest.mark.asyncio
+async def test_a_given_card_is_bound_only_while_it_is_new(change, code):
+    card = _agent_card(**change)
+    _refused(await _bind(_Succession(card), card), code)
+
+
+@pytest.mark.asyncio
+async def test_a_given_card_is_bound_once_and_only_by_the_step_for_a_further_project():
+    p, card = _p(), _agent_card()
+    host = _Succession(card)
+    result = await _bind(host, card)
+    assert result["ok"] is True, result
+    linked = CardAuthority.from_mapping(_members(result)[card.access_id]["candidate"])
+    assert (linked.scope_ref, linked.control_card.control_id, linked.state) == (PROJECT, p.access_id, CARD_STATE_ACTIVE)
+    assert linked.resource_grants == card.resource_grants and linked.grantor_subject == TARGET
+    assert linked.provenance[AUDIT_KEY]["actor_subject"] == CREATOR, "who bound it stays on the Card"
+    assert host.asked == [(PROJECT, TARGET)]
+    _refused(await _bind(host, linked), "agent_plan_scoped_card_not_new")
+    ended = dataclasses.replace(linked, control_card=None, state=CARD_STATE_REVOKED)
+    assert (await _bind(host, ended))["ok"] is False, "nor again after it left"
+
+
+@pytest.mark.asyncio
+async def test_a_ground_that_cannot_be_read_is_no_ground():
+    service = AutomationAccessService.__new__(AutomationAccessService)
+    card = _agent_card()
+    assert await service.may_attach_succeeding_card(card=card, project_ref=PROJECT) is False, "nothing is bound"
+    stores = _Succession(card)
+    service.bind_card_succession(claims=stores, consents=stores)
+    assert await service.may_attach_succeeding_card(card=card, project_ref=PROJECT) is True
+
+    async def broken(**_):
+        raise RuntimeError("the database")
+    stores.read = broken
+    with pytest.raises(CardUnavailable):
+        await service.may_attach_succeeding_card(card=card, project_ref=PROJECT)
+    host = _Succession(card)
+    host.may_attach_succeeding_card = service.may_attach_succeeding_card
+    result = await _bind(host, card)
+    assert result["ok"] is False and "plan" not in result, result
+
+
+@pytest.mark.asyncio
+async def test_the_owner_needs_no_succession_and_is_not_asked_for_one():
+    card = _agent_card()
+    host = _Succession(card, consent={})
+    assert (await _bind(host, card, actor=TARGET))["ok"] is True and host.asked == []
 
 
 @pytest.mark.parametrize("card", [

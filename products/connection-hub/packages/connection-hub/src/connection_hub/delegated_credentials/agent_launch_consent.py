@@ -196,7 +196,7 @@ class PostgresAgentLaunchConsent:
                 f"""INSERT INTO {self._table}
                        (project_ref, owner_subject, revision, grant_id, scope, recorded_at, version_tick, approval_profile,
                         hand_over, rotate_shared)
-                    VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,$9,$10)
+                    VALUES ($1,$2,$3,$4,($5::text)::jsonb,$6,$7,($8::text)::jsonb,$9,$10)
                     RETURNING grant_id, revision, scope, recorded_at, version_tick, hand_over, rotate_shared""",
                 project_ref, owner_subject, revision, grant_id, json.dumps(raw) if raw is not None else None, moment, tick,
                 json.dumps(approval_profile) if approval_profile is not None else None, *own,

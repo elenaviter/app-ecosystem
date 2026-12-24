@@ -16,7 +16,7 @@ from connection_hub.delegated_credentials.automation_access import (
     DELEGATED_SESSION_MAX_TTL_SECONDS, AutomationAccessService, record_from_card,
 )
 from connection_hub.delegated_credentials.card_succession import (
-    CardSuccessionRefused, PostgresCardSuccession, succeeding_selection,
+    CardSuccessionRefused, PostgresCardSuccession, SucceedingCard, succeeding_selection,
 )
 from connection_hub.delegated_credentials.cards.model import CardAuthority, ControlCardBinding, NamedServiceSelection
 from connection_hub.delegated_credentials.controls.effective import ControlCardMismatch
@@ -174,14 +174,13 @@ def test_an_end_that_a_person_may_have_chosen_gives_nothing():
     assert hub.select()["resource_grants"], "the proof is no ceiling"
 
 
-def test_one_old_card_is_the_ground_for_one_new_card():
+def test_one_old_card_is_the_ground_for_one_new_card(create_pool):
     dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("requires a disposable PostgreSQL database")
-    import asyncpg
 
     async def check():
-        pool = await asyncpg.create_pool(dsn)
+        pool = await create_pool(dsn)
         store = PostgresCardSuccession(pool=pool, tenant=f"succession_{uuid.uuid4().hex[:12]}", project="test")
         try:
             await store.ensure_schema()
@@ -210,6 +209,31 @@ def test_one_old_card_is_the_ground_for_one_new_card():
             await lapse()
             assert not await claim("c", old="second", instead_of="b")
             assert await claim("b", old="second", proof="another")
+
+            def gives(access_id):
+                return SucceedingCard(access_id=access_id, project_ref=FURTHER, owner_subject=OWNER, machine="studio",
+                                      runtime="claude-code", account_fingerprint="f" * 64)
+
+            async def give(receipt, access_id, *, old="third", instead_of=""):
+                return await store.claim(predecessor_access_id=old, proof_access_id="new", receipt=receipt,
+                                         instead_of=instead_of, succeeding=gives(access_id))
+            assert await give("d", "card-d")
+            assert await store.given_card(access_id="card-d") is None, "only asked for, not approved"
+            await lapse()
+            assert await give("e", "card-e", instead_of="d")
+            await store.given(predecessor_access_id="third", receipt="d")
+            assert await store.given_card(access_id="card-e") is None, "a late word of the earlier decision gives nothing"
+            await store.given(predecessor_access_id="third", receipt="e")
+            assert await give("e", "card-other"), "the same decision again changes nothing"
+            assert await store.given_card(access_id="card-e") == gives("card-e")
+            assert await store.given_card(access_id="card-d") is await store.given_card(access_id="card-other") is None
+            assert not await give("f", "card-e", old="fourth"), "one new Card has one predecessor"
+            assert await store.held_by(predecessor_access_id="fourth") == "", "and the refusal takes nothing"
+            assert await give("g", "card-g", old="fifth")
+            await lapse()
+            assert not await give("h", "card-g", old="sixth"), "also when the first request lapsed"
+            assert await give("i", "card-g", old="fifth", instead_of="g"), "it may ask for the first one again"
+            assert await store.given_card(access_id="old") is None
         finally:
             await pool.execute(f"DROP SCHEMA IF EXISTS {store._schema} CASCADE")
             await pool.close()
