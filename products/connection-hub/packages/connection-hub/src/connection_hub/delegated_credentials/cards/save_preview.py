@@ -340,7 +340,7 @@ class SavePreview:
         if resource is None:
             raise _refuse("save_preview_policy_unavailable")
         policy = {"resource": caller.save_impact_resource, "content_hash": _hash(dataclasses.asdict(resource))}
-        changed = self._impact(original, candidate, resource, read_cards, effects, observed_at)
+        changed = self._impact(original, candidate, resource, caller.save_impact_profiles, read_cards, effects, observed_at)
         expiries = [card.expires_at for card in (*read_cards.values(), candidate)
                     if type(card.expires_at) is int and card.expires_at > 0]
         for effect in effects:
@@ -384,18 +384,21 @@ class SavePreview:
                 "effects": effects}
 
     @staticmethod
-    def _impact(original: CardAuthority, candidate: CardAuthority, resource: Any,
+    def _impact(original: CardAuthority, candidate: CardAuthority, resource: Any, names: tuple[str, str] | None,
                 reads: Mapping[tuple[str, str], CardAuthority], effects: Any, now: int) -> bool:
         from ..controls.hierarchy import compose_resolved_control_hierarchy
         profiles = {profile.name.lower(): profile for profile in resource.authorization_profiles}
-        if not {"worker", "coordinator"} <= set(profiles):
+        if names is None or not set(names) <= set(profiles):
             raise _refuse("save_preview_policy_unavailable")
         tools = {tool.name: tool for tool in resource.tools}
 
         def selected(profile: Any) -> set[str]:
             return set(tools) if "*" in profile.operations else set(profile.operations) & set(tools)
 
-        specific = selected(profiles["coordinator"]) - selected(profiles["worker"])
+        ordinary, protected = names
+        specific = selected(profiles[protected]) - selected(profiles[ordinary])
+        if not specific:  # e.g. the two names swapped: every Save would read as unchanged
+            raise _refuse("save_preview_policy_unavailable")
 
         def effective(card: CardAuthority) -> CardAuthority:
             chain = []
@@ -409,7 +412,7 @@ class SavePreview:
                 seen.add(coordinate)
                 child = reads[coordinate]
                 chain.append(child)
-            # Impact concerns the configured named service's coordinator profile.
+            # Impact concerns the configured named service's protected profile.
             # Caller-owned connector families are outside that policy; explicitly
             # close their project-chain gates, as in structural Card composition.
             return compose_resolved_control_hierarchy(card, tuple(chain), project_families=None).effective_card

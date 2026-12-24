@@ -118,7 +118,8 @@ async def world(tmp_path, monkeypatch):
     caller = ParticipantCaller(service_id=v1.PEER, request_secret=v1.REQUEST_SECRET,
         receipt_secret=v1.RECEIPT_SECRET, receipt_signer_id="connection-hub@1-0",
         audience="problem-board@1-0", hub_resource="connection-hub@1-0", bind=None,
-        plan_scope_prefix="work:project:", save_impact_resource=PB)
+        plan_scope_prefix="work:project:", save_impact_resource=PB,
+        save_impact_profiles=("worker", "coordinator"))
     catalogs = SimpleNamespace(read_active=host._active_catalog)
     operation = CardVersionOperation(callers={v1.PEER: caller},
         store=ServiceCardVersionStore(service, refused=CardVersionRefused, catalog_store=catalogs),
@@ -252,6 +253,31 @@ async def test_coordinator_specific_effective_authority_is_distinct_from_shared_
                                       update=_follow(agent, add_operations=["project.cards.manage"]))
     assert binding["coordinator_authority_changed"] is True
     assert binding["reason"] == "coordinator_authority_changed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("profiles", [None, ("worker", "missing"), ("missing", "coordinator"),
+                                      ("coordinator", "worker")])
+async def test_a_preview_without_two_right_profile_names_is_refused(tmp_path, monkeypatch, profiles):
+    host, service, operation, caller, project, agent, clock = await world(tmp_path, monkeypatch)
+    operation._callers[caller.service_id] = dataclasses.replace(caller, save_impact_profiles=profiles)
+    for added in ("project.cards.manage", "work.claim"):
+        sent = request(agent, clock, update=_follow(agent, add_operations=[added]))
+        assert verified(await operation.answer(sent), sent, clock)["code"] == "save_preview_policy_unavailable"
+    assert not tx.card_version_marker_path(host.store, v1.TXN).exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation_added, changed", [("work.claim", False), ("project.cards.manage", True)])
+async def test_the_profiles_are_the_callers_own_names(tmp_path, monkeypatch, operation_added, changed):
+    host, service, operation, caller, project, agent, clock = await world(tmp_path, monkeypatch)
+    row = host.catalog.row
+    host.catalog.row = dataclasses.replace(row, authorization_profiles=tuple(
+        dataclasses.replace(profile, name={"worker": "Member", "coordinator": "Lead"}[profile.name])
+        for profile in row.authorization_profiles))
+    operation._callers[caller.service_id] = dataclasses.replace(caller, save_impact_profiles=("member", "lead"))
+    _, binding = await preview(operation, agent, clock, update=_follow(agent, add_operations=[operation_added]))
+    assert protected_authority_changed(binding) is changed
 
 
 def _renamed(binding, **changes):

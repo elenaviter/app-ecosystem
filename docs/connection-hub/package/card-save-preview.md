@@ -11,8 +11,23 @@ The existing trusted participant caller descriptor may set
 `connections.card_transactions.callers.<service_id>.save_impact_resource`.
 Its default is empty: v2 returns the signed `save_preview_unsupported`
 refusal. The request's `impact_resource` must equal that configured value.
-The resource's active owner descriptor must declare both `worker` and
-`coordinator` authorization profiles. A request never supplies their policy.
+Beside it, `save_impact_profiles` names two authorization profiles that the
+resource's active owner descriptor declares:
+
+```yaml
+save_impact_resource: <resource>
+save_impact_profiles: {ordinary: <profile>, protected: <profile>}
+```
+
+The preview tells whether a Save changes what only the protected profile may
+do. A request never supplies the policy or the names. Without the setting, with
+a name the resource doesn't declare, or when the protected profile has no
+operation of its own (for example with the two names swapped), a preview is
+refused with `save_preview_policy_unavailable`. A malformed setting is logged
+and counts as missing; the caller's other operations go on.
+
+**Set it before you install a version that reads it:** an application that
+previews every Save can't save a Card without it. Earlier versions ignore it.
 
 `card-version-request.v2` has exactly the sixteen v1 fields plus
 `impact_resource` and `preview_binding`. Only `preview` and `stage_bound`
@@ -71,10 +86,10 @@ and candidate checksums are equal and the effect plan is the canonical empty
 list. Planner errors and exception strings never become no-change evidence.
 A no-change token cannot authorize `stage_bound`.
 
-Coordinator impact compares effective authority after the existing Control
+Protected impact compares effective authority after the existing Control
 hierarchy composition. Operations selected in both profiles do not alone
-make an unrelated worker Save coordinator-affecting. A change to effective
-coordinator-specific operations, their applicable scope/account/parent/state
+make an unrelated Save protected-affecting. A change to effective operations
+that only the protected profile has, their applicable scope/account/parent/state
 or requested invocation mode does. The project host separately checks exact
 holder, home and pending-transition dependencies; Hub classification cannot
 replace those domain checks or authorize a role move.

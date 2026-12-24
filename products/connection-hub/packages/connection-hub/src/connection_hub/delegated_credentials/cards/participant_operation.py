@@ -128,6 +128,9 @@ class ParticipantCaller:
 
     # Explicit trusted opt-in for read-only Save impact evidence; empty keeps v1-only behavior.
     save_impact_resource: str = ""
+    # The (ordinary, protected) authorization profiles of that resource. A Save preview tells whether a Save changes
+    # what only the protected one may do; None = every preview is refused.
+    save_impact_profiles: tuple[str, str] | None = None
 
     def __post_init__(self) -> None:
         for secret in (self.request_secret, self.receipt_secret):
