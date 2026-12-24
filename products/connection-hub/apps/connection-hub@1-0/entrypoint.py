@@ -5727,11 +5727,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if not (view.present and view.grantor_user_id and view.registry_access_id and view.client_id):
             return {"ok": False, "error": "agent_credential_missing", "status": 401}
         access = await _automation_access_service(self, request)
-        card = await access.card_for_access_id(
+        client_id = await access.card_client_id(
             grantor_subject=view.grantor_user_id,
             access_id=view.registry_access_id,
         )
-        if card is None or card.client_id != view.client_id:
+        if client_id is None or client_id != view.client_id:
             return {"ok": False, "error": "agent_card_not_found", "status": 403}
         # From here Connection Hub acts as itself: the board is asked with the
         # peer proof, never under the agent's Card (surfaces/card_bearer.py).

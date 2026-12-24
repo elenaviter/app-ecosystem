@@ -10674,6 +10674,21 @@ class AutomationAccessService:
         payload or reach into card persistence directly.
         """
 
+        record = await self._own_active_record(grantor_subject=grantor_subject, access_id=access_id)
+        return None if record is None else await self._card_view(record)
+
+    async def card_client_id(self, *, grantor_subject: str, access_id: str) -> str | None:
+        """The client one active card of this grantor belongs to, or ``None`` when there is no such card.
+
+        Judged by the same read as ``card_for_access_id``; the card's
+        operation policies and the catalog are left unread."""
+
+        record = await self._own_active_record(grantor_subject=grantor_subject, access_id=access_id)
+        return None if record is None else record.client_id
+
+    async def _own_active_record(
+        self, *, grantor_subject: str, access_id: str
+    ) -> AutomationAccessRecord | None:
         grantor = _clean(grantor_subject)
         selected_access_id = _clean(access_id)
         if not grantor or not selected_access_id:
@@ -10684,7 +10699,7 @@ class AutomationAccessService:
         )
         if record is None or record.grantor_subject != grantor:
             return None
-        return await self._card_view(record)
+        return record
 
     async def effective_card_for_access_id(
         self,
