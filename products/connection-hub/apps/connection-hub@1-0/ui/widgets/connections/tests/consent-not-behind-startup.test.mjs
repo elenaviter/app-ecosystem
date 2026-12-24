@@ -67,7 +67,8 @@ test("the consent card shows its own wait in seconds, and a failed read can be t
 
 test('a disabled Approve on the machine-join card says what it waits for', () => {
   const join = panel.slice(panel.indexOf('if (oauthDraft && machineJoin !== null) {'))
-  assert.match(join.slice(0, 900), /\{approveWaitNote\}/)
+  assert.match(join.slice(0, 900), /\{answerNotes\}/)
+  assert.match(panel, /const answerNotes = \([\s\S]{0,300}\{approveWaitNote\}/)
   assert.match(panel, /<p className="muted" role="status" aria-live="polite" data-testid="approve-wait">/)
   // Approve's rule: the request's own selection, and the access-cards list that carries the catalog.
   assert.match(join, /disabled=\{busy \|\| oauthDecisionBusy \|\| !canSubmit\}>Approve<\/button>/)
