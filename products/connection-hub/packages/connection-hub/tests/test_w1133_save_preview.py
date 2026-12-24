@@ -14,7 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from service_foundation.coordination.durable_wire import canonical_json_bytes
+from service_foundation.coordination.durable_wire import canonical_json_bytes, sha256_hex
 from service_foundation.coordination.participant_answer import AnswerContract, verify_participant_answer
 from connection_hub.delegated_credentials.admission import AdmissionRequest, sign_admission_request
 from connection_hub.delegated_credentials.card_lifecycle_plan import plan_card_lifecycle
@@ -26,7 +26,7 @@ from connection_hub.delegated_credentials.cards.participant_card_version import 
 from connection_hub.delegated_credentials.cards.participant_operation import ParticipantCaller
 from connection_hub.delegated_credentials.cards.save_preview import (
     ANSWER_SCHEMA_V2, MAX_PREVIEW_BYTES, MAX_STAGE_INPUT_BYTES, MAX_V2_REQUEST_BYTES,
-    REQUEST_FIELDS_V2, REQUEST_SCHEMA_V2, valid_v2_request,
+    REQUEST_FIELDS_V2, REQUEST_SCHEMA_V2, preview_binding, protected_authority_changed, valid_v2_request,
 )
 from connection_hub.delegated_credentials.cards.service import DelegatedCardService
 from connection_hub.delegated_credentials.cards.store import BundleStorageDelegatedCardStore, subject_hash_for
@@ -252,6 +252,49 @@ async def test_coordinator_specific_effective_authority_is_distinct_from_shared_
                                       update=_follow(agent, add_operations=["project.cards.manage"]))
     assert binding["coordinator_authority_changed"] is True
     assert binding["reason"] == "coordinator_authority_changed"
+
+
+def _renamed(binding, **changes):
+    """The same answer as an owner writes it that has gone over to the neutral name."""
+    changed = binding["coordinator_authority_changed"]
+    value = {key: item for key, item in binding.items() if key not in {"binding_id", "coordinator_authority_changed"}}
+    value.update(protected_authority_changed=changed,
+                 reason="protected_authority_changed" if changed else "protected_authority_unchanged")
+    return _identified({**value, **changes})
+
+
+def _identified(value):
+    value = {key: item for key, item in value.items() if key != "binding_id"}
+    return {**value, "binding_id": sha256_hex(canonical_json_bytes(value))}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation_added, changed", [("work.claim", False), ("project.cards.manage", True)])
+async def test_a_reader_takes_the_changed_answer_under_either_name(tmp_path, monkeypatch, operation_added, changed):
+    host, service, operation, caller, project, agent, clock = await world(tmp_path, monkeypatch)
+    _, today = await preview(operation, agent, clock, update=_follow(agent, add_operations=[operation_added]))
+    assert "protected_authority_changed" not in today  # the owner still writes the name every reader knows
+    for binding in (today, _renamed(today)):
+        assert preview_binding({"kind": "preview", "binding": binding}) is binding
+        assert protected_authority_changed(binding) is changed
+
+
+@pytest.mark.asyncio
+async def test_a_binding_names_the_changed_answer_exactly_once(tmp_path, monkeypatch):
+    host, service, operation, caller, project, agent, clock = await world(tmp_path, monkeypatch)
+    _, today = await preview(operation, agent, clock)
+    neutral = _renamed(today)
+    neither = _identified({key: item for key, item in today.items() if key != "coordinator_authority_changed"})
+    both = _identified({**today, "protected_authority_changed": True})
+    for binding in (neither, both):
+        with pytest.raises(CardVersionRefused, match="save_preview_invalid"):
+            protected_authority_changed(binding)
+    for binding in (neither, both, _renamed(today, reason=today["reason"]),
+                    _identified({**today, "reason": neutral["reason"]}),
+                    _renamed(today, protected_authority_changed=True), _renamed(today, protected_authority_changed=0),
+                    {**neutral, "binding_id": today["binding_id"]}):
+        with pytest.raises(CardVersionRefused, match="save_preview_invalid"):
+            preview_binding({"kind": "preview", "binding": binding})
 
 
 @pytest.mark.asyncio

@@ -31,11 +31,15 @@ REQUEST_FIELDS_V2 = (
     "actor_kind", "delegable_grants", "project_control", "creations", "updates", "links", "compensation_at",
     "impact_resource", "preview_binding",
 )
-BINDING_FIELDS = frozenset({
+# The one field that says whether the protected profile's effective authority changes. A reader takes either name, so
+# the owner can go over to the neutral one without a consumer that refuses its answers. A binding holds exactly one.
+CHANGED_FIELD = "protected_authority_changed"
+WRITTEN_CHANGED_FIELD = "coordinator_authority_changed"
+_COMMON_BINDING_FIELDS = frozenset({
     "schema", "binding_id", "caller_service_id", "scope", "txn", "request_id", "logical_digest", "request_at",
-    "catalog", "policy", "members", "reads", "effect_plan_digest", "coordinator_authority_changed", "reason",
-    "observed_at", "expires_at",
+    "catalog", "policy", "members", "reads", "effect_plan_digest", "reason", "observed_at", "expires_at",
 })
+BINDING_FIELDS = _COMMON_BINDING_FIELDS | {WRITTEN_CHANGED_FIELD}  # what the owner writes today
 
 
 def _hash(value: Any) -> str:
@@ -87,6 +91,31 @@ def _key(link: Mapping[str, Any]) -> tuple[str, str]:
     return link["card"]["subject_hash"], link["card"]["access_id"]
 
 
+def _changed_field(binding: Mapping[str, Any]) -> str:
+    names = [name for name in (CHANGED_FIELD, WRITTEN_CHANGED_FIELD) if name in binding]
+    if len(names) != 1:
+        raise ValueError
+    return names[0]
+
+
+def _reason(field: str, changed: bool) -> str:
+    return field if changed else f"{field.removesuffix('changed')}unchanged"
+
+
+def protected_authority_changed(binding: Mapping[str, Any]) -> bool:
+    """Whether this Save changes the protected profile's effective authority, under either field name.
+
+    For a binding that ``preview_binding`` returned. Anything but one plain answer is refused.
+    """
+    try:
+        changed = binding[_changed_field(binding)]
+        if type(changed) is not bool:
+            raise ValueError
+        return changed
+    except (TypeError, ValueError):
+        raise _refuse("save_preview_invalid") from None
+
+
 def preview_binding(result: Any) -> dict[str, Any]:
     """Validate the closed typed result AFTER its envelope has been authenticated.
 
@@ -108,7 +137,10 @@ def preview_binding(result: Any) -> dict[str, Any]:
                 or result["kind"] not in {"preview", "no_change"}):
             raise ValueError
         binding = result["binding"]
-        if (type(binding) is not dict or set(binding) != BINDING_FIELDS
+        if type(binding) is not dict:
+            raise ValueError
+        changed_field = _changed_field(binding)
+        if (set(binding) != _COMMON_BINDING_FIELDS | {changed_field}
                 or binding["schema"] != "card-save-preview.v1"
                 or not all(text(binding[key]) for key in ("caller_service_id", "scope", "txn", "request_id", "request_at"))
                 or not all(digest(binding[key]) for key in ("binding_id", "logical_digest", "effect_plan_digest"))
@@ -117,9 +149,8 @@ def preview_binding(result: Any) -> dict[str, Any]:
                 or not text(binding["catalog"]["version"]) or not digest(binding["catalog"]["content_hash"])
                 or type(binding["policy"]) is not dict or set(binding["policy"]) != {"resource", "content_hash"}
                 or not text(binding["policy"]["resource"]) or not digest(binding["policy"]["content_hash"])
-                or type(binding["coordinator_authority_changed"]) is not bool
-                or binding["reason"] != ("coordinator_authority_changed" if binding["coordinator_authority_changed"]
-                                          else "coordinator_authority_unchanged")
+                or type(binding[changed_field]) is not bool
+                or binding["reason"] != _reason(changed_field, binding[changed_field])
                 or type(binding["observed_at"]) is not int or type(binding["expires_at"]) is not int
                 or not 0 < binding["observed_at"] < binding["expires_at"] <= binding["observed_at"] + PREVIEW_TTL_SECONDS
                 or type(binding["members"]) is not list or len(binding["members"]) != 1
@@ -138,7 +169,7 @@ def preview_binding(result: Any) -> dict[str, Any]:
         if keys != sorted(set(keys)) or _key(member) in keys:
             raise ValueError
         if result["kind"] == "no_change" and (member["base_checksum"] != member["candidate_checksum"]
-                or binding["effect_plan_digest"] != _hash([]) or binding["coordinator_authority_changed"]):
+                or binding["effect_plan_digest"] != _hash([]) or binding[changed_field]):
             raise ValueError
         return binding
     except (KeyError, TypeError, ValueError):
@@ -227,7 +258,7 @@ class SavePreview:
                 request=original, now=signed_at, contract=AnswerContract.CARD_VERSION_V2)
             binding = preview_binding(result)
             if (set(result) != {"kind", "binding"} or result["kind"] != "preview"
-                    or set(binding) != BINDING_FIELDS or binding["schema"] != "card-save-preview.v1"
+                    or binding["schema"] != "card-save-preview.v1"
                     or binding["binding_id"] != _hash({key: value for key, value in binding.items()
                                                       if key != "binding_id"})
                     or binding["caller_service_id"] != caller.service_id
@@ -340,8 +371,8 @@ class SavePreview:
                          "base_checksum": original.content_hash(),
                          "candidate_checksum": original.content_hash() if no_change else candidate.content_hash()}],
             "reads": [_link(card) for coordinate, card in sorted(read_cards.items()) if coordinate != key],
-            "effect_plan_digest": _hash(effects), "coordinator_authority_changed": changed,
-            "reason": "coordinator_authority_changed" if changed else "coordinator_authority_unchanged",
+            "effect_plan_digest": _hash(effects), WRITTEN_CHANGED_FIELD: changed,
+            "reason": _reason(WRITTEN_CHANGED_FIELD, changed),
             "observed_at": observed_at, "expires_at": expires_at,
         }
         binding["binding_id"] = _hash(binding)
