@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from dataclasses import asdict, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -242,7 +243,8 @@ def test_existing_core_domain_coupling_may_only_shrink_from_frozen_base():
         if isinstance(node, ast.Import):
             assert not any("project_" in alias.name or "board" in alias.name for alias in node.names)
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
-            if any(part in node.value for part in ("project_", "work:project:", "project.")):
+            # "project." followed by a name is an operation; at the end of a sentence it is only a word.
+            if re.search(r"project_|work:project:|project\.\w", node.value):
                 assert hashlib.sha256(node.value.encode()).hexdigest() in literal_hashes
             assert "problem-board" not in node.value and "problem_board" not in node.value
 
