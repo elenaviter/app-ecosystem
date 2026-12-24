@@ -26,7 +26,9 @@ AGAIN_SECONDS = 5 * 60              # once, after a run that freed little: somet
 SETTLE_SECONDS = 60
 LATE_SECONDS = 5 * 60               # a count later than this says nothing about the run
 LITTLE = 10_000
+URGENT = 150_000                    # from here it does not wait for the hour, when URGENT_SWITCH exists too
 TIMEOUT = 60
+URGENT_SWITCH = "DOCKER_FILES_URGENT_ON"
 SWITCH, STATE, LOG = "DOCKER_FILES_ON", "docker_files.json", "docker_files.jsonl"
 STOPPED = "docker_files_stopped"
 MACHINE = "com.apple.Virtualization.VirtualMachine"
@@ -66,7 +68,7 @@ def keep_low(home: Path, *, now: float, total: Optional[int], blocked: Optional[
         return None
     state = load(home)
     before_state = dict(state)
-    line: Optional[dict] = None
+    lines: list = []
     pending = state.get("pending")
     if pending:
         if now - pending["at"] < SETTLE_SECONDS:
@@ -75,28 +77,33 @@ def keep_low(home: Path, *, now: float, total: Optional[int], blocked: Optional[
         late = now - pending["at"] > LATE_SECONDS        # the Mac slept, or the watch stood still
         freed = 0 if pending["rc"] != 0 else None if after is None or late else pending["before"] - after
         line = {**pending, "after": after, "freed": freed}
+        lines.append(line)
         state["pending"] = None
         second = pending.get("second_try", False)
+        urgent = pending.get("urgent", False)            # beside the hourly runs: it judges nothing
         poor = freed is not None and freed < LITTLE
         # A run that went well but freed little gets one more try soon. That try can only help: when it frees little too,
         # it doesn't count towards the stop, and the next one is an hour later.
-        state["again"] = poor and pending["rc"] == 0 and not second
-        if freed is not None and not (second and poor):  # a late count, or Docker gone, says nothing about the run
+        state["again"] = poor and pending["rc"] == 0 and not second and not urgent
+        if freed is not None and not urgent and not (second and poor):  # a late count, or Docker gone, says nothing about the run
             state["little"] = state.get("little", 0) + 1 if poor else 0
         state["stopped"] = line["stopped"] = state.get("little", 0) >= 2
-    elif not state.get("stopped") and total is not None and total >= LINE \
-            and now - state.get("last_at", 0) >= (AGAIN_SECONDS if state.get("again") else EVERY_SECONDS):
+    since = now - state.get("last_at", 0)
+    due = not pending and not state.get("stopped") and since >= (AGAIN_SECONDS if state.get("again") else EVERY_SECONDS)
+    # A search in a container opened 47,000 files in under a minute on 24 Dec 2026: an hour is too long to wait then.
+    hurry = not due and (total or 0) >= URGENT and since >= SETTLE_SECONDS and (home / URGENT_SWITCH).exists()
+    if (due or hurry) and total is not None and total >= LINE:
         count = measure()
-        if count is not None and count >= LINE:
+        if count is not None and count >= (LINE if due else URGENT):
             if blocked:
                 if state.get("skipped") != blocked:      # said once for each reason, not every minute
-                    line = {"at": now, "before": count, "skipped": blocked}
+                    lines.append({"at": now, "before": count, "skipped": blocked})
                 state["skipped"] = blocked
             elif dry_run:
-                line = {"at": now, "before": count, "dry_run": True}
+                lines.append({"at": now, "before": count, "dry_run": True})
                 state.update(last_at=now, skipped=None, again=False)
             else:
-                second = state.get("again", False)
+                second = due and state.get("again", False)
                 state.update(last_at=now, skipped=None, again=False)
                 _save(home, state)                       # first, so a run that hangs is not started again
                 started = time.time()
@@ -109,16 +116,19 @@ def keep_low(home: Path, *, now: float, total: Optional[int], blocked: Optional[
                 state["pending"] = {"at": now, "before": count, "rc": rc, "seconds": round(time.time() - started, 1)}
                 if second:
                     state["pending"]["second_try"] = True
+                if hurry:
+                    state["pending"]["urgent"] = True
     if state != before_state:
         _save(home, state)
-    if line:
+    if lines:
         try:
             with (home / LOG).open("a") as out:
-                out.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(line["at"])), **line},
-                                     sort_keys=True) + "\n")
+                for line in lines:
+                    out.write(json.dumps({"time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(line["at"])), **line},
+                                         sort_keys=True) + "\n")
         except OSError:
             pass
-    return line
+    return lines[-1] if lines else None
 
 
 def _save(home: Path, state: dict) -> None:

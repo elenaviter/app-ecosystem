@@ -157,6 +157,35 @@ class DockerFilesTest(unittest.TestCase):
         self.at(3900)
         self.assertEqual(len(self.calls), 3)
 
+    def test_from_the_urgent_line_it_does_not_wait_for_the_hour_once_that_is_switched_on(self):
+        self.frees = 500
+        self.at(0)                                       # the hourly run at 125,000
+        self.count = 160_000
+        self.at(60, open_files=175_000)
+        self.at(120, open_files=175_000)
+        self.assertEqual(len(self.calls), 1)             # without its switch: the hour holds
+        (self.home / docker_files.URGENT_SWITCH).touch()
+        self.at(180, open_files=175_000)
+        self.at(200, open_files=175_000)
+        self.assertEqual(len(self.calls), 2)
+        self.at(240, open_files=175_000)                 # the count of that run, and the next one at once
+        self.assertEqual(len(self.calls), 3)
+        self.count = 149_999
+        self.at(300, open_files=165_000)
+        self.at(360, open_files=165_000)
+        self.assertEqual(len(self.calls), 3)
+        self.assertEqual([x.get("urgent", False) for x in self.log()], [False, True, True])
+        self.assertLess(docker_files.load(self.home)["little"], 2)     # urgent runs judge nothing
+
+    def test_the_urgent_run_keeps_out_of_a_window_and_helps_after_a_stop(self):
+        (self.home / docker_files.URGENT_SWITCH).touch()
+        (self.home / docker_files.STATE).write_text(json.dumps({"stopped": True, "little": 2, "last_at": HIGH.observed_at - 60}))
+        self.count = 160_000
+        self.at(0, open_files=175_000, window_process=True)
+        self.assertEqual(self.calls, [])
+        self.at(60, open_files=175_000)
+        self.assertEqual(len(self.calls), 1)
+
     def test_a_second_try_that_is_cut_off_is_not_repeated_before_the_hour(self):
         self.count, self.frees = 165_000, 0
         self.at(0)
