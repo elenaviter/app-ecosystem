@@ -461,17 +461,17 @@ class IssuanceReservationStore:
                 record = json.loads(record) if isinstance(record, str) else dict(record)
                 expiry = "LEAST(r.created_at + (r.ttl_seconds * interval '1 second'), r.cap_expires_at)"
                 if slot == "refresh":
+                    # The Card's first end isn't a cap of the family: nobody chose it, and use moves it on.
                     family_id = f"ofam_{uuid.uuid4().hex}"
                     generation_id = f"ogen_{uuid.uuid4().hex}"
                     await connection.execute(
                         f"""
                         INSERT INTO {self.schema}.{TABLE_FAMILIES} (
                             family_id, tenant, project, registry_access_id, card_kind, client_id, subject,
-                            identity_scope, current_generation_id, state, expires_at, cap_expires_at,
-                            card_revision
+                            identity_scope, current_generation_id, state, expires_at, card_revision
                         )
                         SELECT $1, r.tenant, r.project, r.registry_access_id, $5, r.client_id, r.subject,
-                               $6, $7, 'active', {expiry}, r.cap_expires_at, r.card_revision
+                               $6, $7, 'active', {expiry}, r.card_revision
                           FROM {self.schema}.{TABLE_ISSUANCE_RESERVATIONS} AS r
                          WHERE r.tenant = $2 AND r.project = $3 AND r.transaction_id = $4 AND r.slot = 'refresh'
                         """,
@@ -506,6 +506,26 @@ class IssuanceReservationStore:
                     )
                 await self._settle_reservation(connection, transaction_id, slot, "activated", "applied")
         return "applied"
+
+    async def _free_issued_cap(self, connection: Any, family_id: str) -> None:
+        """Take away a cap that an original issuance wrote; the caller holds the family's lock.
+
+        It used to write the Card's first end as the cap, so an app in use was cut off then. A cap that a person chose
+        stays: it came with a later Card revision than the reservation's.
+        """
+        await connection.execute(
+            f"""
+            UPDATE {self.schema}.{TABLE_FAMILIES} AS family
+               SET cap_expires_at = NULL
+              FROM {self.schema}.{TABLE_ISSUANCE_RESERVATIONS} AS reservation
+              JOIN {self.schema}.{TABLE_REFRESH_GENERATIONS} AS generation
+                ON generation.token_sha256 = reservation.token_sha256
+             WHERE family.family_id = $1 AND generation.family_id = $1 AND reservation.slot = 'refresh'
+               AND reservation.cap_expires_at = family.cap_expires_at
+               AND reservation.card_revision = family.card_revision
+            """,
+            family_id,
+        )
 
     async def _settle_reservation(self, connection: Any, transaction_id: str, slot: str, state: str,
                                   outcome: str) -> None:

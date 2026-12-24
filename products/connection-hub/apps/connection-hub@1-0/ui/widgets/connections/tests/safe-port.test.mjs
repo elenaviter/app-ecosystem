@@ -40,7 +40,7 @@ function listening() {
 // The same policy file lives in the Problem Board widget (Applications) and the
 // Connection Hub widget (App Ecosystem). A change to one copy fails here until
 // both copies and both pins move together.
-const SAFE_PORT_SHA256 = 'da48b62f39ffdbdc665fd6829aaabe9271efc67b63bbfed0549dd86316e512ef'
+const SAFE_PORT_SHA256 = 'aa7b0df2c781d2e409dac3d4d3cc0a6333b469feaeb9e4d8bd66e269cc0d682c'
 
 test('this copy of safe-port.mjs is the shared policy, byte for byte', () => {
   const digest = createHash('sha256').update(readFileSync(new URL('./safe-port.mjs', import.meta.url))).digest('hex')
@@ -67,7 +67,7 @@ test('an unsafe Vite server block is refused before anything listens', () => {
     'middleware with the websocket on': { middlewareMode: true, hmr: false },
   }
   for (const [name, server] of Object.entries(refused)) assert.throws(() => assertSafeViteServer(server), Error, name)
-  assert.deepEqual(inProcessViteServer(), { middlewareMode: true, hmr: false, ws: false })
+  assert.deepEqual(inProcessViteServer(), { watch: null, middlewareMode: true, hmr: false, ws: false })
 })
 
 test('allocation skips a reserved or invalid answer a bounded number of times, then refuses', async () => {

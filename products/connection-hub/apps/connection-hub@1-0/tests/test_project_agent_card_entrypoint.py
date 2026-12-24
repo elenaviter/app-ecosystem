@@ -301,7 +301,7 @@ def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch)
     assert len(seen) == 1
 
 
-def _in_process_launch_setup(monkeypatch, *, catalog_version, catalogs=None):
+def _in_process_launch_setup(monkeypatch, *, catalog_version, catalogs=None, permission_answer=None):
     """The in-process approve with the real SDK path up to the device-code read."""
     from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials import serving
     from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import device
@@ -321,7 +321,7 @@ def _in_process_launch_setup(monkeypatch, *, catalog_version, catalogs=None):
         request.state.oauth_grant_store = bound
 
     async def permission(_entrypoint, data, *, tenant_project, owner_cards, include_approval_profile):
-        return {
+        return permission_answer or {
             "ok": True, "grant_version": "v1",
             "approval_profile": {"resource": "problem_board", "catalog_version": "c1", "permissions": ["work:relay"]},
         }
@@ -411,17 +411,98 @@ def test_a_reworded_catalog_keeps_her_launch_consent(monkeypatch):
     assert answer == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
 
 
-def test_a_catalog_that_changes_her_worker_profile_asks_her_and_names_it(monkeypatch):
+def _approve_seen(monkeypatch, *, catalogs, knows_within=True, permission_answer=None, succeeds=None):
+    """One delegated approve; what the platform's approval was called with, or ``None`` when it was not called."""
     from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+    from starlette.responses import JSONResponse
 
-    catalogs = {"c1": _board_catalog(),
-                "c2": _board_catalog(operations=("worker.publish", "project.agent.control", "assignment.assign"))}
-    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c2", catalogs=catalogs)
+    instance, payload, _built = _in_process_launch_setup(
+        monkeypatch, catalog_version="c2", catalogs=catalogs, permission_answer=permission_answer)
+    seen = []
+    if succeeds:
+        payload = {**payload, "succeeds": succeeds}
+        instance.pg_pool = object()
+        monkeypatch.setitem(type(instance).project_agent_launch_approve.__globals__, "card_succession_store",
+                            lambda *_: "claims")
+
+    async def approve_succeeding(request, *, claims, proof_access_id, predecessor_access_id, **launch):
+        assert (claims, proof_access_id, predecessor_access_id) == ("claims", *succeeds.values())
+        return await routes.approve_board_launch_device(request, **launch)
+
+    async def approve(request, *, catalog_version, within=None, **fields):
+        seen.append({"catalog_version": catalog_version, "within": within, "owner": fields["owner"]})
+        return JSONResponse({"ok": True, "state": "approved"})
+
+    async def approve_before(request, *, catalog_version, **fields):
+        seen.append({"catalog_version": catalog_version, "owner": fields["owner"]})
+        return JSONResponse({"ok": True, "state": "approved"})
+
+    monkeypatch.setattr(routes, "approve_board_launch_device", approve if knows_within else approve_before)
+    monkeypatch.setattr(routes, "approve_succeeding_device", approve_succeeding, raising=False)
     with bind_peer_caller_bundle_id("problem-board@1-0"):
         answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
-    assert answer["error"] == "consent_catalog_changed" and answer["status"] == 409
+    return answer, seen
+
+
+_WIDER = ("worker.publish", "project.agent.control", "assignment.assign")
+
+
+def test_a_new_right_stops_no_start_and_is_not_given(monkeypatch):
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=_WIDER)}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs)
+    assert answer == {"ok": True, "state": "approved"}
+    assert seen == [{
+        "catalog_version": "c2", "owner": {"user_id": "owner", "permissions": ["work:relay"]},
+        "within": {"resource_operations": {"problem_board": ["project.agent.control", "worker.publish"]},
+                   "resource_grants": {"problem_board": ["work:relay"]}, "named_service_operations": {}},
+    }]
+
+
+def test_a_new_right_stops_no_succession_and_is_not_given(monkeypatch):
+    """The agent that takes over is held to both: what was approved, and the Card it takes over from."""
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=_WIDER)}
+    answer, seen = _approve_seen(
+        monkeypatch, catalogs=catalogs, succeeds={"proof_access_id": "card-new", "predecessor_access_id": "card-old"})
+    assert answer == {"ok": True, "state": "approved"}
+    assert seen[0]["within"]["resource_operations"] == {"problem_board": ["project.agent.control", "worker.publish"]}
+
+
+def test_a_removed_right_stops_no_start(monkeypatch):
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=("worker.publish",))}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs)
+    assert answer["ok"] is True
+    assert seen[0]["within"]["resource_operations"] == {"problem_board": ["worker.publish"]}
+
+
+def test_a_reworded_right_stops_no_start_and_sets_no_limit(monkeypatch):
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(description="Reworded")}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs)
+    assert answer["ok"] is True and seen[0]["within"] is None and seen[0]["catalog_version"] == "c2"
+
+
+def test_a_platform_that_cannot_keep_the_limit_is_not_asked(monkeypatch):
+    """This app can be reloaded before the platform under it: it then refuses, and never gives the wider profile."""
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=_WIDER)}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs, knows_within=False)
+    assert (answer["error"], answer["status"], seen) == ("consent_catalog_changed", 409, [])
     assert answer["change"]["operations"] == {"added": ["assignment.assign"], "removed": []}
     assert (answer["saved_catalog_version"], answer["active_catalog_version"]) == ("c1", "c2")
+
+
+def test_a_saved_version_that_is_gone_or_nothing_left_refuses(monkeypatch):
+    answer, seen = _approve_seen(monkeypatch, catalogs={"c2": _board_catalog()})
+    assert (answer["error"], answer["change"], seen) == ("consent_catalog_changed", {"reason": "baseline_missing"}, [])
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=("assignment.assign",))}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs)
+    assert (answer["error"], seen) == ("consent_catalog_changed", [])
+
+
+def test_a_consent_withdrawn_before_the_decision_refuses_whatever_the_catalog(monkeypatch):
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=_WIDER)}
+    withdrawn = {"ok": False, "error": "agent_launch_consent_required", "status": 403}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs, permission_answer=withdrawn)
+    assert (answer, seen) == (withdrawn, [])
 
 
 def test_the_carrier_carries_the_serving_process_app(monkeypatch):

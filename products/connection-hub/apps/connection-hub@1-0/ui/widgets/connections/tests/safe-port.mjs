@@ -77,13 +77,20 @@ export function assertSafeViteServer(server = {}) {
   return server
 }
 
+/**
+ * No file watcher: no test edits a source file while its server runs. Linux allows a user 128 watchers (inotify
+ * instances) for all processes together, so the page suite beside other runs failed at random with "EMFILE: too many
+ * open files, watch ...".
+ */
+const NO_WATCHER = { watch: null }
+
 /** The `server` block for a listening Vite test server, checked before use. */
 export async function safeViteServer(extra = {}, options = {}) {
   const port = await allocateLoopbackPort(options)
-  return assertSafeViteServer({ ...extra, port, host: LOOPBACK, strictPort: true })
+  return assertSafeViteServer({ ...NO_WATCHER, ...extra, port, host: LOOPBACK, strictPort: true })
 }
 
 /** The `server` block for an in-process (middleware-mode) Vite test server. */
 export function inProcessViteServer(extra = {}) {
-  return assertSafeViteServer({ ...extra, middlewareMode: true, hmr: false, ws: false })
+  return assertSafeViteServer({ ...NO_WATCHER, ...extra, middlewareMode: true, hmr: false, ws: false })
 }
