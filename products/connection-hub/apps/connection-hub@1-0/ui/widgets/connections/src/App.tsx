@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UnknownAction } from '@reduxjs/toolkit';
-import { LOST_READ, MISSING_AGAIN_MS } from './api/lostRead';
+import { LOST_READ, nextProbeDelay } from './api/lostRead';
+import { probeOperationReachable } from './api/client';
 import { settings } from './api/settings';
 import { signedInAccount, switchPlatformAccount, type SignedInAccount } from './api/platformAuth';
 import { useAppDispatch, useAppSelector } from './app/hooks';
@@ -245,21 +246,74 @@ export default function App() {
     }
   }, [dispatch]);
 
-  // W3046: while a list could not be read, ask again: every 30 s while the page is in view, and at once when the
-  // connection is back or the person returns to it.
+  // W599: while a list could not be read, send one small request on a growing, jittered pause to learn whether it can
+  // be read again — not all six lists on a fixed 30 s clock. The probe reads one of the missing lists itself, so it
+  // asks the Hub's own app (which answers 503 while it restarts), never the platform behind it. The pause grows up to
+  // 60 s for as long as any list stays missing, whatever the probe said; only a read that worked, or the person coming
+  // back, sets it to the base pause. When a read works, readMissing turns false and the cleanup stops the loop.
   const readMissing = errors.includes(LOST_READ);
+  // The operations whose own read is missing right now, so the probe asks one that is actually away (a single list that
+  // keeps failing, or the whole app). Each carries the same query its own read sends, so the probe is the light read
+  // the list uses (delegated_access_list omits the per-operation policies — delegatedAccessSlice.ts). Kept in a ref so
+  // the loop reads the current set without re-subscribing.
+  const missingOps: { operation: string; query?: Record<string, string> }[] = [];
+  if (identityError === LOST_READ) missingOps.push({ operation: 'connection_edges_list' });
+  if (authenticatorsError === LOST_READ) missingOps.push({ operation: 'authenticators_list' });
+  if (delegatedAccessError === LOST_READ) missingOps.push({ operation: 'delegated_access_list', query: { invocation_policies: 'omit' } });
+  if (delegatedToKdcubeError === LOST_READ) missingOps.push({ operation: 'delegated_to_kdcube_catalog' });
+  if (providerConnectionsError === LOST_READ) missingOps.push({ operation: 'connections_catalog' });
+  if (remoteMcpError === LOST_READ) missingOps.push({ operation: 'remote_mcp_connectors_list' });
+  const missingOpsRef = useRef(missingOps);
+  missingOpsRef.current = missingOps;
   useEffect(() => {
     if (!readMissing) return undefined;
-    const again = () => { if (document.visibilityState === 'visible') void refresh(); };
-    const timer = setInterval(again, MISSING_AGAIN_MS);
-    window.addEventListener('online', again);
-    window.addEventListener('focus', again);
-    document.addEventListener('visibilitychange', again);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    // One probe under way and one timer at any moment, however often the person returns to the tab: `schedule` always
+    // clears the pending timer before it sets one, and `inFlight` stops a second probe from starting beside the first.
+    let inFlight = false;
+    const clearTimer = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
+    const schedule = (delay: number) => {
+      clearTimer();
+      timer = setTimeout(() => { timer = null; void probe(); }, delay);
+    };
+    async function probe() {
+      if (stopped || inFlight) return;
+      // Out of view: send nothing, but keep lengthening the pause so a page left in the background is never a cost.
+      if (document.visibilityState !== 'visible') { schedule(nextProbeDelay(attempt)); attempt += 1; return; }
+      const op = missingOpsRef.current[0];
+      inFlight = true;
+      let back = false;
+      try { back = op ? await probeOperationReachable(op.operation, op.query) : true; }
+      finally { inFlight = false; }
+      if (stopped) return;
+      if (back) {
+        // A missing list can be read again: read them all once, and drop back to the base pause so recovery is prompt.
+        void refresh();
+        attempt = 0;
+      }
+      // The pause grows whatever the probe said — so a list that keeps failing is asked on a lengthening pause up to
+      // 60 s, never every 2 to 4 seconds. It drops back only above (a read that worked) or in `now` (the person came back).
+      schedule(nextProbeDelay(attempt));
+      attempt += 1;
+    }
+    const now = () => {
+      if (stopped) return;
+      attempt = 0;
+      schedule(0);
+    };
+    schedule(nextProbeDelay(attempt));
+    attempt += 1;
+    window.addEventListener('online', now);
+    window.addEventListener('focus', now);
+    document.addEventListener('visibilitychange', now);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener('online', again);
-      window.removeEventListener('focus', again);
-      document.removeEventListener('visibilitychange', again);
+      stopped = true;
+      clearTimer();
+      window.removeEventListener('online', now);
+      window.removeEventListener('focus', now);
+      document.removeEventListener('visibilitychange', now);
     };
   }, [readMissing, refresh]);
 

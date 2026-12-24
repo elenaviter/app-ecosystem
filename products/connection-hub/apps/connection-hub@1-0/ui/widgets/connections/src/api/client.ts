@@ -5,7 +5,7 @@
 
 import { collectShown } from '../features/anonymize/anonymizeState';
 import { errorDetail } from './errorDetail';
-import { changeOnce, readThroughDrops } from './lostRead';
+import { changeOnce, MISSING_PROBE_TIMEOUT_MS, readThroughDrops } from './lostRead';
 import { settings } from './settings';
 
 export type ConnectionsCallOperation = <T>(
@@ -207,4 +207,37 @@ export function postPublicOp<T>(operation: string, payload: Record<string, unkno
 
 export function getPublicOp<T>(operation: string, query: Record<string, string> = {}): Promise<T> {
   return readThroughDrops(() => request<T>('GET', operation, {}, 'public', query));
+}
+
+/** W599: one small request that tells whether a list that could not be read can be read again. While a list is missing
+ *  the page sends this instead of re-reading all six lists, so an outage costs one small request on a growing pause,
+ *  not twenty-four every thirty seconds. It reads one of the missing lists itself — one attempt, no retry — exactly as
+ *  the page's own read asks it (`query` carries the same parameters, e.g. `invocation_policies: 'omit'`), so it is the
+ *  light read the list uses and asks the right server in both cases: the Hub's own app (which answers 502, 503 or 504
+ *  while it restarts), not the platform behind it (which keeps answering a reload of the app). The time limit sits far
+ *  above a slow but working read (finding 3), so a list that answers late still counts as read. A real HTTP answer —
+ *  even a refusal — means the list can be read again; a lost request or a gateway page (502, 503, 504) means away. */
+export async function probeOperationReachable(
+  operation: string,
+  query: Record<string, string> = {},
+  timeoutMs: number = MISSING_PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const target = new URL(apiUrl('operations', operation), window.location.origin);
+    Object.entries(query).forEach(([key, value]) => target.searchParams.set(key, value));
+    const response = await fetch(target.toString(), {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: settings.authHeaders({ Accept: 'application/json' }),
+      signal: controller.signal,
+    });
+    return ![502, 503, 504].includes(response.status);
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }
