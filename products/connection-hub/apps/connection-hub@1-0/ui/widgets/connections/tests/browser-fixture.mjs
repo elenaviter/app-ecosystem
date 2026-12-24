@@ -32,7 +32,8 @@ export async function launchBrowser() {
   }
 }
 
-export async function startFixtureServer() {
+// ``alias`` replaces a module the checkout alone doesn't hold (the shared session helper), so the whole page can be opened.
+export async function startFixtureServer(alias = {}) {
   // W605: an OS-allocated loopback port no live service uses (Vite reads port
   // 0 as 5173, which shadowed dev-main's live UI on 2026-10-06), given to Vite
   // with strictPort so a lost race fails instead of moving (see safe-port.mjs).
@@ -48,7 +49,7 @@ export async function startFixtureServer() {
     cacheDir,
     configFile: false,
     plugins: [react()],
-    resolve: { alias: loaded.config.resolve.alias },
+    resolve: { alias: { ...loaded.config.resolve.alias, ...alias } },
     server: serverConfig,
     logLevel: 'silent',
   })

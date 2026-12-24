@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { UnknownAction } from '@reduxjs/toolkit';
+import { LOST_READ, MISSING_AGAIN_MS } from './api/lostRead';
 import { settings } from './api/settings';
 import { signedInAccount, switchPlatformAccount, type SignedInAccount } from './api/platformAuth';
 import { useAppDispatch, useAppSelector } from './app/hooks';
@@ -194,7 +196,11 @@ export default function App() {
     remoteMcp: remoteMcpLoading,
   });
   const loadingSeconds = useElapsedSeconds(loading);
-  const errors = [identityError, authenticatorsError, delegatedAccessError, delegatedToKdcubeError, providerConnectionsError, remoteMcpError].filter(Boolean) as string[];
+  // W3046: the page gives way to "Loading…" only at its start. A list read again later fills in where it stands, so
+  // nothing the person is writing is taken from them.
+  const [started, setStarted] = useState(false);
+  useEffect(() => { if (runtimeReady && !loading) setStarted(true); }, [runtimeReady, loading]);
+  const errors = [...new Set([identityError, authenticatorsError, delegatedAccessError, delegatedToKdcubeError, providerConnectionsError, remoteMcpError].filter(Boolean) as string[])];
 
   const dismissErrors = () => {
     dispatch(clearIdentityError());
@@ -211,24 +217,51 @@ export default function App() {
     if (refreshInFlight.current) return;
     refreshInFlight.current = true;
     setRefreshing(true);
+    // W3046: a list that is read again takes back its own line that it could not be read; a refusal stays to be read.
+    const again = async (list: 'identity' | 'authenticators' | 'delegatedAccess' | 'delegatedToKdcube' | 'providerConnections' | 'remoteMcp', load: () => { unwrap: () => Promise<unknown> }, clear: () => UnknownAction) => {
+      try {
+        await load().unwrap();
+        dispatch((run, state) => { if (state()[list].error === LOST_READ) run(clear()); });
+        return true;
+      } catch {
+        return false;
+      }
+    };
     try {
       await Promise.all([
-        dispatch(loadConnectionEdges()).unwrap().catch(() => undefined),
-        dispatch(loadAuthenticators()).unwrap().catch(() => undefined),
-        dispatch(loadDelegatedAccess()).unwrap()
-          .then(() => setDelegatedAccessSummonState((current) => (
+        again('identity', () => dispatch(loadConnectionEdges()), clearIdentityError),
+        again('authenticators', () => dispatch(loadAuthenticators()), clearAuthenticatorsError),
+        again('delegatedAccess', () => dispatch(loadDelegatedAccess()), clearDelegatedAccessError)
+          .then((read) => { if (read) setDelegatedAccessSummonState((current) => (
             current === 'failed' ? 'ready' : current
-          )))
-          .catch(() => undefined),
-        dispatch(loadDelegatedToKdcube()).unwrap().catch(() => undefined),
-        dispatch(loadProviderConnections()).unwrap().catch(() => undefined),
-        dispatch(loadRemoteMcpConnectors()).unwrap().catch(() => undefined),
+          )); }),
+        again('delegatedToKdcube', () => dispatch(loadDelegatedToKdcube()), clearDelegatedToKdcubeError),
+        again('providerConnections', () => dispatch(loadProviderConnections()), clearProviderConnectionsError),
+        again('remoteMcp', () => dispatch(loadRemoteMcpConnectors()), clearRemoteMcpError),
       ]);
     } finally {
       refreshInFlight.current = false;
       setRefreshing(false);
     }
   }, [dispatch]);
+
+  // W3046: while a list could not be read, ask again: every 30 s while the page is in view, and at once when the
+  // connection is back or the person returns to it.
+  const readMissing = errors.includes(LOST_READ);
+  useEffect(() => {
+    if (!readMissing) return undefined;
+    const again = () => { if (document.visibilityState === 'visible') void refresh(); };
+    const timer = setInterval(again, MISSING_AGAIN_MS);
+    window.addEventListener('online', again);
+    window.addEventListener('focus', again);
+    document.addEventListener('visibilitychange', again);
+    return () => {
+      clearInterval(timer);
+      window.removeEventListener('online', again);
+      window.removeEventListener('focus', again);
+      document.removeEventListener('visibilitychange', again);
+    };
+  }, [readMissing, refresh]);
 
   // The OAuth approval happens in another tab. Primary completion signal:
   // the callback page pushes a same-origin BroadcastChannel message the
@@ -493,7 +526,7 @@ export default function App() {
   // Every other wait names what it is waiting for and for how long.
   const consentInView = activeTab === 'delegatedAccess'
     && Boolean(oauthConsentId(delegatedAccessOpenParams ?? undefined));
-  if (loading && !consentInView) {
+  if (loading && !started && !consentInView) {
     return (
       <div className="page">
         <h1>Integrations</h1>

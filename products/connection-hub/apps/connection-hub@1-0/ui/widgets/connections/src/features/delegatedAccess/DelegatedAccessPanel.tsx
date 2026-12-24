@@ -6881,11 +6881,23 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         </p>
       ) : null}
 
-      {!items.length ? (
+      {/* W3046: only a list that was read may say that nothing is granted. */}
+      {!items.length && accessCards === 'loaded' ? (
         <p className="muted">
           Nothing granted yet. Access appears here when an agent asks and you
           approve, when you create an automation token, or when you approve an
           external client's OAuth connect.
+        </p>
+      ) : null}
+      {!items.length && accessCards === 'loading' ? (
+        <p className="muted" role="status">Reading your access cards…</p>
+      ) : null}
+      {!items.length && accessCards === 'failed' ? (
+        <p className="muted" role="status">
+          Your access cards could not be read.{' '}
+          <button type="button" className="inline-more" onClick={() => void dispatch(loadDelegatedAccess())}>
+            Try again
+          </button>
         </p>
       ) : null}
     </section>

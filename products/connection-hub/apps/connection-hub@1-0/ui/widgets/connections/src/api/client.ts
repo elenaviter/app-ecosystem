@@ -5,6 +5,7 @@
 
 import { collectShown } from '../features/anonymize/anonymizeState';
 import { errorDetail } from './errorDetail';
+import { changeOnce, readThroughDrops } from './lostRead';
 import { settings } from './settings';
 
 export type ConnectionsCallOperation = <T>(
@@ -42,7 +43,11 @@ export function publicMcpUrl(alias: string): string {
 /** The platform's existing role-filtered app catalog. Connection Hub reads it
  *  to show the APIs behind the wildcard service grant; it does not maintain a
  *  second surface inventory. */
-export async function getBundlesCatalog(): Promise<unknown> {
+export function getBundlesCatalog(): Promise<unknown> {
+  return readThroughDrops(readBundlesCatalog);
+}
+
+async function readBundlesCatalog(): Promise<unknown> {
   const target = new URL(`${settings.getBaseUrl()}/api/integrations/bundles`, window.location.origin);
   target.searchParams.set('tenant', settings.getTenant());
   target.searchParams.set('project', settings.getProject());
@@ -64,7 +69,7 @@ export async function getBundlesCatalog(): Promise<unknown> {
     const detail = parsed && typeof parsed === 'object' && 'detail' in parsed
       ? String((parsed as Record<string, unknown>).detail)
       : body || response.statusText;
-    throw new Error(detail || `Application APIs could not be loaded: ${response.status}`);
+    throw new OperationError(detail || `Application APIs could not be loaded: ${response.status}`, '', response.status);
   }
   return parsed;
 }
@@ -96,7 +101,8 @@ async function operationCsrfToken(operation: string, headers: Headers): Promise<
   }
   if (!response.ok) {
     // The first request of a guarded action: a person without the right is refused here, before the action itself.
-    throw new Error(errorDetail(parsed, text || response.statusText) || `CSRF preparation failed: ${response.status}`);
+    throw new OperationError(errorDetail(parsed, text || response.statusText) || `CSRF preparation failed: ${response.status}`,
+      errorCode(parsed), response.status, Boolean(errorDetail(parsed, '')));
   }
   if (!parsed.csrf_required) return '';
   const token = String(parsed.csrf_token || '').trim();
@@ -109,12 +115,15 @@ async function operationCsrfToken(operation: string, headers: Headers): Promise<
 export class OperationError extends Error {
   readonly code: string;
   readonly status: number;
+  /** Whether the message is a sentence of the server, not its raw body. */
+  readonly worded: boolean;
 
-  constructor(message: string, code: string, status: number) {
+  constructor(message: string, code: string, status: number, worded = false) {
     super(message);
     this.name = 'OperationError';
     this.code = code;
     this.status = status;
+    this.worded = worded;
   }
 }
 
@@ -173,23 +182,29 @@ async function request<T>(
       errorDetail(parsed, text || response.statusText) || `${operation} failed: ${response.status}`,
       errorCode(parsed),
       response.status,
+      Boolean(errorDetail(parsed, '')),
     );
   }
   return unwrap<T>(operation, parsed);
 }
 
 export function getOp<T>(operation: string, query: Record<string, string> = {}): Promise<T> {
-  return request<T>('GET', operation, {}, 'operations', query);
+  return readThroughDrops(() => request<T>('GET', operation, {}, 'operations', query));
 }
 
 export function postOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
-  return request<T>('POST', operation, payload);
+  return changeOnce(() => request<T>('POST', operation, payload));
+}
+
+/** A read that needs a payload, so it goes as a POST: it changes nothing and may be asked again. */
+export function postReadOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
+  return readThroughDrops(() => request<T>('POST', operation, payload));
 }
 
 export function postPublicOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
-  return request<T>('POST', operation, payload, 'public');
+  return changeOnce(() => request<T>('POST', operation, payload, 'public'));
 }
 
 export function getPublicOp<T>(operation: string, query: Record<string, string> = {}): Promise<T> {
-  return request<T>('GET', operation, {}, 'public', query);
+  return readThroughDrops(() => request<T>('GET', operation, {}, 'public', query));
 }

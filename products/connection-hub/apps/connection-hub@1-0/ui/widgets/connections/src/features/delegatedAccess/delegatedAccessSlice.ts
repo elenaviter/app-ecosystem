@@ -1,5 +1,5 @@
 import { createAsyncThunk, createSlice, type PayloadAction } from '@reduxjs/toolkit';
-import { getOp, postOp } from '../../api/client';
+import { getOp, postOp, postReadOp } from '../../api/client';
 import { isPolicyPending } from './focusedGrantRecovery';
 import { outsideControlText } from './agentCardConsent';
 import { agentGrantWirePayload, type GrantAgentAccessArgs } from './agentGrantPayload';
@@ -135,7 +135,7 @@ export const readInvocationPolicies = createAsyncThunk<
   'delegatedAccess/readInvocationPolicies',
   async (accessIds, { rejectWithValue }) => {
     try {
-      const res = await postOp<DelegatedInvocationPoliciesReadResult>(
+      const res = await postReadOp<DelegatedInvocationPoliciesReadResult>(
         'delegated_invocation_policies_read', { access_ids: accessIds },
       );
       if (!res?.ok || !res.invocation_policies) {

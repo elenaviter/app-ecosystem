@@ -3,7 +3,7 @@
 // service learns the decision and who made it, and checks its own rules again. Only the person the confirmation names
 // sees it; anyone else, or after it lapses, sees that there is nothing to confirm.
 import { useCallback, useEffect, useState } from 'react';
-import { postOp } from '../../api/client';
+import { postOp, postReadOp } from '../../api/client';
 import { startPlatformSignIn } from '../../api/platformAuth';
 
 interface ActionConfirmation {
@@ -47,7 +47,7 @@ export function ActionConfirmationPage({ confirmationId }: { confirmationId: str
 
   useEffect(() => {
     let cancelled = false;
-    postOp<ActionConfirmation>('action_confirmation_read', { confirmation_id: confirmationId })
+    postReadOp<ActionConfirmation>('action_confirmation_read', { confirmation_id: confirmationId })
       .then((answer) => {
         if (cancelled) return;
         if (answer?.ok !== true) { settle(errorCode(answer)); return; }

@@ -18,7 +18,7 @@ interface ConnectionEdgesPanelProps {
 
 export function ConnectionEdgesPanel({ telegramConnectStatus = 'idle' }: ConnectionEdgesPanelProps) {
   const dispatch = useAppDispatch();
-  const { edges, telegramChallenge, busy } = useAppSelector((s) => s.identity);
+  const { edges, telegramChallenge, busy, loading, read } = useAppSelector((s) => s.identity);
   const [provider, setProvider] = useState(providerOptions[0]);
   const [subject, setSubject] = useState('');
   const [label, setLabel] = useState('');
@@ -51,7 +51,7 @@ export function ConnectionEdgesPanel({ telegramConnectStatus = 'idle' }: Connect
     <section className="card">
       <div className="card-head card-head--row">
         <span className="whose-list">
-          <span className="whose-list-label">{edges.length} linked identit{edges.length === 1 ? 'y' : 'ies'}</span>
+          <span className="whose-list-label">{read ? `${edges.length} linked identit${edges.length === 1 ? 'y' : 'ies'}` : 'Linked identities'}</span>
           <InfoMark text="An identity on another channel, such as a Telegram account, that KDCube recognises as you. Linking proves it is yours; it grants no access by itself." />
         </span>
         {!addOpen ? (
@@ -132,8 +132,17 @@ export function ConnectionEdgesPanel({ telegramConnectStatus = 'idle' }: Connect
             );
           })}
         </ul>
-      ) : (
+      ) : read ? (
         <p className="muted">No linked identities yet.</p>
+      ) : loading ? (
+        <p className="muted" role="status">Reading your linked identities…</p>
+      ) : (
+        <p className="muted" role="status">
+          Your linked identities could not be read.{' '}
+          <button type="button" className="inline-more" onClick={() => void dispatch(loadConnectionEdges())}>
+            Try again
+          </button>
+        </p>
       )}
     </section>
   );

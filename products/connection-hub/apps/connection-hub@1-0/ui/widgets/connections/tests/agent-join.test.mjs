@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
+import { LOST_CHANGE } from '../src/api/lostRead.ts'
 import { CONSENT_SERVER_AWAY, decisionProblem } from '../src/features/delegatedAccess/consentProblem.ts'
 import { agentJoin, agentMay } from '../src/features/delegatedAccess/agentJoin.ts'
 
@@ -71,6 +72,6 @@ test('the list names everything that would be saved: groups, an unknown action, 
 
 test('a server that is away is said plainly; a refusal keeps its own sentence', () => {
   const failed = (more) => Object.assign(new Error('said by the server'), more)
-  for (const error of [new TypeError('Failed to fetch'), failed({ status: 502, code: '' }), failed({ status: 503 })]) assert.equal(decisionProblem(error), CONSENT_SERVER_AWAY)
+  for (const error of [new TypeError('Failed to fetch'), new Error(LOST_CHANGE), failed({ status: 502, code: '' }), failed({ status: 503 })]) assert.equal(decisionProblem(error), CONSENT_SERVER_AWAY)
   for (const error of [failed({ status: 503, code: 'delegated_cards_unavailable' }), failed({ status: 400 })]) assert.equal(decisionProblem(error), 'said by the server')
 })
