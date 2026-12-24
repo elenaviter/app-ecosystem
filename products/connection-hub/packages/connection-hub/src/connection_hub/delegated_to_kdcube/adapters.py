@@ -22,6 +22,7 @@ class DelegatedToKdcubeAdapter(ABC):
     authorize_url: str = ""
     token_url: str = ""
     oauth_default_scopes: tuple[str, ...] = ()
+    access_settings_url: str = ""
 
     @property
     def oauth_enabled(self) -> bool:
@@ -188,6 +189,17 @@ class DelegatedToKdcubeAdapter(ABC):
         refreshed["oauth"] = bool(refreshed.get("oauth", True))
         refreshed["refreshed_at"] = int(time.time())
         return refreshed
+
+    async def end_access(self, credential: dict[str, Any], *, client_id: str, client_secret: str) -> bool:
+        """End the access this credential gives, at the provider. True only when the provider confirms it.
+
+        Called when a person disconnects, and only for an adapter that names
+        ``access_settings_url``, the provider's page where the person can end
+        the access without this service. May raise; the caller then counts it
+        as not confirmed.
+        """
+        del credential, client_id, client_secret
+        return False
 
     async def fetch_profile(self, *, access_token: str, token: dict[str, Any] | None = None) -> dict[str, Any]:
         del access_token, token
