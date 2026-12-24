@@ -485,6 +485,7 @@ def device_poll_cases() -> list[dict]:
         ("server_error", 600, 5, 300.0, ["status:500"]),
         ("server_restarts", 600, 5, 300.0,
          ["authorization_pending", "status:502", "no_answer", "status:503", "status:504", "authorization_pending", "ok"]),
+        ("too_many_requests", 600, 5, 300.0, ["authorization_pending", "status:429", "status:429", "authorization_pending", "ok"]),
         ("server_stays_away", 60, 5, None, ["status:502"] * 10),
         ("slow_down_after_away", 600, 5, 300.0, ["status:502", "slow_down", "no_answer", "ok"]),
         ("prompt_expires", 12, 5, 300.0, ["authorization_pending"] * 10),

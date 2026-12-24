@@ -360,6 +360,29 @@
    "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
   },
   {
+   "exchanges": 5,
+   "expires_in": 600,
+   "interval": 5,
+   "name": "too_many_requests",
+   "presented": 1,
+   "script": [
+    "authorization_pending",
+    "status:429",
+    "status:429",
+    "authorization_pending",
+    "ok"
+   ],
+   "sleeps": [
+    5.0,
+    5.0,
+    10.0,
+    20.0,
+    5.0
+   ],
+   "timeout": 300.0,
+   "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"\",\"token_type\":\"Bearer\"}"
+  },
+  {
    "error": "oauth_device_expired",
    "exchanges": 3,
    "expires_in": 60,

@@ -250,6 +250,25 @@ async def test_device_flow_honors_pending_and_slow_down_before_returning_token()
 
 
 @pytest.mark.asyncio
+async def test_device_flow_waits_when_the_server_asks_for_fewer_calls():
+    """Too many requests (429) says nothing about the approval: the client asks again later and still gets its token."""
+
+    busy = AuthorizationError("oauth_token_request_failed", "too many requests")
+    busy.details = {"status": 429}
+    token = OAuthTokenSet(access_token="access", refresh_token="refresh", expires_at=3600, access_id="aut_one", card_kind="agent")
+    clock = _Clock()
+    flow = DeviceAuthorizationFlow(client=_ScriptedClient([busy, busy, token]), sleep=clock.sleep, monotonic=clock.monotonic)
+    grant = await flow.authorize_discovered(
+        protected_resource_metadata_url="https://runtime.example.test/metadata",
+        discovered=_discovered(),
+        resource="https://runtime.example.test/mcp",
+        presenter=lambda _prompt: None,
+    )
+    assert grant.token is token
+    assert clock.now == 5 + 10 + 20
+
+
+@pytest.mark.asyncio
 async def test_device_flow_outlives_a_restart_of_the_server():
     """An approval given while the server restarts still arrives: a gateway's answer and a lost connection say nothing
     about the request, so the client asks again, less and less often, until the server is back."""
