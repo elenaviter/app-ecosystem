@@ -153,7 +153,7 @@ async function request<T>(
     init.body = JSON.stringify({ data: payload });
   }
   if (hostCallOperation && route === 'operations') {
-    const answer = await hostCallOperation<T>(method, operation, payload, { headers: bridgeHeaders });
+    const answer = await hostCallOperation<T>(method, operation, { ...query, ...payload }, { headers: bridgeHeaders });
     collectShown(answer);
     return answer;
   }
@@ -178,8 +178,8 @@ async function request<T>(
   return unwrap<T>(operation, parsed);
 }
 
-export function getOp<T>(operation: string): Promise<T> {
-  return request<T>('GET', operation);
+export function getOp<T>(operation: string, query: Record<string, string> = {}): Promise<T> {
+  return request<T>('GET', operation, {}, 'operations', query);
 }
 
 export function postOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {

@@ -363,7 +363,8 @@ export interface DelegatedAccessRecord {
   /** An application's shared descriptor Control: what its application answered when asked to publish first. */
   descriptor_publication?: DelegatedDescriptorPublication;
   /** Invocation limits live beside card authority and are enforced immediately
-   *  before the operation is admitted. An absent row means reusable. */
+   *  before the operation is admitted. An absent row means reusable; an absent list means the page has not read
+   *  them yet (`invocationPolicyReads.ts`). */
   invocation_policies?: DelegatedInvocationPolicy[];
   /** Per resource: the descriptor authority (catalog row or connector), the
    *  revision and digest the card accepted at its last save, and one digest
@@ -589,6 +590,14 @@ export interface DelegatedAccessRevokeResult {
   error?: string;
   message?: string;
   status?: number;
+}
+
+/** `delegated_invocation_policies_read`: the policies of the named Cards, by access id. */
+export interface DelegatedInvocationPoliciesReadResult {
+  ok?: boolean;
+  error?: string;
+  message?: string;
+  invocation_policies?: Record<string, DelegatedInvocationPolicy[]>;
 }
 
 export interface DelegatedInvocationPolicyResult {

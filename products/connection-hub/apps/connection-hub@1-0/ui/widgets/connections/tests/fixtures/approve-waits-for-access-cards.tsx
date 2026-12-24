@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 
 import { setConnectionsCallOperation } from '../../src/api/client'
+import { noInvocationPolicies } from './invocation-policies'
 import { store } from '../../src/app/store'
 import { DelegatedAccessPanel } from '../../src/features/delegatedAccess/DelegatedAccessPanel'
 import { loadDelegatedAccess } from '../../src/features/delegatedAccess/delegatedAccessSlice'
@@ -56,7 +57,8 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 
 let answerList: (mode: 'ok' | 'fail') => void = () => {}
 w.__answerList = (mode: 'ok' | 'fail') => answerList(mode)
-setConnectionsCallOperation(async (_method, operation) => {
+setConnectionsCallOperation(async (_method, operation, data) => {
+  if (operation === 'delegated_invocation_policies_read') return noInvocationPolicies(data)
   if (operation === 'delegated_access_list') {
     const mode = await new Promise<'ok' | 'fail'>((resolve) => { answerList = resolve })
     if (mode === 'fail') throw new Error('delegated_access_list failed: 503')
