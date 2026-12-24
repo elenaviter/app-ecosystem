@@ -22,6 +22,7 @@ from .handles import open_file_counter, parse_processes
 
 LINE = 120_000
 EVERY_SECONDS = 3600
+AGAIN_SECONDS = 5 * 60              # once, after a run that freed little: something was reading the files just then
 SETTLE_SECONDS = 60
 LATE_SECONDS = 5 * 60               # a count later than this says nothing about the run
 LITTLE = 10_000
@@ -75,11 +76,16 @@ def keep_low(home: Path, *, now: float, total: Optional[int], blocked: Optional[
         freed = 0 if pending["rc"] != 0 else None if after is None or late else pending["before"] - after
         line = {**pending, "after": after, "freed": freed}
         state["pending"] = None
-        if freed is not None:                            # a late count, or Docker gone, says nothing about the run
-            state["little"] = state.get("little", 0) + 1 if freed < LITTLE else 0
+        second = pending.get("second_try", False)
+        poor = freed is not None and freed < LITTLE
+        # A run that went well but freed little gets one more try soon. That try can only help: when it frees little too,
+        # it doesn't count towards the stop, and the next one is an hour later.
+        state["again"] = poor and pending["rc"] == 0 and not second
+        if freed is not None and not (second and poor):  # a late count, or Docker gone, says nothing about the run
+            state["little"] = state.get("little", 0) + 1 if poor else 0
         state["stopped"] = line["stopped"] = state.get("little", 0) >= 2
     elif not state.get("stopped") and total is not None and total >= LINE \
-            and now - state.get("last_at", 0) >= EVERY_SECONDS:
+            and now - state.get("last_at", 0) >= (AGAIN_SECONDS if state.get("again") else EVERY_SECONDS):
         count = measure()
         if count is not None and count >= LINE:
             if blocked:
@@ -100,6 +106,8 @@ def keep_low(home: Path, *, now: float, total: Optional[int], blocked: Optional[
                 except OSError:
                     rc = 127
                 state["pending"] = {"at": now, "before": count, "rc": rc, "seconds": round(time.time() - started, 1)}
+                if state.pop("again", False):
+                    state["pending"]["second_try"] = True
     if state != before_state:
         _save(home, state)
     if line:

@@ -95,10 +95,37 @@ class DockerFilesTest(unittest.TestCase):
                 for name in (docker_files.STATE, docker_files.LOG):
                     (self.home / name).unlink(missing_ok=True)
                 self.calls, self.count, self.rc, self.frees = [], 130_000, rc, 500
-                for t in (0, 60, 3600, 3660):
+                hourly = (0, 60, 3600, 3660) if rc else (0, 60, 300, 360, 3900, 3960)
+                for t in hourly:
                     self.assertEqual(self.at(t).warnings, ())
                 self.assertEqual(self.at(7300).warnings, (docker_files.STOPPED,))
-                self.assertEqual((len(self.calls), [x["stopped"] for x in self.log()]), (2, [False, True]))
+                self.assertEqual([x["stopped"] for x in self.log()], [False, True] if rc else [False, False, True])
+                self.assertEqual(len(self.calls), len(self.log()))
+
+    def test_a_run_during_a_search_is_tried_again_after_five_minutes_once(self):
+        self.count, self.frees = 165_000, -300
+        self.at(0)
+        self.at(60)
+        self.at(299)
+        self.assertEqual(len(self.calls), 1)
+        self.frees = 60_000                              # the search has ended
+        self.at(300)
+        self.at(360)
+        self.assertEqual([(x["freed"], x.get("second_try", False)) for x in self.log()], [(-300, False), (60_000, True)])
+        self.assertEqual(docker_files.load(self.home)["little"], 0)
+        self.count = 130_000
+        self.at(700)
+        self.at(3899)
+        self.assertEqual(len(self.calls), 2)             # a good run waits its hour again
+        self.at(3900)
+        self.assertEqual(len(self.calls), 3)
+
+    def test_a_poor_second_try_waits_the_hour_and_does_not_stop_it(self):
+        self.count, self.frees = 165_000, 0
+        for t in (0, 60, 300, 360, 700, 3899):
+            self.at(t)
+        self.assertEqual((len(self.calls), docker_files.load(self.home)["little"]), (2, 1))
+        self.assertEqual(docker_files.warnings(self.home), set())
 
     def test_one_good_run_between_two_poor_ones_keeps_it_going(self):
         for hour, frees in enumerate((500, 40_000, 500, 40_000)):
