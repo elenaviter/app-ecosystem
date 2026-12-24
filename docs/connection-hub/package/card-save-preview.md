@@ -44,6 +44,15 @@ terminal operations are unchanged.
 - `effect_plan_digest`, `coordinator_authority_changed`, its finite
   `reason`, `observed_at`, and `expires_at`.
 
+A reader also takes the neutral name of that field,
+`protected_authority_changed`, with the reasons `protected_authority_changed`
+and `protected_authority_unchanged`. A binding holds exactly one of the two
+names, with the reason that belongs to it; both or neither is refused. The
+owner still writes `coordinator_authority_changed`. A consumer validates the
+answer with `preview_binding` and then asks `protected_authority_changed(binding)`
+instead of reading the field, so that it works before and after the owner
+writes the neutral name.
+
 `binding_id` hashes canonical binding content excluding itself. The logical
 digest uses the existing STAGE semantic identity; grantor proofs remain
 verified attestations. Full canonical base and candidate Card hashes and the

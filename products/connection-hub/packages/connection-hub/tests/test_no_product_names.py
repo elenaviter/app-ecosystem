@@ -34,7 +34,7 @@ KNOWN: dict[str, int] = {
     f"{UI}/projectNames.ts": 1,
     f"{UI}/projectPersonControl.ts": 1,
     f"{CARDS}/agent_lifecycle_plan.py": 1,
-    f"{CARDS}/cards/save_preview.py": 11,
+    f"{CARDS}/cards/save_preview.py": 3,
 }
 
 
