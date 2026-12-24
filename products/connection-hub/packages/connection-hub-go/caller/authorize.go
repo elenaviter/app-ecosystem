@@ -87,10 +87,20 @@ type AuthorizeOptions struct {
 	// DevicePresenter is then required.
 	Device          bool
 	DevicePresenter DevicePresenter
+	// Succeeds names the Card this one takes over from; device login only.
+	Succeeds *Succession
 	// Timeout bounds the wait for the person; 0 means 300 seconds.
 	Timeout time.Duration
 	// BrowserOpener shows the authorization page; nil means DefaultBrowserOpener.
 	BrowserOpener BrowserOpener
+}
+
+// Succession asks for a Card with which this caller takes over from another
+// caller of the same person: the server gives it no more than the predecessor
+// holds. This caller proves the Card it runs with already.
+type Succession struct {
+	ProofProfile        string // the profile of the Card this caller runs with
+	PredecessorAccessID string // the Card it takes over from
 }
 
 // ReconnectOptions are oauth_profile_sessions.reconnect's parameters.
@@ -165,12 +175,26 @@ func (s *OAuthProfileSessions) Authorize(ctx context.Context, options AuthorizeO
 		if options.DevicePresenter == nil {
 			return none, authorizationError("oauth_device_authorization_unavailable", "Device authorization is unavailable in this process.")
 		}
+		if options.Succeeds != nil && !located.AuthorizationServer.SupportsDeviceSuccession {
+			// It would read the request as an ordinary sign-in, for a Card that nothing narrows.
+			return none, authorizationError("oauth_succession_unsupported", "The authorization server can't give a Card that takes over from another yet.")
+		}
+		succession, err := s.successionProof(ctx, options.Succeeds, target)
+		if err != nil {
+			return none, err
+		}
 		grant, err = s.oauth.authorizeDevice(ctx, s.deviceClock, deviceAuthorization{
 			protectedResourceMetadataURL: located.ProtectedResourceMetadataURL, resource: located.ProtectedResource,
 			server: located.AuthorizationServer, authorizationResource: authorizationResource, scope: selectedScope,
-			registration: registration, presenter: options.DevicePresenter, timeoutSeconds: seconds,
+			registration: registration, succession: succession, presenter: options.DevicePresenter, timeoutSeconds: seconds,
 		})
+		if err != nil {
+			return none, err
+		}
 	} else {
+		if options.Succeeds != nil {
+			return none, authorizationError("oauth_succession_device_only", "A Card that takes over from another is asked for by device login.")
+		}
 		grant, err = s.oauth.authorizeBrowser(ctx, browserAuthorization{
 			protectedResourceMetadataURL: located.ProtectedResourceMetadataURL, resource: located.ProtectedResource,
 			server: located.AuthorizationServer, authorizationResource: authorizationResource, scope: selectedScope,
@@ -417,6 +441,45 @@ func (s *OAuthProfileSessions) VerifyCredentialStore(ctx context.Context) error 
 		return authorizationError("oauth_profile_store_probe_cleanup_failed", "The disposable OAuth profile value could not be removed.")
 	}
 	return result
+}
+
+// successionProof reads what proves the Card this caller runs with: its own
+// client and its latest refresh token, read under the credential's lock.
+// The profile must be at the same endpoint, so the token goes nowhere else.
+func (s *OAuthProfileSessions) successionProof(ctx context.Context, succeeds *Succession, endpoint string) (*successionProof, error) {
+	if succeeds == nil {
+		return nil, nil
+	}
+	name, err := ValidateName(succeeds.ProofProfile)
+	if err != nil {
+		return nil, err
+	}
+	predecessor, err := oauthValue(succeeds.PredecessorAccessID, 256)
+	if err != nil {
+		return nil, err
+	}
+	profile, err := s.requireOAuthProfile(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	unproven := authorizationError("oauth_succession_proof_missing", "The Card this caller runs with can't be proven here.")
+	accessID, clientID := profile.AccessIDValue(), pyStrip(profile.OAuth.ClientID)
+	if profile.Endpoint != endpoint || accessID == "" || clientID == "" || accessID == predecessor {
+		return nil, unproven
+	}
+	releaseCredential, err := s.credentialLock(ctx, profile.CredentialRef)
+	if err != nil {
+		return nil, err
+	}
+	held, found, err := s.credentials.Get(context.WithoutCancel(ctx), profile.CredentialRef)
+	releaseCredential()
+	if err != nil {
+		return nil, err
+	}
+	if !found || !held.HasRefreshToken() {
+		return nil, unproven
+	}
+	return &successionProof{accessID: accessID, predecessorAccessID: predecessor, clientID: clientID, refreshToken: held.refreshToken}, nil
 }
 
 // Reconnect is oauth_profile_sessions.reconnect: sign in again for an

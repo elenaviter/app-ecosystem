@@ -1,7 +1,7 @@
 ---
 id: kdcube.procedures.runtime-profile-maintainer
 title: "KDCube Maintainer Runtime Profile"
-summary: "The commands for a runtime of kind kdcube that this team maintains: which action makes a change live by the tree it is in (platform refresh with package selectors, bundle reload, descriptor apply, app deploy worktree), the order when a change moves board operations, how each action's receipt proves it loaded the commit its ref names, and the disk a refresh needs before it and reclaims after it."
+summary: "The commands for a runtime of kind kdcube that this team maintains: which action makes a change live by the tree it is in (platform refresh with package selectors, bundle reload, descriptor apply, app deploy worktree), how a board operation goes live, how each action's receipt proves it loaded the commit its ref names, and the disk a refresh needs before it and reclaims after it."
 status: current
 tags: [procedure, kdcube, maintainer, runtime, runtime-profile, refresh, reload, deploy]
 keywords: [disk, VM disk, free space, pre-refresh gate, superseded images, builder prune, max-used-space, build cache, runtime profile, kind kdcube, releases, kdcube info, bundle status --live, pb source status, MATCH MISMATCH UNKNOWN, relative gitdir, no git evidence, kdcube refresh, --build, maintainer-local-python-package, bundle reload, bundle config apply, bundles.yaml, bundles.template.yaml, sync_board_descriptor, descriptor sync, deploy worktree, activation block, app behind its package, Connection Hub app worktree, --local-path, widget dist, eviction count, board operations, receipt names the commit]
@@ -58,7 +58,7 @@ flags supported by that installed version.
 | Widget `src/` | the app deploy below for the widget's bundle; the pipeline builds `dist/`, and the reload returns before that build finishes | editing `src/` alone, building widgets by hand, or reading the reload receipt as the widget being live |
 | Descriptor content (`bundles.yaml`) | `bundle config apply` or `bundle reload <bundle-id>`. A prop change on a live app is a widget-wide readiness change: the deployed widget manifest records a fingerprint of all the app's props, and serving answers `widget_artifact_stale` (`application_properties_mismatch`) for every user until the app is prepared again with the new props, so make it with `bundle config apply --descriptors-location <dir> --reload`, inside a window | `refresh`, which preserves `$WORKDIR/config`; a prop edit without the reload that prepares the app; a per-user or per-agent switch kept in a deployment prop (it belongs in app state or user props) |
 | An app under `apps/` | the app's **deploy worktree**, a git worktree used for nothing but deploying, is the app's only path: `git -C <deploy-worktree> checkout --detach <approved-sha>`, then `kdcube bundle reload <bundle-id>`, whose receipt must read `Loaded: mounted tree at head <approved-sha>, clean`. An app whose entry names a commit (`activation.commit`) keeps answering during the reload and follows [its own steps](#an-app-at-a-commit-a-reload-without-a-gap). In both ways web requests, the Data Bus workers and a restart load the same commit. The deploy worktrees and commits are on the project facts page. Setting or moving an app's folder is `kdcube bundle <bundle-id> --tenant <t> --project <p> --local-path <container-path>`, then a reload | a reload of an app whose path is a working checkout, which stages whatever that checkout holds at that instant; moving the deploy worktree alone when the entry names a commit, because the named commit loads and not the folder; `--local-path`, which keeps an existing `activation` block |
-| A change that adds, removes or renames a board operation, on either side: an operation id in `project_board/contract/worker_operation_contract.py` (the Project Board client's package, `src/project-board/packages/project-board` in applications) or a handler in `services/operation_dispatch.py` (applications) | both halves change together, in this order: (1) check the approved board commit out in its deploy worktree, and name it in the entry's `activation.commit` where it has one, **without reloading**; (2) the platform rebuild that stages the matching `project-board` package (the `app-ecosystem` row above), whose restart loads the new board against the new contract; (3) verify the board's receipt and that it answers. At import the board reconciles its handler table with the contract (`reconcile_operation_handlers` in `services/operation_dispatch.py`): an operation the contract names with no handler makes the board **refuse to start**, and a handler the contract does not name is **withheld**, not served, and logged as waiting for a platform rebuild. So a contract that is newer than the board is an outage, and a board that is newer than the contract serves without its new operations until the rebuild. Find the case with the checks below before the window is planned | a platform rebuild before the board commit is checked out (its restart re-imports the old board against a contract that names operations it has no handler for, and the board refuses to start); a board reload alone treated as the whole change (it loads, but the new operations stay withheld until the platform rebuild). Before that reconciliation a board reload alone failed to load with `Project Board operation policy and handler table differ` (2026-09-26, down 03:32–03:36Z) |
+| A change that adds, removes or renames a board operation | the app deploy above, by itself: the board's folder holds both halves, the declaration in `config/operations.json` and the handler in `services/operation_dispatch.py` (applications), so one reload brings both. Compare the halves at the commit to deploy first ([below](#does-this-change-move-board-operations)) | a platform refresh, which carries nothing of the board; a new `pb` client before the board that knows the operation |
 
 The Project Board host's own actions (relay restart, client source, procedure
 install) are in the worker procedure's runtime actions (in the Project Board client's procedures, `problem-board-worker/references/runtime-actions.md`);
@@ -72,34 +72,41 @@ while every test still passes.
 
 ## Does This Change Move Board Operations?
 
-Run both checks before planning a window, each with the commit the runtime
-runs now and the commit to deploy.
+A board operation has two halves, and the board's folder holds both: its
+declaration in `config/operations.json` and its handler in
+`services/operation_dispatch.py`. One board reload brings both, without a
+platform refresh. When it loads, the board compares them
+(`reconcile_operation_handlers`):
 
-In the applications checkout (the operation contract, in the Project Board client's package):
+- **A declared operation without a handler:** the board **refuses to start**.
+- **A handler without a declaration:** the board starts, doesn't serve that
+  operation, and names it in the log.
+
+So compare the halves at the commit to deploy before planning the window. In
+the applications checkout, in bash or zsh:
 
 ```bash
-git diff --unified=0 <running-commit> <target-commit> -- \
-  src/project-board/packages/project-board/src/project_board/contract/worker_operation_contract.py \
-  | grep -E '^[-+][[:space:]]*"[a-z][a-z0-9_.]*": \{'
+BOARD='playground/domain-solution/apps/problem-board@1-0'
+declared() {
+  git show "$1:$BOARD/config/operations.json" |
+    python3 -c 'import json, sys; print("\n".join(sorted(json.load(sys.stdin)["operations"])))'
+}
+handled() {
+  git show "$1:$BOARD/services/operation_dispatch.py" |
+    grep -oE '^ +"[a-z][a-z0-9_.]*": _' | cut -d'"' -f2 | LC_ALL=C sort
+}
+
+diff <(declared <target-commit>) <(handled <target-commit>) && echo "both halves agree"
+diff <(declared <running-commit>) <(declared <target-commit>)
 ```
 
-In the applications checkout (the board's handler table):
+The first comparison must print `both halves agree`. A line with `<` is an
+operation without a handler: fix the change before any window. A line with `>`
+is a handler that would not be served. The second comparison names what the
+reload adds (`>`) and removes (`<`), for the window's packet.
 
-```bash
-git diff --unified=0 <running-commit> <target-commit> -- \
-  playground/domain-solution/apps/problem-board@1-0/services/operation_dispatch.py \
-  | grep -E '^[-+][[:space:]]*"[a-z][a-z0-9_.]*": _'
-```
-
-Any output names an operation id that is new, removed or renamed on that side.
-The window is then the ordered change in the table above: board commit checked
-out without a reload, then the platform rebuild with the `project-board`
-package staged, then the receipt. Output on the contract side only (an
-operation the contract names that no board handler serves) means the board
-refuses to start against that contract: fix the change before any window.
-Output on the board side only means the new handlers load but are withheld,
-and not served, until a contract that names them ships. No output on either
-side means a board reload may go on its own.
+The `pb` client keeps its own copy of the declarations and learns a new
+operation with its release. The board goes first.
 
 ## Before the action (coordinator step 4)
 
@@ -610,4 +617,5 @@ coordinator's list.
   operator before a reload when they are testing, and treat "the board is
   restarting" as its own state in the UI.
 - **2026-09-26 03:32-03:36Z, W326:** a board reload alone met the image's old
-  operation contract (Does This Change Move Board Operations?, above).
+  operation contract. Since 10 December 2026 the board brings its own (Does
+  This Change Move Board Operations?, above), so a reload no longer depends on the image for it.
