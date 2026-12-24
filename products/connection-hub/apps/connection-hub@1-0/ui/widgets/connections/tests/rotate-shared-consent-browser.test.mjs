@@ -21,8 +21,9 @@ test('replacing an agent of several projects is offered by the host and is the p
     const page = await browser.newPage({ viewport: { width, height: 1100 } })
     await page.route('**/csrf', (route) => route.fulfill({ status: 200, contentType: 'application/json',
       body: '{"csrf_required":false}' }))
-    await page.goto(`${server.resolvedUrls.local[0]}tests/fixtures/w2438-launch-consent.html${query}`)
-    await page.getByLabel('Account email 2').waitFor()
+    // the first load also builds the page's packages, which takes longer than 30 s on a busy machine
+    await page.goto(`${server.resolvedUrls.local[0]}tests/fixtures/w2438-launch-consent.html${query}`, { timeout: 120_000 })
+    await page.getByLabel('Account email 2').waitFor({ timeout: 120_000 })
     return page
   }
   const save = async (page) => {
