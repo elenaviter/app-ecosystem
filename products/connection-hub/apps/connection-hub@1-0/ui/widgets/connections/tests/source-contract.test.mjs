@@ -116,7 +116,7 @@ test('access-card tools are visible and selection doors group their services', (
   assert.match(css, /\.account-scope-section \{/)
   assert.match(css, /\.page-viewport \{ max-width: 100%; overflow-x: clip; \}/)
   assert.match(css, /\.form-actions--sticky \{[\s\S]*position: sticky;[\s\S]*bottom: 0;/)
-  assert.equal((panel.match(/form-actions form-actions--sticky/g) || []).length, 2)
+  assert.equal((panel.match(/form-actions form-actions--sticky/g) || []).length, 4)
 })
 
 test('an embedded access-card summon refreshes authority before opening its editor', () => {

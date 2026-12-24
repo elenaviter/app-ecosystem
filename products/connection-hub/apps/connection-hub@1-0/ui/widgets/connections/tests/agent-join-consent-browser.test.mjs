@@ -47,7 +47,7 @@ async function open(t, kind, { width = 1280, height = 900 } = {}) {
       return box
     },
     sent: async () => { await page.waitForFunction(() => window.__decisions.length === 1); return page.evaluate(() => window.__decisions[0]) },
-    shot: async (name) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage: true }) } }
+    shot: async (name, fullPage = true) => { if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png`, fullPage }) } }
 }
 const only = (map) => { assert.equal(Object.keys(map).length, 1, 'one service'); return Object.values(map)[0].slice().sort() }
 
@@ -131,3 +131,36 @@ test('the server is away while the page is open: it says so, and the same page a
   await view.button('Approve').click()
   assert.equal((await view.sent()).decision, 'approve')
 })
+
+// The page is shown in a frame of another page, lower than any window: at a laptop of 680 px it has about 410, on a
+// small phone 340, less the page's own margins.
+for (const [frame, viewport] of [['laptop frame', { width: 522, height: 380 }], ['phone frame', { width: 322, height: 484 }], ['small phone frame', { width: 307, height: 307 }], ['laptop frame, large text', { width: 348, height: 253 }]]) {
+  for (const kind of ['machine', 'worker', 'many']) test(`${kind} in a ${frame}: when to say yes, Approve and Deny are in sight, and what is hidden is said`, async (t) => {
+    const view = await open(t, kind, viewport)
+    if (!view) return
+    await view.button('Approve').waitFor()
+    const inSight = async (what, name) => { const at = await what.boundingBox(); assert.ok(at.y >= 0 && at.y + at.height <= viewport.height, `${name} ends at ${Math.round(at.y + at.height)} of ${viewport.height}`) }
+    for (const name of ['Approve', 'Deny']) await inSight(view.button(name), name)
+    await inSight(view.page.locator('.oauth-machine-join__sentence'), 'who asks')
+    const bar = await view.page.locator('.oauth-machine-join > .form-actions').boundingBox()
+    const notice = await view.page.getByTestId('device-login-notice').locator('p').last().boundingBox()
+    assert.ok(notice.y >= 0 && notice.y + notice.height <= bar.y, `the warning and its code end at ${Math.round(notice.y + notice.height)}, the buttons begin at ${Math.round(bar.y)}`)
+    assert.equal(await view.page.evaluate(() => ['Approve', 'Deny'].includes(document.activeElement?.textContent || '')), false, 'neither is chosen beforehand')
+    await view.shot(`frame-${kind}-${frame.replace(/\W+/g, '-')}`, false)
+    assert.ok(await view.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth))
+    if (kind !== 'many') return
+    const more = view.page.getByTestId('agent-may-more')
+    await inSight(more, 'what it may do, in short')
+    assert.match(await more.innerText(), /^It may do 93 things: Loans, Shelves, The house\. Scroll to read them all\.$/)
+    // by keyboard: every group is reached, and none lies behind the buttons
+    const groups = await view.list.locator('summary').count()
+    await view.list.locator('summary').first().focus()
+    for (let turn = 0; turn < groups; turn += 1) {
+      const [at, edge] = await view.page.evaluate(() => [document.activeElement.getBoundingClientRect().bottom, document.querySelector('.oauth-machine-join > .form-actions').getBoundingClientRect().top])
+      assert.ok(at <= edge + 1, `group ${turn + 1} ends at ${Math.round(at)}, the buttons begin at ${Math.round(edge)}`)
+      await view.page.keyboard.press('Tab')
+    }
+    await view.page.getByText('Change what it may do').scrollIntoViewIfNeeded()
+    await more.waitFor({ state: 'detached' })
+  })
+}

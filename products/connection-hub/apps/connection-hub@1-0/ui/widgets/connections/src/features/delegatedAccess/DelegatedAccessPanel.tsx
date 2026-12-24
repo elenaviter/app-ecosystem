@@ -818,6 +818,33 @@ function DeviceLoginNotice({ code }: { code: string }) {
   );
 }
 
+/** Beside Approve while the list of what an agent may do isn't all in view: how much, its first groups by name, and that
+ *  there is more to read. */
+function agentMayMore(may: { label: string; actions: readonly string[] }[]): string {
+  const actions = may.reduce((sum, row) => sum + row.actions.length, 0);
+  const named = (may.length > 3 ? may.slice(0, 2) : may).map((row) => row.label).join(', ');
+  const rest = may.length > 3 ? ` and ${may.length - 2} more groups` : '';
+  return `It may do ${actions} ${actions === 1 ? 'thing' : 'things'}: ${named}${rest}. Scroll to read them all.`;
+}
+
+/** Whether the element, once mounted, is in view or was scrolled past. */
+function useReached(): [(node: HTMLElement | null) => void, boolean] {
+  const [reached, setReached] = useState(false);
+  const observer = useRef<IntersectionObserver | null>(null);
+  const attach = useCallback((node: HTMLElement | null) => {
+    observer.current?.disconnect();
+    observer.current = null;
+    if (!node) return;
+    // the button row covers the lowest part of the screen, so what lies behind it isn't in view
+    observer.current = new IntersectionObserver((entries) => {
+      const last = entries[entries.length - 1];
+      setReached(last.isIntersecting || last.boundingClientRect.top < 0);
+    }, { rootMargin: '0px 0px -56px 0px' });
+    observer.current.observe(node);
+  }, []);
+  return [attach, reached];
+}
+
 function OAuthCardRequest({ draft }: { draft: OAuthConsentDraft }) {
   const clientName = draft.client.client_name || draft.client.client_id;
   const registration = draft.trusted ? 'registered client' : 'client-published metadata';
@@ -2612,6 +2639,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     editInvocationModes,
     editAcceptedOperations,
   });
+  const [agentMayEnd, agentMaySeen] = useReached();
   const editSeedRef = useRef<string>('');
   const [editSeedRevision, setEditSeedRevision] = useState(0);
   const currentSnapshot = editSnapshot();
@@ -7099,12 +7127,12 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     return (
       <section className="card oauth-machine-join">
         <p className="oauth-machine-join__sentence">{machineJoin} wants to join the board as your machine.</p>
-        {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
         {deviceNotice}
+        {oauthDraft.grantor.label ? <p className="oauth-machine-join__owner">Owner: {oauthDraft.grantor.label}</p> : null}
         {catalogChangedNote}
         {oauthDraftError ? <p className="error" role="alert">{oauthDraftError}</p> : null}
         {approveWaitNote}
-        <div className="form-actions">
+        <div className="form-actions form-actions--sticky">
           <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
           {/* The device asked; not approving it is a refusal the device hears at once (the decision endpoint's deny). */}
           <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Deny</button>
@@ -7125,6 +7153,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         <p className="oauth-machine-join__sentence">
           {agentPage.name} wants to work for you{service?.label ? <> in {service.label}</> : null}.
         </p>
+        {deviceNotice}
         <dl className="oauth-card-request__facts">
           {agentPage.machine ? <><dt>Machine</dt><dd>{agentPage.machine}</dd></> : null}
           <RuntimeIdentityFields
@@ -7149,11 +7178,12 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             </ul>
           </div>
         ) : null}
-        {deviceNotice}
+        <span ref={agentMayEnd} aria-hidden="true" />
         {catalogChangedNote}
         {oauthDraftError ? <p className="error" role="alert">{oauthDraftError}</p> : null}
         {approveWaitNote}
-        <div className="form-actions">
+        <div className="form-actions form-actions--sticky">
+          {may.length && !agentMaySeen ? <p className="oauth-agent-join__more" data-testid="agent-may-more">{agentMayMore(may)}</p> : null}
           <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
           <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Deny</button>
         </div>
