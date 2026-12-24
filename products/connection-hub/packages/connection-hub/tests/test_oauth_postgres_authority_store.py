@@ -970,6 +970,43 @@ async def test_card_credentials_absolute_expiry_is_replay_safe_against_real_post
 
 
 @pytest.mark.asyncio
+async def test_the_fixed_end_of_a_cards_credentials_against_real_postgres() -> None:
+    dsn = os.environ.get("CONNECTION_HUB_TEST_POSTGRES_DSN")
+    if not dsn:
+        pytest.skip("CONNECTION_HUB_TEST_POSTGRES_DSN is not set")
+
+    import asyncpg
+
+    pool = await asyncpg.create_pool(dsn, min_size=1, max_size=2)
+    store = PostgresOAuthAuthorityStore(pg_pool=pool, tenant=f"authority-test-{uuid.uuid4().hex}", project="fixed-end")
+
+    async def login():
+        await store.create_refresh_token(
+            {"registry_access_id": "aut_card", "card_kind": "agent", "client_id": "client-1", "sub": "user-1"}, ttl_seconds=600)
+
+    try:
+        await store.ensure_schema()
+        assert await store.card_credentials_fixed_end("aut_card") is None
+        assert await GrantStore(object(), tenant="t", project="p").card_credentials_fixed_end("aut_card") is None
+        await login()
+        assert await store.card_credentials_fixed_end("aut_card") is None, "a login has none of its own"
+        near = int(time.time()) + 7200
+        await store.set_card_credentials_expiry("aut_card", near)
+        assert await store.card_credentials_fixed_end("aut_card") == near
+        await login()
+        assert await store.card_credentials_fixed_end("aut_card") is None, "approved anew, without an end"
+        past = int(time.time()) - 60
+        await store.set_card_credentials_expiry("aut_card", past)
+        assert await store.card_credentials_fixed_end("aut_card") == past, "none is live: the end that came"
+        await login()
+        assert await store.card_credentials_fixed_end("aut_card") is None, "a live login beside one that ran out"
+    finally:
+        async with pool.acquire() as connection:
+            await connection.execute(f"DROP SCHEMA IF EXISTS {store.schema} CASCADE")
+        await pool.close()
+
+
+@pytest.mark.asyncio
 async def test_a_binding_is_revoked_by_its_pinned_digest_against_real_postgres() -> None:
     dsn = os.environ.get("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:

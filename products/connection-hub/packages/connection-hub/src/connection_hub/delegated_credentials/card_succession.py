@@ -13,10 +13,10 @@ nothing: the person's own permission for this act is asked before (``agent_launc
 predecessor stays active until its agent leaves the project, so that it can hand over its work. The new Card is fixed at
 the decision, so neither gains from the other afterwards.
 
-**The end isn't part of the ceiling.** Nobody can set one on an agent's Card that lasts: each renewal of its credential
-writes the usual end again, now plus the refresh life (``AutomationAccessService.record_oauth_grant``), also over an end
-the person chose while prolonging it. So the predecessor has no lasting end to carry over, and the new Card gets the usual
-one. Once a Card can have an end that a renewal keeps, it belongs to what is read here.
+**A predecessor near its end is no ground.** A person can give an access a fixed end, which no renewal moves; it stands with
+the Card's credential, not on the Card. The new Card gets the usual end, so it would outlast that one. A fixed end nearer
+than the longest one a person can choose there (``automation_access.DELEGATED_SESSION_MAX_TTL_SECONDS``) may be theirs, and
+gives nothing. A later one is only the first end of the approval. One that can't be read gives nothing either.
 """
 
 from __future__ import annotations
@@ -44,6 +44,7 @@ class HeldCard:
     card: CardAuthority
     effective: CardAuthority
     policies: tuple[Any, ...] = ()
+    ends_soon: bool = False   # its credential has a fixed end that a person may have chosen, or has none left
 
 
 async def succeeding_selection(
@@ -64,6 +65,8 @@ async def succeeding_selection(
     if (old is None or old.card.grantor_subject != owner_subject or old.card.card_kind != CARD_KIND_AGENT
             or binding is None or binding.issuer_kind != "application" or binding.issuer_ref != project_ref):
         raise CardSuccessionRefused("card_succession_predecessor_refused")
+    if old.ends_soon:
+        raise CardSuccessionRefused("card_succession_predecessor_ends")
 
     # The stored Card and the one under its Control: a Control that adds something adds it to the new Card itself.
     ceilings = (old.card, old.effective)

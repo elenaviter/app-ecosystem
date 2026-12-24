@@ -10700,10 +10700,11 @@ class AutomationAccessService:
         return await self._card_view(record_from_card(hierarchy.effective_card))
 
     async def held_card(self, *, grantor_subject: str, access_id: str) -> HeldCard | None:
-        """One active Card of this person, read now: as stored, under its Control, and its invocation policies.
+        """One active Card of this person, read now: as stored, under its Control, its invocation policies, and whether
+        its credential ends soon.
 
-        Raises ``ControlCardMismatch`` or ``CardUnavailable`` rather than falling open, and so does a policy store
-        that doesn't answer: a limit nobody could read is not "no limit".
+        Raises ``ControlCardMismatch`` or ``CardUnavailable`` rather than falling open, and so does a policy or
+        credential store that doesn't answer: a limit nobody could read is not "no limit".
         """
         grantor = _clean(grantor_subject)
         record = await self._load_record(_clean(access_id), grantor_subject=grantor) if grantor else None
@@ -10717,7 +10718,9 @@ class AutomationAccessService:
             effective = hierarchy.effective_card
         policies = await self._invocation_policies.list_for_card(
             owner_subject=grantor, access_id=record.access_id) if self._invocation_policies is not None else ()
-        return HeldCard(card=card, effective=effective, policies=tuple(policies))
+        end = await self._store.card_credentials_fixed_end(record.access_id)
+        return HeldCard(card=card, effective=effective, policies=tuple(policies),
+                        ends_soon=end is not None and end < time.time() + DELEGATED_SESSION_MAX_TTL_SECONDS)
 
     async def resident_profile_card(
         self,

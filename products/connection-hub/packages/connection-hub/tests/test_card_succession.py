@@ -6,12 +6,15 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 import uuid
 from types import SimpleNamespace
 
 import pytest
 
-from connection_hub.delegated_credentials.automation_access import AutomationAccessService, record_from_card
+from connection_hub.delegated_credentials.automation_access import (
+    DELEGATED_SESSION_MAX_TTL_SECONDS, AutomationAccessService, record_from_card,
+)
 from connection_hub.delegated_credentials.card_succession import (
     CardSuccessionRefused, PostgresCardSuccession, succeeding_selection,
 )
@@ -62,11 +65,15 @@ class Hub:
         self.service._project_resource_families = ProjectFamilyPolicy.from_declaration([])
         self.service._load_record = self._load
         self.service._invocation_policies = self
+        self.fixed_ends, self.service._store = {}, self
 
     async def _load(self, access_id, *, grantor_subject):
         for card in (*self.cards.values(), self.first, self.further):
             if card is not None and (card.access_id, card.grantor_subject) == (access_id, grantor_subject):
                 return record_from_card(card)
+
+    async def card_credentials_fixed_end(self, access_id):
+        return self.fixed_ends.get(access_id)
 
     async def list_for_card(self, *, owner_subject, access_id):
         assert owner_subject == OWNER
@@ -143,13 +150,28 @@ def test_a_ceiling_that_cannot_be_read_gives_nothing():
     with pytest.raises(ControlCardMismatch):
         hub.select()
 
-    async def broken(**_):
+    async def broken(*_, **__):
         raise RuntimeError("policy store")
     hub = Hub()
     hub.list_for_card = broken
     hub.service._invocation_policies = SimpleNamespace(list_for_card=broken)
     with pytest.raises(RuntimeError):
         hub.select()
+    hub = Hub()
+    hub.service._store = SimpleNamespace(card_credentials_fixed_end=broken)
+    with pytest.raises(RuntimeError):
+        hub.select()
+
+
+def test_an_end_that_a_person_may_have_chosen_gives_nothing():
+    hub, now = Hub(), int(time.time())
+    for left in (-60, 60, DELEGATED_SESSION_MAX_TTL_SECONDS - 60):
+        hub.fixed_ends = {"old": now + left}
+        assert hub.refused() == "card_succession_predecessor_ends", left
+    hub.fixed_ends = {"old": now + DELEGATED_SESSION_MAX_TTL_SECONDS + 60}
+    assert hub.select()["resource_grants"], "later than a person can choose: the first end of its approval"
+    hub.fixed_ends = {"new": now + 60}
+    assert hub.select()["resource_grants"], "the proof is no ceiling"
 
 
 def test_one_old_card_is_the_ground_for_one_new_card():
