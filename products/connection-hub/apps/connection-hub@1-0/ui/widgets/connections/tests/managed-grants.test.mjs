@@ -61,5 +61,7 @@ test('the create form locks an operation the application manages and never sends
   const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
   assert.match(panel, /disabled=\{scopeBlocked \|\| operation\.managed === true\}/)
   assert.match(panel, /checked=\{selected && operation\.managed !== true\}/)
-  assert.match(panel, /const selectedResourceOperations = Object\.fromEntries\([\s\S]*?\.filter\(\(operation\) => !managed\.has\(operation\)\)/)
+  // one place says what is sent, and the save sends that
+  assert.match(panel, /const selectedResourceOperations = operationsToSave\(\);/)
+  assert.match(panel, /const operationsToSave = \(\) => Object\.fromEntries\([\s\S]*?\.filter\(\(operation\) => !managed\.has\(operation\)\)/)
 })
