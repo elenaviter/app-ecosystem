@@ -19,6 +19,7 @@ from .cards.model import CARD_STATE_ACTIVE, CARD_STATE_REVOKED, CardAuthority, C
 from .cards.store import subject_hash_for
 from .catalog.descriptors import next_resource_acceptance
 from .controls.model import control_card_id_for_issuer
+from .live_grant import EVERY_OPERATION
 from .oauth.consent import requested_card_selection
 from .project_authorization import (
     PROJECT_AGENT_CARD_APPLY_PROFILE, PROJECT_AGENT_CARD_ATTACH, PROJECT_AGENT_CARD_ATTACH_SCOPED,
@@ -179,8 +180,11 @@ async def _profile_candidate(host: Any, *, original: CardAuthority, active: Any,
         if not selected_grants:
             raise _refuse("agent_plan_profile_empty")
         held_grants, held = grants.pop(key), operations.pop(key, [])
-        taken_off = set(given) - set(held)
         needs = {tool.name: tuple(tool.grants or row.grants) for tool in row.tools}
+        if EVERY_OPERATION in held:
+            # Every operation, as far as the Card's grants reach: by name, or each one would look taken off below.
+            held = [name for name, asks in needs.items() if set(asks) <= set(held_grants)]
+        taken_off = set(given) - set(held)
         for selected_key, values in selected_grants.items():
             chosen_operations = list(selected_operations.get(selected_key) or ())
             if taken_off:

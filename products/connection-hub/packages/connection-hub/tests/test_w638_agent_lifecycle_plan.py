@@ -259,6 +259,21 @@ async def test_a_card_from_which_all_of_the_profile_was_taken_off_is_refused_not
 
 
 @pytest.mark.asyncio
+async def test_a_star_on_the_card_is_every_operation_its_grants_reach_and_nothing_counts_as_taken_off():
+    all_grants = ("work:observe", "work:relay", "work:coordinate")
+    everything = {READ, BEAT, ASSIGN}, {"observe", "relay", "coordinate"}
+    given = {"given_operations": [READ, BEAT, ASSIGN]}
+    assert await _apply(["*"], all_grants, profile="coordinator", keep_current=True, **given) == everything
+    assert await _apply(["*"], all_grants, profile="worker", keep_current=True, **given) == everything
+    assert await _apply(["*"], all_grants, profile="coordinator", **given) == everything
+    assert await _apply(["*"], all_grants, profile="worker", **given) == ({READ, BEAT}, {"observe", "relay"})
+    # A star never reached past the Card's grants: what needs another one was not held, and stays off.
+    assert await _apply(["*"], ("work:observe",), profile="coordinator", keep_current=True, **given) == ({READ}, {"observe"})
+    # Without the options such a Card becomes the profile, as before.
+    assert await _apply(["*"], ("work:observe",), profile="worker") == ({READ, BEAT}, {"observe", "relay"})
+
+
+@pytest.mark.asyncio
 async def test_a_host_may_name_any_profile_its_resource_declares_and_no_other():
     assert await _apply([READ], ("work:observe",), profile="planner", keep_current=True) \
         == ({READ, ASSIGN}, {"observe", "coordinate"})
