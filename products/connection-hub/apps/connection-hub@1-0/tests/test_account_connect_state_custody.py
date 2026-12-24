@@ -186,7 +186,7 @@ class _Operations:
         )
         return {"ok": True, "state": created["state"]}
 
-    async def complete_oauth(self, *, code, state, callback_url, state_store, state_secret, client_secret_resolver):
+    async def complete_oauth(self, *, code, state, callback_url, state_store, state_secret, client_secret_resolver, refresh_lock):
         from connection_hub.delegated_to_kdcube.oauth import consume_oauth_state
 
         payload = await consume_oauth_state(state_store, state=state, secret=state_secret)

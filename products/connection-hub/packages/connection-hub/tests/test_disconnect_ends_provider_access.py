@@ -172,11 +172,7 @@ async def test_a_refresh_under_way_finishes_first_and_its_new_token_is_the_one_t
     assert result["provider_access"] == "ended" and github.live == set()
 
 
-@pytest.mark.asyncio
-async def test_connecting_again_ends_the_token_it_replaces(monkeypatch):
-    ops, store, account = await _setup()
-    github = _GitHub("ghu_live", "ghu_again")
-    _use(monkeypatch, github)
+async def _connect_again(monkeypatch: pytest.MonkeyPatch, ops: Any, *, lock: LocalRefreshLock) -> dict[str, Any]:
     from connection_hub.delegated_to_kdcube import operations as operations_module
 
     async def state(*_: Any, **__: Any) -> dict[str, Any]:
@@ -187,9 +183,42 @@ async def test_connecting_again_ends_the_token_it_replaces(monkeypatch):
 
     monkeypatch.setattr(operations_module, "consume_oauth_state", state)
     monkeypatch.setattr(github_module.GitHubAppAdapter, "exchange_code", exchange)
-    again = await ops.complete_oauth(code="code", state="state", callback_url="https://example.com/callback",
-                                     state_store=None, state_secret="state-secret", client_secret_resolver=_secret)
+    return await ops.complete_oauth(code="code", state="state", callback_url="https://example.com/callback",
+                                    state_store=None, state_secret="state-secret", client_secret_resolver=_secret,
+                                    refresh_lock=lock)
+
+
+@pytest.mark.asyncio
+async def test_connecting_again_ends_the_token_it_replaces(monkeypatch):
+    ops, store, account = await _setup()
+    github = _GitHub("ghu_live", "ghu_again")
+    _use(monkeypatch, github)
+    again = await _connect_again(monkeypatch, ops, lock=LocalRefreshLock())
     assert again["account"]["account_id"] == account.account_id
+    assert github.live == {"ghu_again"}
+    assert (await store.get_credential(account.credential_id))["access_token"] == "ghu_again"
+
+
+@pytest.mark.asyncio
+async def test_connecting_again_during_a_refresh_leaves_only_the_new_connection_working(monkeypatch):
+    ops, store, account = await _setup(_expired())
+    github = _GitHub("ghu_new", "ghu_again")
+    _use(monkeypatch, github)
+    refreshing = asyncio.Event()
+
+    async def refresh(self: Any, credential: dict[str, Any], **_: Any) -> dict[str, Any]:
+        refreshing.set()
+        await asyncio.sleep(0.02)
+        return {**credential, "access_token": "ghu_new", "refresh_token": "ghr_new", "expires_at": 9999999999}
+
+    monkeypatch.setattr(github_module.GitHubAppAdapter, "refresh_credential", refresh)
+    lock = LocalRefreshLock()
+    broker = DelegatedToKdcubeBroker(config=_config(), store=store, client_secret_resolver=_secret, refresh_lock=lock)
+    issue = asyncio.create_task(broker.ensure_claim(
+        provider_id="github", claim=CLAIM, connector_app_id="app", account_id=account.account_id))
+    await refreshing.wait()
+    await _connect_again(monkeypatch, ops, lock=lock)
+    await issue
     assert github.live == {"ghu_again"}
     assert (await store.get_credential(account.credential_id))["access_token"] == "ghu_again"
 
