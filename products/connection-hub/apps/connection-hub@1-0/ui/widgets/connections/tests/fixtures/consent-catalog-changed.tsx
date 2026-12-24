@@ -6,6 +6,7 @@ import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 
 import { setConnectionsCallOperation } from '../../src/api/client'
+import { noInvocationPolicies } from './invocation-policies'
 import { store } from '../../src/app/store'
 import { DelegatedAccessPanel } from '../../src/features/delegatedAccess/DelegatedAccessPanel'
 import { loadDelegatedAccess } from '../../src/features/delegatedAccess/delegatedAccessSlice'
@@ -83,7 +84,8 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
   return realFetch(input, init)
 }
 
-setConnectionsCallOperation(async (_method, operation) => {
+setConnectionsCallOperation(async (_method, operation, data) => {
+  if (operation === 'delegated_invocation_policies_read') return noInvocationPolicies(data)
   if (operation === 'delegated_access_list') {
     reads.list += 1
     return { ok: true, platform_user_id: 'person-1', items: [], grant_options: [{ grant: 'work:relay' }], resources: resources() } as never

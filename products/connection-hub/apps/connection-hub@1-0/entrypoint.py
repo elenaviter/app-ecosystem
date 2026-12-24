@@ -31,6 +31,7 @@ from kdcube_ai_app.apps.chat.sdk.integrations.telegram import (
     validate_telegram_init_data,
 )
 from kdcube_ai_app.apps.chat.sdk.config import get_secret, get_settings, set_bundle_prop
+from connection_hub.delegated_credentials.automation_access import _subject_from_user
 from connection_hub.phase_timing import timing_phases
 from connection_hub import request_counters
 from connection_hub.authenticators.models import RequestEnvelope
@@ -4250,13 +4251,17 @@ email_settings.configure_email_settings(
 _SLOW_LISTING_MS = 1000.0
 
 
+# One call reads the policies of at most this many Cards: what a page shows open, never a person's whole list.
+_INVOCATION_POLICY_READ_LIMIT = 50
+
+
 async def _delegated_access_listing(
-    entrypoint: Any, request: Any, user: Mapping[str, Any], timer: Any
+    entrypoint: Any, request: Any, user: Mapping[str, Any], timer: Any, *, policies_omitted: bool = False
 ) -> Dict[str, Any]:
     service = await _automation_access_service(entrypoint, request)
     timer.lap("service")
     response = await service.list_access(user)
-    if response.get("ok") is not True:
+    if response.get("ok") is not True or policies_omitted:
         return response
     owner = str(response.get("platform_user_id") or "").strip()
     try:
@@ -4514,6 +4519,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "delegated_access_project_control_attach": {"visibility": {"user_types": []}},
                             "delegated_access_project_control_detach": {"visibility": {"user_types": []}},
                             "delegated_invocation_policy_set": {"visibility": {"user_types": []}},
+                            "delegated_invocation_policies_read": {"visibility": {"user_types": []}},
                             "delegated_access_revoke": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_catalog": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_start_oauth": {"visibility": {"user_types": []}},
@@ -6807,21 +6813,74 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         request: Any = None,
         user_id: Optional[str] = None,
         fingerprint: Optional[str] = None,
+        invocation_policies: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        """The person's Cards. ``invocation_policies=omit`` leaves out how often each operation may run, which is
+        one file per operation of every Card; ``delegated_invocation_policies_read`` answers it for the Cards
+        a page shows."""
         del fingerprint, kwargs
         user = _platform_user_payload(self, user_id=user_id)
         if not user:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
         with timing_phases() as timer:
             try:
-                return await _delegated_access_listing(self, request, user, timer)
+                return await _delegated_access_listing(
+                    self, request, user, timer, policies_omitted=str(invocation_policies or "") == "omit"
+                )
             finally:
                 if timer.total_ms >= _SLOW_LISTING_MS:
                     LOGGER.info(
                         "[connection-hub.delegated_access_list] slow phases %s",
                         timer.summary(),
                     )
+
+    @api(
+        method="POST",
+        alias="delegated_invocation_policies_read",
+        route="operations",
+        **_api_visibility("delegated_invocation_policies_read"),
+    )
+    async def delegated_invocation_policies_read(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        request: Any = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """How often each operation of the named Cards may run. Only the signed-in person's own policies are read:
+        another person's Card answers with none, like a Card that has none."""
+
+        del fingerprint, request
+        user = _platform_user_payload(self, user_id=user_id)
+        owner = _subject_from_user(user) if user else ""
+        if not owner:
+            return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
+        named = _payload(data, **kwargs).get("access_ids")
+        if not isinstance(named, list) or not all(isinstance(value, str) and value.strip() for value in named):
+            return {"ok": False, "error": "access_ids_invalid", "status": 400}
+        access_ids = list(dict.fromkeys(value.strip() for value in named))
+        if len(access_ids) > _INVOCATION_POLICY_READ_LIMIT:
+            return {
+                "ok": False,
+                "error": "access_ids_too_many",
+                "limit": _INVOCATION_POLICY_READ_LIMIT,
+                "status": 400,
+            }
+        try:
+            policies = await _invocation_policy_service(self).list_for_cards(
+                owner_subject=owner, access_ids=access_ids
+            )
+        except Exception as exc:
+            return _invocation_policy_failure(exc)
+        return {
+            "ok": True,
+            "invocation_policies": {
+                access_id: [policy.to_public_dict() for policy in policies[access_id]]
+                for access_id in access_ids
+            },
+        }
 
     @api(
         method="POST",

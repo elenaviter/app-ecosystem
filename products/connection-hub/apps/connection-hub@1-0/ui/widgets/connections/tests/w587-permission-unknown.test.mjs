@@ -34,7 +34,8 @@ test('an unanswered check is not a refusal: Edit stays, Save waits, and the noti
 
 test('the panel blocks Save on the save rule and shows the unknown notice', () => {
   assert.match(panel, /cardPermissionUnknown\(focusedCard, focusedViewer\) \? \(\s*<div className="notice" role="status">/)
-  assert.match(panel, /const readOnlyReason = cardSaveBlockedReason\(item, focusedViewer\);/)
+  assert.match(panel, /const readOnlyReason = saveBlockedReason\(item\);/)
+  assert.match(panel, /const saveBlockedReason = \(item: DelegatedAccessRecord\): string => \(\s*cardSaveBlockedReason\(item, focusedViewer\) \|\| /)
   assert.doesNotMatch(panel, /Boolean\(cardReadOnlyReason\(item, focusedViewer\)\)\}/)
 })
 

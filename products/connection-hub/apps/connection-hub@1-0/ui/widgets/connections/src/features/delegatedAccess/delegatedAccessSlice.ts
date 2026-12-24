@@ -34,12 +34,15 @@ import type {
   DelegatedAccessResourceOption,
   DelegatedAccessRevokeResult,
   DelegatedAccessStoredNamedServices,
+  DelegatedInvocationPoliciesReadResult,
+  DelegatedInvocationPolicy,
   DelegatedInvocationPolicyResult,
   ControlCardGetResult,
   ProjectAgentCardGetResult,
   ProjectPersonControlViewer,
 } from '../../api/types';
 import { withInvocationPolicy } from './invocationChoice';
+import { withKnownPolicies, withReadPolicies, type PolicyReadState } from './invocationPolicyReads';
 
 export interface DelegatedAccessState {
   platformUserId: string;
@@ -67,6 +70,8 @@ export interface DelegatedAccessState {
   /** The current Control reads (thunk request ids). A read retired by an explicit retry or by leaving the
    *  Card is dropped from here: its late answer or refusal applies nothing and no longer holds busy. */
   controlReadIds: string[];
+  /** Reads of the shown Cards' invocation policies, by access id; no entry once read (`invocationPolicyReads.ts`). */
+  policyReads: Record<string, PolicyReadState>;
   error: string;
 }
 
@@ -84,6 +89,7 @@ const initialState: DelegatedAccessState = {
   busy: false,
   controlReads: 0,
   controlReadIds: [],
+  policyReads: {},
   error: '',
 };
 
@@ -99,9 +105,30 @@ export const loadDelegatedAccess = createAsyncThunk<DelegatedAccessListResult, v
   'delegatedAccess/load',
   async (_arg, { rejectWithValue }) => {
     try {
-      const res = await getOp<DelegatedAccessListResult>('delegated_access_list');
+      const res = await getOp<DelegatedAccessListResult>('delegated_access_list', { invocation_policies: 'omit' });
       if (res?.ok === false) return rejectWithValue(resultError(res, 'Failed to load delegated access'));
       return res || {};
+    } catch (e) {
+      return rejectWithValue(message(e));
+    }
+  },
+);
+
+export const readInvocationPolicies = createAsyncThunk<
+  Record<string, DelegatedInvocationPolicy[]>,
+  string[],
+  { rejectValue: string }
+>(
+  'delegatedAccess/readInvocationPolicies',
+  async (accessIds, { rejectWithValue }) => {
+    try {
+      const res = await postOp<DelegatedInvocationPoliciesReadResult>(
+        'delegated_invocation_policies_read', { access_ids: accessIds },
+      );
+      if (!res?.ok || !res.invocation_policies) {
+        return rejectWithValue(resultError(res, 'Failed to read invocation policies'));
+      }
+      return res.invocation_policies;
     } catch (e) {
       return rejectWithValue(message(e));
     }
@@ -484,7 +511,7 @@ export const revokeDelegatedAccess = createAsyncThunk<
       if (!projectPersonControl && shown && expectedCardRevision !== undefined) {
         let listed: DelegatedAccessRecord[] | undefined;
         try {
-          const read = await getOp<DelegatedAccessListResult>('delegated_access_list');
+          const read = await getOp<DelegatedAccessListResult>('delegated_access_list', { invocation_policies: 'omit' });
           listed = read?.ok === false ? undefined : read?.items;
         } catch {
           listed = undefined;
@@ -597,6 +624,12 @@ const delegatedAccessSlice = createSlice({
       state.controlReads = 0;
       state.busy = false;
     },
+    /** The person asks again for policies that could not be read. */
+    retryPolicyReads(state) {
+      Object.keys(state.policyReads).forEach((accessId) => {
+        if (state.policyReads[accessId] === 'failed') state.policyReads[accessId] = 'due';
+      });
+    },
     clearDelegatedAccessError(state) {
       state.error = '';
     },
@@ -627,7 +660,9 @@ const delegatedAccessSlice = createSlice({
         state.loading = false;
         state.catalogLoaded = true;
         state.platformUserId = action.payload.platform_user_id || '';
-        state.items = action.payload.items || [];
+        const listed = withKnownPolicies(state.items, action.payload.items || []);
+        state.items = listed.items;
+        state.policyReads = listed.reads;
         state.grantOptions = action.payload.grant_options || [];
         state.resources = action.payload.resources || [];
       })
@@ -636,6 +671,24 @@ const delegatedAccessSlice = createSlice({
         state.loadRequestId = '';
         state.loading = false;
         state.error = action.payload ?? 'Failed to load delegated access';
+      })
+      .addCase(readInvocationPolicies.pending, (state, action) => {
+        action.meta.arg.forEach((accessId) => { state.policyReads[accessId] = 'reading'; });
+      })
+      .addCase(readInvocationPolicies.fulfilled, (state, action) => {
+        state.items = state.items.map((item) => withReadPolicies(item, action.payload));
+        // The same Card opened by its own read shows what was read too.
+        if (state.focusedCard && !state.focusedCard.invocation_policies) {
+          state.focusedCard = withReadPolicies(state.focusedCard, action.payload);
+        }
+        // A list read since then has marked its Cards due again; those stay due.
+        action.meta.arg.forEach((accessId) => {
+          if (!action.payload[accessId]) state.policyReads[accessId] = 'failed';
+          else if (state.policyReads[accessId] === 'reading') delete state.policyReads[accessId];
+        });
+      })
+      .addCase(readInvocationPolicies.rejected, (state, action) => {
+        action.meta.arg.forEach((accessId) => { state.policyReads[accessId] = 'failed'; });
       })
       .addCase(loadProjectAgentCard.fulfilled, (state, action) => {
         state.focusedCard = action.payload;
@@ -836,5 +889,6 @@ export const {
   clearIssuedDelegatedAccess,
   restoreFocusedCard,
   retireControlReads,
+  retryPolicyReads,
 } = delegatedAccessSlice.actions;
 export default delegatedAccessSlice.reducer;

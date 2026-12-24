@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 
 import { setConnectionsCallOperation } from '../../src/api/client'
+import { noInvocationPolicies } from './invocation-policies'
 import { store } from '../../src/app/store'
 import { DelegatedAccessPanel } from '../../src/features/delegatedAccess/DelegatedAccessPanel'
 import { loadDelegatedAccess } from '../../src/features/delegatedAccess/delegatedAccessSlice'
@@ -38,6 +39,7 @@ const calls: Array<{ operation: string, data: Record<string, unknown> }> = []
 ;(window as unknown as Record<string, unknown>).__card = card
 
 setConnectionsCallOperation(async (_method, operation, data) => {
+  if (operation === 'delegated_invocation_policies_read') return noInvocationPolicies(data)
   calls.push({ operation, data: JSON.parse(JSON.stringify(data || {})) })
   if (operation === 'delegated_access_list') {
     return { ok: true, platform_user_id: 'person-1', items: [card], resources: [{

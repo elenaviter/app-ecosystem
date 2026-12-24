@@ -8,6 +8,7 @@ import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 
 import { setConnectionsCallOperation } from '../../src/api/client'
+import { noInvocationPolicies } from './invocation-policies'
 import { store } from '../../src/app/store'
 import { DelegatedAccessPanel } from '../../src/features/delegatedAccess/DelegatedAccessPanel'
 import { loadDelegatedAccess } from '../../src/features/delegatedAccess/delegatedAccessSlice'
@@ -62,7 +63,8 @@ const agent = {
     binding: { control_id: 'control-agent-1', issuer_kind: 'kdcube_agent_descriptor', issuer_ref: PROJECT_REF, control_revision: 5 } },
 }
 
-setConnectionsCallOperation(async (_method, operation) => {
+setConnectionsCallOperation(async (_method, operation, data) => {
+  if (operation === 'delegated_invocation_policies_read') return noInvocationPolicies(data)
   if (operation === 'delegated_access_list') {
     return { ok: true, platform_user_id: 'person-1', items: [card === 'agent' ? agent : my], grant_options: [],
       resources: [catalog] } as never
