@@ -380,7 +380,25 @@ invalidates the whole list), or no `user_external_mcp` entry, keeps every
 project's switch closed. The declaration is read with the rest
 of the descriptor for each request and handed to each composition as an
 immutable value, so one deployment's declaration never applies to another's
-request. Over a limit, the decision refuses
+request.
+
+**Whose Controls are a project's.** `project_reference_prefix`, beside the
+families, says how the references of your project host's projects begin, for
+example `urn:my-host:project:`. The switch then decides on those chains only,
+and another application's Control folds like any other resource.
+
+- **Empty or not a text:** every application's Control is read as a project's
+  own. Its switch decides: connectors pass where somebody turned it on, and on
+  no other.
+- **A prefix that matches none of your projects:** their Controls fold like any
+  other. A switch that is on then lets no connector pass, and a connector that
+  the Control itself lists folds in if the switch was never set. Check the
+  prefix against a real reference before you save it.
+- **A switch that says off is always obeyed,** whatever the prefix is. On a
+  Control the prefix doesn't match, it closes both kinds of connectors (MCP and
+  A2A).
+
+Over a limit, the decision refuses
 `project_resource_family_resource_limit` or
 `project_resource_family_tool_limit`; it never truncates.
 
