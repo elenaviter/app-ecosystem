@@ -24,6 +24,7 @@ class DockerFilesTest(unittest.TestCase):
         self.home = Path(tmp.name)
         self.switch = self.home / docker_files.SWITCH
         self.switch.touch()
+        self.asked = []
         self.calls, self.count, self.rc, self.frees = [], 125_000, 0, 40_000
 
     def at(self, seconds, *, dry_run=False, **changes):
@@ -36,8 +37,12 @@ class DockerFilesTest(unittest.TestCase):
             return subprocess.CompletedProcess(argv, self.rc)
         observed = replace(HIGH, observed_at=HIGH.observed_at + seconds, **changes)
         return run.one_pass(checks.Config(), self.home, dry_run=dry_run, gather=lambda cfg: observed, runner=runner,
-                            go_cache=lambda: None, temp_folders=lambda: None, file_holders=lambda: None,
+                            go_cache=lambda: None, temp_folders=lambda: None, file_holders=self.holders,
                             docker_open_files=lambda: self.count)
+
+    def holders(self):
+        self.asked.append(1)
+        return {"top": [], "unread_processes": 0}
 
     def log(self):
         path = self.home / docker_files.LOG
@@ -55,6 +60,38 @@ class DockerFilesTest(unittest.TestCase):
         self.assertEqual(len(self.calls), 1)
         self.at(3600)
         self.assertEqual(len(self.calls), 2)
+
+    def test_docker_near_its_own_limit_is_an_incident_while_the_whole_mac_still_looks_fine(self):
+        self.switch.unlink()                             # the alarm doesn't depend on the clean-up
+        self.count = 149_999
+        self.assertEqual(self.at(0, open_files=165_000).problems, ())
+        self.count = 150_000
+        d = self.at(60, open_files=165_000)              # 45 % of the Mac's own limit
+        self.assertEqual((d.verdict, d.problems, d.action), ("incident", ("docker_files_high",), None))
+        self.assertIn("Docker holds 150000 files open, its limit is 184320", d.reason)
+        self.count = 140_000
+        self.assertEqual(self.at(120, open_files=155_000).problems, ("docker_files_high",))
+        self.count = 139_999
+        self.assertEqual(self.at(180, open_files=155_000).problems, ())
+
+    def test_the_incident_names_the_holders_and_the_count_is_not_taken_while_the_mac_holds_few(self):
+        self.switch.unlink()
+        self.count = 160_000
+        d = self.at(0, open_files=139_999)
+        self.assertEqual((d.problems, len(self.asked)), ((), 0))
+        self.at(60, open_files=175_000)
+        self.assertEqual(len(self.asked), 1)
+        record = json.loads(next((self.home / "incidents").glob("*.json")).read_text())
+        self.assertEqual(record["passes"][-1]["checks"]["docker_files"], 160_000)
+        self.assertEqual(record["passes"][-1]["file_holders"], {"top": [], "unread_processes": 0})
+
+    def test_a_docker_that_is_gone_can_still_be_restarted(self):
+        """Its own count never blocks the restart, unlike a full table of the Mac, where the check itself may fail."""
+        for i in range(6):
+            d = self.at(60 * i, open_files=175_000, engine_answers=False, memory_pressure=False)
+            if d.action:
+                break
+        self.assertEqual(d.action, "docker_restart")
 
     def test_the_command_is_the_approved_one(self):
         self.assertEqual(" ".join(docker_files.COMMAND),
