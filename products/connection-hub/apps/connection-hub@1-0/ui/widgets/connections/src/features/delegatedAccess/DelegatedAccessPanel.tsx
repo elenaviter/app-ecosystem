@@ -6758,7 +6758,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         <div className="error" role="alert">
           <strong>
             {focusTimedOut ? 'Card unavailable.'
-              : isBoardRestarting(delegatedAccessError) ? 'Project Board is restarting.'
+              : isBoardRestarting(delegatedAccessError) ? 'The project is restarting.'
               : isRequestLimitRefusal(delegatedAccessError) ? 'Too many requests.' : 'Card unavailable.'}
           </strong>{' '}
           {focusTimedOut ? CONTROL_OPEN_TIMEOUT_MESSAGE : unavailableAccessCardMessage(accessCardFocus, delegatedAccessError)}
