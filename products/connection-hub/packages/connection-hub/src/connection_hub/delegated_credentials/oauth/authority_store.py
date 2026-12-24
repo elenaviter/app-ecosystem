@@ -198,6 +198,8 @@ class OAuthAuthorityStore(Protocol):
 
     async def card_credentials_live(self, registry_access_id: str) -> bool: ...
 
+    async def card_credentials_fixed_end(self, registry_access_id: str) -> int | None: ...
+
     async def revoke_card_credentials(self, registry_access_id: str) -> bool: ...
 
     async def card_continuity_proven(
@@ -1432,6 +1434,25 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                     card_revision,
                 )
         return "applied"
+
+    async def card_credentials_fixed_end(self, registry_access_id: str) -> int | None:
+        """Read-only: when a Card's credentials end for good (``cap_expires_at``), as epoch seconds; ``None``: a live one
+        has no fixed end.
+
+        The latest one counts: a login approved anew isn't bound by the end of an older one. When none is live, it is the
+        end that came.
+        """
+        async with self._pool.acquire() as connection:
+            end = await connection.fetchval(
+                f"""
+                SELECT CASE WHEN bool_or(expires_at > now() AND cap_expires_at IS NULL) THEN NULL
+                       ELSE floor(extract(epoch FROM max(cap_expires_at)))::bigint END
+                FROM {self.schema}.{TABLE_FAMILIES}
+                WHERE registry_access_id = $1 AND state = 'active'
+                """,
+                str(registry_access_id or "").strip(),
+            )
+        return None if end is None else int(end)
 
     async def card_credentials_live(self, registry_access_id: str) -> bool:
         """Read-only: does one Card still hold a live OAuth credential? Writes nothing."""

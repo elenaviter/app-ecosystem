@@ -337,6 +337,13 @@ type deviceAuthorizationRequest struct {
 	scope                  string
 	requestedAccessID      string
 	continuityRefreshToken string
+	succession             *successionProof
+}
+
+// successionProof proves the Card a caller runs with and names the Card it
+// takes over from.
+type successionProof struct {
+	accessID, predecessorAccessID, clientID, refreshToken string
 }
 
 // deviceAuthorizationForm is the form request_device_authorization posts.
@@ -368,6 +375,10 @@ func deviceAuthorizationForm(server authorizationServerMetadata, client oauthCli
 	}
 	if request.continuityRefreshToken != "" {
 		form["continuity_refresh_token"] = request.continuityRefreshToken
+	}
+	if proof := request.succession; proof != nil {
+		form["proof_access_id"], form["succeeds_access_id"] = proof.accessID, proof.predecessorAccessID
+		form["proof_client_id"], form["proof_refresh_token"] = proof.clientID, proof.refreshToken
 	}
 	return form, nil
 }

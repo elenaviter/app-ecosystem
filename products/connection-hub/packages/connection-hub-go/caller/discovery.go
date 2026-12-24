@@ -207,6 +207,7 @@ type authorizationServerMetadata struct {
 	ClientIDMetadataDocumentSupported   bool
 	DeviceAuthorizationEndpoint         string
 	SupportsDeviceAuthorization         bool
+	SupportsDeviceSuccession            bool
 }
 
 func authorizationServerFromMapping(value map[string]any, expectedIssuer string) (authorizationServerMetadata, error) {
@@ -288,6 +289,7 @@ func authorizationServerFromMapping(value map[string]any, expectedIssuer string)
 		ClientIDMetadataDocumentSupported:   pyTruthy(value["client_id_metadata_document_supported"]),
 		DeviceAuthorizationEndpoint:         device,
 		SupportsDeviceAuthorization:         supportsDevice,
+		SupportsDeviceSuccession:            pyTruthy(value["device_succession_supported"]),
 	}, nil
 }
 

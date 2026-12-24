@@ -167,6 +167,7 @@ type flowScenario struct {
 	Probe         string         `json:"probe"`
 	Callback      string         `json:"callback"`
 	Existing      bool           `json:"existing"`
+	Succession    bool           `json:"-"`
 }
 
 type flowCase struct {
@@ -307,7 +308,7 @@ func (f *fakeAuthorizationServer) serve(w http.ResponseWriter, r *http.Request) 
 			"grant_types_supported":    []string{"authorization_code", "refresh_token", fixtureDeviceGr},
 			"response_types_supported": []string{"code"}, "code_challenge_methods_supported": []string{"S256"},
 			"token_endpoint_auth_methods_supported": []string{"none"}, "scopes_supported": []string{"mcp:tools", "mcp:admin"},
-			"authorization_response_iss_parameter_supported": true})
+			"authorization_response_iss_parameter_supported": true, "device_succession_supported": scenario.Succession})
 	case "/oauth/register":
 		var payload map[string]any
 		_ = json.Unmarshal(body, &payload)

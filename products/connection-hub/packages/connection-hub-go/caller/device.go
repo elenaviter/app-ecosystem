@@ -264,6 +264,7 @@ type deviceAuthorization struct {
 	registration                 registrationRequest
 	requestedAccessID            string
 	continuityRefreshToken       string
+	succession                   *successionProof
 	presenter                    DevicePresenter
 	timeoutSeconds               float64
 }
@@ -281,6 +282,7 @@ func (c *oauthClient) authorizeDevice(ctx context.Context, clock deviceClock, re
 	prompt, err := c.requestDeviceAuthorization(ctx, server, registration, deviceAuthorizationRequest{
 		resource: request.authorizationResource, scope: request.scope,
 		requestedAccessID: request.requestedAccessID, continuityRefreshToken: request.continuityRefreshToken,
+		succession: request.succession,
 	})
 	if err != nil {
 		return oauthGrant{}, err

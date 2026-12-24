@@ -395,6 +395,9 @@ def test_authorization_metadata_advertises_device_grant_and_endpoint():
         "urn:ietf:params:oauth:grant-type:device_code"
         in metadata["grant_types_supported"]
     )
+    assert "device_succession_supported" not in metadata
+    assert authorization_server_metadata(
+        "https://hub.example.test", device_succession_supported=True)["device_succession_supported"] is True
 
 
 @pytest.mark.asyncio
