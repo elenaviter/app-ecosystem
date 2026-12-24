@@ -12,6 +12,8 @@ export interface IdentityState {
   edges: ConnectionEdge[];
   telegramChallenge: ConnectionEdgeChallengeResult | null;
   loading: boolean;
+  /** W3046: the list was read at least once; until then an empty ``edges`` says nothing. */
+  read: boolean;
   busy: boolean;
   error: string;
 }
@@ -21,6 +23,7 @@ const initialState: IdentityState = {
   edges: [],
   telegramChallenge: null,
   loading: true,
+  read: false,
   busy: false,
   error: '',
 };
@@ -164,6 +167,7 @@ const identitySlice = createSlice({
     builder
       .addCase(loadConnectionEdges.fulfilled, (state, action: PayloadAction<ConnectionEdgesResult>) => {
         state.loading = false;
+        state.read = true;
         state.platformUserId = action.payload.platform_user_id || '';
         state.edges = Array.isArray(action.payload.edges) ? action.payload.edges : [];
       })

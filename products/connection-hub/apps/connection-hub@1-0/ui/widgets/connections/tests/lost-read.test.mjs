@@ -20,6 +20,20 @@ test('a read that stays lost ends, in words of ours and never the browser\'s', a
   for (const words of [LOST_READ, LOST_CHANGE]) assert.doesNotMatch(words, /fetch|Load failed|TypeError/)
 })
 
+test('a gateway that answers for a restarting server is no answer: a read is asked again', async () => {
+  for (const status of [502, 503, 504]) {
+    const page = () => { throw Object.assign(new Error('<html><h1>502 Bad Gateway</h1></html>'), { status }) }
+    let asked = 0
+    assert.equal(await readThroughDrops(async () => { asked += 1; return asked < 2 ? page() : 'cards' }, [0]), 'cards', String(status))
+    await assert.rejects(readThroughDrops(async () => page(), [0]), { message: LOST_READ })
+    let sent = 0
+    await assert.rejects(changeOnce(async () => { sent += 1; return page() }), { message: LOST_CHANGE })
+    assert.equal(sent, 1, 'a change is still sent once')
+  }
+  const said = Object.assign(new Error('Google does not answer now.'), { status: 503, worded: true })
+  await assert.rejects(changeOnce(async () => { throw said }), said, 'a sentence of the server itself stays')
+})
+
 test('a refusal of the server is an answer: it is not asked again', async () => {
   let asked = 0
   await assert.rejects(readThroughDrops(async () => { asked += 1; throw new Error('Not yours') }, [0]), { message: 'Not yours' })

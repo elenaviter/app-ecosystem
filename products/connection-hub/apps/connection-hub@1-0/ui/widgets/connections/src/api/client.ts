@@ -69,7 +69,7 @@ async function readBundlesCatalog(): Promise<unknown> {
     const detail = parsed && typeof parsed === 'object' && 'detail' in parsed
       ? String((parsed as Record<string, unknown>).detail)
       : body || response.statusText;
-    throw new Error(detail || `Application APIs could not be loaded: ${response.status}`);
+    throw new OperationError(detail || `Application APIs could not be loaded: ${response.status}`, '', response.status);
   }
   return parsed;
 }
@@ -101,7 +101,7 @@ async function operationCsrfToken(operation: string, headers: Headers): Promise<
   }
   if (!response.ok) {
     const detail = parsed.detail ? String(parsed.detail) : text || response.statusText;
-    throw new Error(detail || `CSRF preparation failed: ${response.status}`);
+    throw new OperationError(detail || `CSRF preparation failed: ${response.status}`, '', response.status, Boolean(parsed.detail));
   }
   if (!parsed.csrf_required) return '';
   const token = String(parsed.csrf_token || '').trim();
@@ -114,12 +114,15 @@ async function operationCsrfToken(operation: string, headers: Headers): Promise<
 export class OperationError extends Error {
   readonly code: string;
   readonly status: number;
+  /** Whether the message is a sentence of the server, not its raw body. */
+  readonly worded: boolean;
 
-  constructor(message: string, code: string, status: number) {
+  constructor(message: string, code: string, status: number, worded = false) {
     super(message);
     this.name = 'OperationError';
     this.code = code;
     this.status = status;
+    this.worded = worded;
   }
 }
 
@@ -178,6 +181,7 @@ async function request<T>(
       errorDetail(parsed, text || response.statusText) || `${operation} failed: ${response.status}`,
       errorCode(parsed),
       response.status,
+      Boolean(errorDetail(parsed, '')),
     );
   }
   return unwrap<T>(operation, parsed);

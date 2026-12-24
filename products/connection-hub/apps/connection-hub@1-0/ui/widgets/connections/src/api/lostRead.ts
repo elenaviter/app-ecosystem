@@ -1,6 +1,7 @@
 /** W3046: a request the network lost before its answer came (a Wi-Fi change, a machine's network that changes) is not
  *  an answer of the server. fetch, and reading a body cut short, reject with a TypeError then, in the browser's own
- *  words ("Failed to fetch", "Load failed"), which no person can use. */
+ *  words ("Failed to fetch", "Load failed"), which no person can use. A server that is restarting answers through its
+ *  gateway with 502, 503 or 504 and a raw page, which is no answer of the application either. */
 
 /** What the page says when the lists could not be read, also after READ_AGAIN_MS. */
 export const LOST_READ = 'The connection dropped, so this may be out of date. The page tries again by itself.';
@@ -16,25 +17,33 @@ export const MISSING_AGAIN_MS = 30_000;
 
 const wait = (ms: number) => new Promise<void>((resolve) => { setTimeout(resolve, ms); });
 
-/** Run a read; one lost in the network is asked again, a refusal of the server never. */
+const GATEWAY = [502, 503, 504];
+
+function lost(cause: unknown): boolean {
+  return cause instanceof TypeError || GATEWAY.includes(Number((cause as { status?: unknown } | null)?.status));
+}
+
+/** Run a read; one the network lost, or a gateway answered while the server restarts, is asked again; a refusal of the
+ *  server never. */
 export async function readThroughDrops<T>(read: () => Promise<T>, waits: number[] = READ_AGAIN_MS): Promise<T> {
   for (let i = 0; ; i += 1) {
     try {
       return await read();
     } catch (cause) {
-      if (!(cause instanceof TypeError)) throw cause;
+      if (!lost(cause)) throw cause;
       if (i >= waits.length) throw new Error(LOST_READ);
       await wait(waits[i]);
     }
   }
 }
 
-/** Run a change once; when its answer is lost, say so in words a person can act on. */
+/** Run a change once; when its answer is lost, say so in words a person can act on. A sentence the server itself gave
+ *  with a 502, 503 or 504 stays (``worded``). */
 export async function changeOnce<T>(change: () => Promise<T>): Promise<T> {
   try {
     return await change();
   } catch (cause) {
-    if (cause instanceof TypeError) throw new Error(LOST_CHANGE);
+    if (lost(cause) && !(cause as { worded?: boolean }).worded) throw new Error(LOST_CHANGE);
     throw cause;
   }
 }
