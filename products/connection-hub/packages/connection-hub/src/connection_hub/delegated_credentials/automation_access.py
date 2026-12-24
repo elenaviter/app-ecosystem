@@ -179,7 +179,7 @@ from connection_hub.delegated_credentials.controls.model import (
     new_credentialless_card,
 )
 from connection_hub.delegated_credentials.card_lifecycle_plan import build_application_control
-from connection_hub.delegated_credentials.card_succession import HeldCard
+from connection_hub.delegated_credentials.card_succession import HeldCard, may_attach_for_owner
 from connection_hub.delegated_credentials.controls.snapshot import (
     CONTROL_SNAPSHOT_PROPERTY,
     control_snapshot_is_exact,
@@ -2147,6 +2147,23 @@ class AutomationAccessService:
 
         self._project_authorization_port = authorization_port
         self._bind_project_lifecycles()
+
+    def bind_card_succession(self, *, claims: Any, consents: Any) -> None:
+        """Bind the stores that say which new Card a succession gave, and whether its owner still permits it."""
+
+        self._card_succession = (claims, consents)
+
+    async def may_attach_succeeding_card(self, *, card: CardAuthority, project_ref: str) -> bool:
+        """Whether an actor who isn't its owner may bind this new Card here. Without the stores: no."""
+
+        bound = getattr(self, "_card_succession", None)
+        if bound is None:
+            return False
+        try:
+            return await may_attach_for_owner(*bound, card=card, project_ref=project_ref)
+        except Exception as exc:  # noqa: BLE001 - a ground that can't be read is no ground
+            _LOGGER.warning("[connection-hub.card-succession] attach ground unreadable", exc_info=True)
+            raise CardUnavailable("card_succession_unavailable") from exc
 
     def bind_project_invitation_binding_resolver(
         self,

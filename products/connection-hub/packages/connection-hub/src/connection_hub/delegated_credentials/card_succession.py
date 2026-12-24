@@ -21,10 +21,13 @@ gives nothing. A later one is only the first end of the approval. One that can't
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from datetime import datetime, timezone
 from typing import Any
 
+from connection_hub.delegated_credentials.agent_launch_consent import ROTATE_SHARED, AgentLaunchScope
 from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT, CardAuthority
 from connection_hub.delegated_credentials.catalog.drift import selected_named_service_operations
 from connection_hub.delegated_credentials.controls.effective import _intersect_values
@@ -45,6 +48,37 @@ class HeldCard:
     effective: CardAuthority
     policies: tuple[Any, ...] = ()
     ends_soon: bool = False   # its credential has a fixed end that a person may have chosen, or has none left
+
+
+@dataclass(frozen=True)
+class SucceedingCard:
+    """The new Card a succession gives, by its id, and what the person's permission was asked for."""
+
+    access_id: str
+    project_ref: str
+    owner_subject: str
+    machine: str
+    runtime: str
+    account_fingerprint: str
+
+
+async def may_attach_for_owner(claims: Any, consents: Any, *, card: CardAuthority, project_ref: str) -> bool:
+    """Whether somebody other than its owner may bind this new Card in this project.
+
+    Only the owner binds a further project's Card. The exception is a Card that a succession gave in this very project,
+    while the owner's permission for that act is active. Both are read here, at this moment. That the Card is new, and so
+    is bound once, is the planner's own rule for every such Card.
+    """
+    given = await claims.given_card(access_id=card.access_id)
+    if (given is None or given.access_id != card.access_id or given.project_ref != project_ref
+            or given.owner_subject != card.grantor_subject or card.card_kind != CARD_KIND_AGENT):
+        return False
+    consent = await consents.read(project_ref=project_ref, owner_subject=given.owner_subject)
+    if consent is None or consent["scope"] is None:
+        return False
+    return AgentLaunchScope.from_input(consent["scope"]).permits_fingerprint(
+        machine=given.machine, runtime=given.runtime, account_fingerprint=given.account_fingerprint,
+        action=ROTATE_SHARED, now=datetime.now(timezone.utc))
 
 
 async def succeeding_selection(
@@ -126,6 +160,19 @@ class PostgresCardSuccession:
                     claimed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), given_at TIMESTAMPTZ
                 )
             """)
+            await connection.execute(f"ALTER TABLE {self._table} ADD COLUMN IF NOT EXISTS succeeding JSONB")
+            await connection.execute(f"""CREATE UNIQUE INDEX IF NOT EXISTS connection_hub_card_succession_new_card
+                                         ON {self._table} ((succeeding->>'access_id'))""")
+
+    async def given_card(self, *, access_id: str) -> SucceedingCard | None:
+        """The succession that gave this Card. One only claimed, whose Card was never approved, is none."""
+        async with self._pool.acquire() as connection:
+            kept = await connection.fetchval(
+                f"""SELECT succeeding FROM {self._table}
+                    WHERE succeeding->>'access_id'=$1 AND given_at IS NOT NULL""", access_id)
+        if kept is None:
+            return None
+        return SucceedingCard(**(json.loads(kept) if isinstance(kept, str) else kept))
 
     async def held_by(self, *, predecessor_access_id: str) -> str:
         """The receipt of the decision that holds this predecessor now, or ``""``."""
@@ -133,24 +180,28 @@ class PostgresCardSuccession:
             return await connection.fetchval(
                 f"SELECT receipt FROM {self._table} WHERE predecessor_access_id=$1", predecessor_access_id) or ""
 
-    async def claim(self, *, predecessor_access_id: str, proof_access_id: str, receipt: str, instead_of: str = "") -> bool:
+    async def claim(self, *, predecessor_access_id: str, proof_access_id: str, receipt: str, instead_of: str = "",
+                    succeeding: SucceedingCard | None = None) -> bool:
         """Take this predecessor for this one decision. The same decision may ask again.
 
         Another device request, of whichever agent, takes over only when the earlier one, named by ``instead_of``, gave no
-        Card and can't give one any more: its device request has lapsed.
+        Card and can't give one any more: its device request has lapsed. ``succeeding`` is the Card this decision gives;
+        without it only the owner can bind that Card.
         """
         async with self._pool.acquire() as connection:
             return await connection.fetchval(
-                f"""INSERT INTO {self._table} AS held (predecessor_access_id, proof_access_id, receipt)
-                    VALUES ($1,$2,$3)
+                f"""INSERT INTO {self._table} AS held (predecessor_access_id, proof_access_id, receipt, succeeding)
+                    VALUES ($1,$2,$3,$6::jsonb)
                     ON CONFLICT (predecessor_access_id) DO UPDATE
                     SET proof_access_id=EXCLUDED.proof_access_id, receipt=EXCLUDED.receipt,
+                        succeeding=CASE WHEN held.receipt=EXCLUDED.receipt THEN held.succeeding ELSE EXCLUDED.succeeding END,
                         claimed_at=CASE WHEN held.receipt=EXCLUDED.receipt THEN held.claimed_at ELSE NOW() END
                     WHERE (held.receipt=EXCLUDED.receipt AND held.proof_access_id=EXCLUDED.proof_access_id)
                        OR (held.receipt=$4 AND held.given_at IS NULL
                            AND held.claimed_at < NOW() - make_interval(secs => $5))
                     RETURNING TRUE""",
                 predecessor_access_id, proof_access_id, receipt, instead_of, float(DEVICE_REQUEST_TTL_SECONDS),
+                json.dumps(asdict(succeeding)) if succeeding is not None else None,
             ) is True
 
     async def given(self, *, predecessor_access_id: str, receipt: str) -> None:
