@@ -4276,6 +4276,17 @@ async def _delegated_access_listing(
     return response
 
 
+def _succeeding_device_approval(entrypoint: Any) -> Any:
+    """The approval of a Card that takes over from another, when every part of it is here; else ``None``."""
+    try:
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+    except ImportError:
+        return None
+    if card_succession_store is None or not ROTATE_SHARED or getattr(entrypoint, "pg_pool", None) is None:
+        return None
+    return getattr(routes, "approve_succeeding_device", None)
+
+
 @bundle_entrypoint(
     name=ENTRYPOINT_NAME,
     version="0.1.0",
@@ -5294,6 +5305,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     client_id_metadata_document_supported=(
                         parsed_cfg.client_id_metadata_documents.enabled
                     ),
+                    device_succession_supported=_succeeding_device_approval(self) is not None,
                 )
             )
         if path in {".well-known/oauth-protected-resource", "protected-resource"}:
@@ -5542,9 +5554,6 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             approve_board_launch_device,
             prepare_board_launch_profile,
         )
-        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import (
-            routes as launch_routes,
-        )
         from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import current_peer_caller_bundle_id
         from .services.project_membership import project_membership_config
 
@@ -5572,8 +5581,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if succeeds is not None:
             # The new agent takes over from another of the same person in this project: its Card is no wider than that
             # one's, and the person allowed this act by its own name.
-            approve = getattr(launch_routes, "approve_succeeding_device", None)
-            if approve is None or card_succession_store is None or not ROTATE_SHARED or self.pg_pool is None:
+            approve = _succeeding_device_approval(self)
+            if approve is None:
                 return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
             names = ("proof_access_id", "predecessor_access_id")
             if (payload.get("delegated") is not True or not isinstance(succeeds, Mapping) or set(succeeds) != set(names)
