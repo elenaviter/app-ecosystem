@@ -573,8 +573,13 @@ func TestSigninDevicePolling(t *testing.T) {
 			case step == "ok":
 				return OAuthTokenSetFromMapping(fixtureTokenResponse, "", "", 1_800_000_000)
 			case strings.HasPrefix(step, "status:"):
-				status, _ := strconv.Atoi(strings.TrimPrefix(step, "status:"))
+				code, after, named := strings.Cut(strings.TrimPrefix(step, "status:"), ":")
+				status, _ := strconv.Atoi(code)
 				failure.status, failure.serverReason, failure.oauthError = status, "", ""
+				if named { // status:429:25 names a wait of 25 seconds
+					seconds, _ := strconv.Atoi(after)
+					failure.retryAfter = &seconds
+				}
 			case step == "no_answer":
 				failure.status, failure.serverReason, failure.oauthError, failure.failureKind = 0, "", "", "ConnectError"
 			}

@@ -434,10 +434,10 @@ def device_prompt_cases() -> list[dict]:
     return cases
 
 
-def token_refusal(oauth_error: str, status: int = 400) -> ConnectionHubClientError:
+def token_refusal(oauth_error: str, status: int = 400, retry_after: int | None = None) -> ConnectionHubClientError:
     return oauth_discovery._request_error(
         failure_code="oauth_token_request_failed", method="POST", endpoint="https://hub.example/oauth/token",
-        status=status, server_reason=oauth_error, oauth_error=oauth_error, request_id="r1")
+        status=status, server_reason=oauth_error, oauth_error=oauth_error, retry_after_seconds=retry_after, request_id="r1")
 
 
 class PollingClient:
@@ -460,7 +460,8 @@ class PollingClient:
         if step == "ok":
             return OAuthTokenSet.from_mapping(TOKEN_RESPONSE, now=1_800_000_000)
         if step.startswith("status:"):
-            raise token_refusal("", status=int(step.split(":")[1]))
+            _, status, *after = step.split(":")  # status:429:25 is a 429 that names a wait of 25 seconds
+            raise token_refusal("", status=int(status), retry_after=int(after[0]) if after else None)
         if step == "no_answer":
             raise oauth_discovery._request_error(
                 failure_code="oauth_token_request_failed", method="POST", endpoint="https://hub.example/oauth/token",
@@ -486,6 +487,10 @@ def device_poll_cases() -> list[dict]:
         ("server_restarts", 600, 5, 300.0,
          ["authorization_pending", "status:502", "no_answer", "status:503", "status:504", "authorization_pending", "ok"]),
         ("too_many_requests", 600, 5, 300.0, ["authorization_pending", "status:429", "status:429", "authorization_pending", "ok"]),
+        ("server_names_its_wait", 600, 5, 300.0, ["authorization_pending", "status:429:25", "status:429:2", "authorization_pending", "ok"]),
+        ("too_many_requests_until_expiry", 60, 5, None, ["status:429"] * 10),
+        ("refused_after_too_many_requests", 600, 5, 300.0, ["status:429", "access_denied"]),
+        ("person_takes_two_minutes", 600, 5, None, ["authorization_pending"] * 18 + ["ok"]),
         ("server_stays_away", 60, 5, None, ["status:502"] * 10),
         ("slow_down_after_away", 600, 5, 300.0, ["status:502", "slow_down", "no_answer", "ok"]),
         ("prompt_expires", 12, 5, 300.0, ["authorization_pending"] * 10),
