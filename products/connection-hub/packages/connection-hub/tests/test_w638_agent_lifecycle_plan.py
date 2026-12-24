@@ -204,6 +204,108 @@ async def test_profile_uses_actual_catalog_worker_and_coordinator_selections():
     assert original.resource_operations[DECLARED_RESOURCE] == ("project.plan.item",)
 
 
+READ, BEAT, ASSIGN = "project.plan.item", "worker.heartbeat", "assignment.assign"
+
+
+async def _apply(held, grants, **update):
+    """The operations and grants after the step, for a Card that holds ``held``."""
+    service, _persistence, record = await _worker_card()
+    parent = _parent()
+    original = dataclasses.replace(card_authority_from_record(record),
+        resource_operations={DECLARED_RESOURCE: tuple(held)}, resource_grants={DECLARED_RESOURCE: tuple(grants)},
+        delegate_subject=AGENT, card_kind="agent", control_card=ControlCardBinding(
+            control_id=parent.access_id, issuer_kind="application", issuer_ref=PROJECT,
+            control_revision=parent.card_revision, holder_subject=OWNER))
+    decision = ProjectAuthorizationDecision(allowed=True, actor_subject=ACTOR,
+        project_ref=PROJECT, target_subject=AGENT, operation=AGENT_PROFILE_OPERATION,
+        request_id=REQUEST, project_control=ProjectControlLocator(parent.access_id, OWNER),
+        delegable_grants=("work:observe", "work:relay", "work:coordinate"))
+    built = await build_agent_lifecycle_update(service, original=original, update={
+            "kind": APPLY_AGENT_PROFILE, "target_subject": AGENT, "access_id": original.access_id,
+            "subject_hash": subject_hash_for(original.grantor_subject), "original_revision": original.card_revision,
+            "resource": DECLARED_RESOURCE, **update}, active=await service._active_catalog(), decision=decision,
+        project_ref=PROJECT, actor_subject=ACTOR, request_id=REQUEST, now=1_800_000_000)
+    candidate = CardAuthority.from_mapping(built["member"]["candidate"])
+    assert candidate.card_revision == original.card_revision + 1, "always one Card change, also when nothing is added"
+    return (set(candidate.resource_operations[DECLARED_RESOURCE]),
+            {grant.removeprefix("work:") for grant in candidate.resource_grants[DECLARED_RESOURCE]})
+
+
+@pytest.mark.asyncio
+async def test_what_was_taken_off_the_card_stays_off_and_what_it_has_stays():
+    observe, both = ("work:observe",), ("work:observe", "work:relay")
+    everything = {READ, BEAT, ASSIGN}, {"observe", "relay", "coordinate"}
+    # A worker whose heartbeat was taken off becomes coordinator: it gains the assignment, not the heartbeat.
+    assert await _apply([READ], observe, profile="coordinator", given_operations=[READ, BEAT], keep_current=True) \
+        == ({READ, ASSIGN}, {"observe", "coordinate"})
+    # The same Card with everything given before: nothing is added, and the step still is one Card change.
+    assert await _apply([READ], observe, profile="coordinator", given_operations=[READ, BEAT, ASSIGN], keep_current=True) \
+        == ({READ}, {"observe"})
+    # Back to worker: what the role doesn't have goes, what was taken off doesn't return, nor does its grant.
+    assert await _apply([READ, ASSIGN], ("work:observe", "work:coordinate"), profile="worker",
+                        given_operations=[READ, BEAT, ASSIGN]) == ({READ}, {"observe"})
+    # A Card with more than the profile loses nothing.
+    assert await _apply([READ, BEAT, ASSIGN], ("work:observe", "work:relay", "work:coordinate"), profile="worker",
+                        keep_current=True) == everything
+    # Without the options the Card becomes the profile, as before.
+    assert await _apply([READ], observe, profile="coordinator") == everything
+    assert await _apply([READ, ASSIGN], both, profile="worker") == ({READ, BEAT}, {"observe", "relay"})
+
+
+@pytest.mark.asyncio
+async def test_a_card_from_which_all_of_the_profile_was_taken_off_is_refused_not_emptied():
+    with pytest.raises(DecisionRefused, match="agent_plan_profile_empty"):
+        await _apply([ASSIGN], ("work:coordinate",), profile="worker", given_operations=[READ, BEAT, ASSIGN])
+
+
+@pytest.mark.asyncio
+async def test_a_star_on_the_card_is_every_operation_its_grants_reach_and_nothing_counts_as_taken_off():
+    all_grants = ("work:observe", "work:relay", "work:coordinate")
+    everything = {READ, BEAT, ASSIGN}, {"observe", "relay", "coordinate"}
+    given = {"given_operations": [READ, BEAT, ASSIGN]}
+    assert await _apply(["*"], all_grants, profile="coordinator", keep_current=True, **given) == everything
+    assert await _apply(["*"], all_grants, profile="worker", keep_current=True, **given) == everything
+    assert await _apply(["*"], all_grants, profile="coordinator", **given) == everything
+    assert await _apply(["*"], all_grants, profile="worker", **given) == ({READ, BEAT}, {"observe", "relay"})
+    # A star never reached past the Card's grants: what needs another one was not held, and stays off.
+    assert await _apply(["*"], ("work:observe",), profile="coordinator", keep_current=True, **given) == ({READ}, {"observe"})
+    # Without the options such a Card becomes the profile, as before.
+    assert await _apply(["*"], ("work:observe",), profile="worker") == ({READ, BEAT}, {"observe", "relay"})
+
+
+@pytest.mark.asyncio
+async def test_a_host_may_name_any_profile_its_resource_declares_and_no_other():
+    assert await _apply([READ], ("work:observe",), profile="planner", keep_current=True) \
+        == ({READ, ASSIGN}, {"observe", "coordinate"})
+    for profile, code in (("unknown", "agent_plan_profile_not_declared"), ("Planner", "agent_plan_profile_invalid"),
+                          ("", "agent_plan_profile_invalid"), (None, "agent_plan_profile_invalid")):
+        with pytest.raises(DecisionRefused, match=code):
+            await _apply([READ], ("work:observe",), profile=profile)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("options", [{"keep_current": False}, {"keep_current": 1}, {"given_operations": "x"},
+                                     {"given_operations": [READ, READ]}, {"given_operations": [" x"]},
+                                     {"given_operations": [1]}, {"given_operations": ["x"] * 2000}])
+async def test_malformed_profile_options_are_refused(options):
+    with pytest.raises(DecisionRefused, match="agent_plan_update_invalid"):
+        await _apply([READ], ("work:observe",), profile="worker", **options)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("option", [{"keep_current": True}, {"given_operations": [READ]}])
+async def test_profile_options_travel_on_no_other_step(option):
+    parent, agent = _parent(), _agent()
+    update = {**_update(ATTACH_AGENT, agent), **option}
+    result = await plan_card_lifecycle(_Host(parent, agent), project_ref=PROJECT, creations=[], updates=[update],
+        actor_subject=ACTOR, actor_kind="caller", request_id=REQUEST, authorization=_authorization(ATTACH_AGENT, parent))
+    assert result == {"ok": False, "error": "card_plan_update_invalid", "status": 400}, result
+    with pytest.raises(DecisionRefused, match="agent_plan_update_invalid"):
+        await build_agent_lifecycle_update(None, original=agent, update=update, active=None,
+            decision=_decision(ATTACH_AGENT, parent), project_ref=PROJECT, actor_subject=ACTOR, request_id=REQUEST, now=1,
+            parent=parent)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", [ATTACH_AGENT, DETACH_AGENT])
 async def test_revision_zero_plans_against_the_current_agent_revision_and_reports_it(kind):

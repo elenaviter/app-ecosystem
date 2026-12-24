@@ -1104,6 +1104,7 @@ async def plan_card_lifecycle(
         # W1060: the scoped agent Cards this plan ends, for a removal's completeness check.
         scoped_revoked: set[tuple[str, str]] = set()
         already_applied = 0
+        from connection_hub.delegated_credentials.agent_lifecycle_plan import PROFILE_OPTIONS, profile_options_valid
         for index, raw in enumerate(updates):
             if (not isinstance(raw, Mapping)
                     or not {"kind", "target_subject", "access_id", "subject_hash", "original_revision"} <= set(raw)
@@ -1112,7 +1113,10 @@ async def plan_card_lifecycle(
                                    "add_grants", "add_operations", "remove_operations", "operation_grants",
                                    "protected_grants", "accepted_operations", "expected_catalog_version",
                                    "composition_mode", "label", "invocation_modes", "external_mcp_family",
-                                   "a2a_family", "grantor_proof", "account_scope_policy", "governed_resources"}
+                                   "a2a_family", "grantor_proof", "account_scope_policy", "governed_resources",
+                                   *PROFILE_OPTIONS}
+                    # W2955: what a new role leaves alone travels only on the step that applies an agent's profile.
+                    or not profile_options_valid(raw)
                     or ("selection" in raw) != (raw.get("kind") in {"reselect", "reselect_project_control",
                                                                     "reselect_agent_card",
                                                                     "reselect_invitation_control", "set_person_properties"})
