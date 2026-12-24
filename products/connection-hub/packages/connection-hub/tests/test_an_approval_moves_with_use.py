@@ -161,3 +161,28 @@ async def test_the_cards_end_moves_with_every_renewal(monkeypatch) -> None:
         assert renewed.expires_at == clock["now"] + REFRESH_TTL_SECONDS, renewal_day
         assert renewed.last_issued_at == clock["now"], renewal_day
         assert renewed.expires_at > clock["now"], f"day {renewal_day}: the Card reads as ended"
+
+
+@pytest.mark.asyncio
+async def test_an_end_a_person_chose_does_not_outlast_the_next_renewal(monkeypatch) -> None:
+    """Why ``card_succession`` carries no end over. When this fails, a Card can have an end that lasts: carry it over."""
+    clock = {"now": 1_800_000_000}
+    monkeypatch.setattr(automation_access.time, "time", lambda: float(clock["now"]))
+    grant_store = _GrantStore({})
+    grant_store.refresh_ttl = REFRESH_TTL_SECONDS
+    service = _service(grant_store, _Persistence(), connections=_connections(managed=None))
+    card = await service.record_oauth_grant(grantor_subject=GRANTOR, client_id="dcr-synthetic",
+        scopes=["app:read"], operations=["item.read"], resource=CONCRETE_RESOURCE)
+
+    async def extended(_access_id, _ttl):
+        return True
+    monkeypatch.setattr(grant_store, "extend_card_credentials", extended, raising=False)
+    answer = await service.renew_access({"user_id": GRANTOR}, access_id=card.access_id, mode="prolong", ttl_seconds=DAY)
+    assert answer.get("ok") is True, answer
+    chosen = await service._load_record(card.access_id, grantor_subject=GRANTOR)
+    assert chosen.expires_at == clock["now"] + DAY
+
+    clock["now"] += DAY // 2
+    renewed = await service.record_oauth_grant(grantor_subject=GRANTOR, client_id="dcr-synthetic",
+        resource=CONCRETE_RESOURCE)
+    assert (renewed.access_id, renewed.expires_at) == (card.access_id, clock["now"] + REFRESH_TTL_SECONDS)

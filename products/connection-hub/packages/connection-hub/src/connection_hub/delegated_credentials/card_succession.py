@@ -12,6 +12,11 @@ Both are read here, at that moment. That this agent takes over from that one is 
 nothing: the person's own permission for this act is asked before (``agent_launch_consent.ROTATE_SHARED``). The
 predecessor stays active until its agent leaves the project, so that it can hand over its work. The new Card is fixed at
 the decision, so neither gains from the other afterwards.
+
+**The end isn't part of the ceiling.** Nobody can set one on an agent's Card that lasts: each renewal of its credential
+writes the usual end again, now plus the refresh life (``AutomationAccessService.record_oauth_grant``), also over an end
+the person chose while prolonging it. So the predecessor has no lasting end to carry over, and the new Card gets the usual
+one. Once a Card can have an end that a renewal keeps, it belongs to what is read here.
 """
 
 from __future__ import annotations
