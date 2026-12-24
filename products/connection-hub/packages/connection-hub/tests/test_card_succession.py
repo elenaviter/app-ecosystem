@@ -174,14 +174,13 @@ def test_an_end_that_a_person_may_have_chosen_gives_nothing():
     assert hub.select()["resource_grants"], "the proof is no ceiling"
 
 
-def test_one_old_card_is_the_ground_for_one_new_card():
+def test_one_old_card_is_the_ground_for_one_new_card(create_pool):
     dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("requires a disposable PostgreSQL database")
-    import asyncpg
 
     async def check():
-        pool = await asyncpg.create_pool(dsn)
+        pool = await create_pool(dsn)
         store = PostgresCardSuccession(pool=pool, tenant=f"succession_{uuid.uuid4().hex[:12]}", project="test")
         try:
             await store.ensure_schema()
@@ -228,8 +227,12 @@ def test_one_old_card_is_the_ground_for_one_new_card():
             assert await give("e", "card-other"), "the same decision again changes nothing"
             assert await store.given_card(access_id="card-e") == gives("card-e")
             assert await store.given_card(access_id="card-d") is await store.given_card(access_id="card-other") is None
-            with pytest.raises(asyncpg.UniqueViolationError):
-                await give("f", "card-e", old="fourth")
+            assert not await give("f", "card-e", old="fourth"), "one new Card has one predecessor"
+            assert await store.held_by(predecessor_access_id="fourth") == "", "and the refusal takes nothing"
+            assert await give("g", "card-g", old="fifth")
+            await lapse()
+            assert not await give("h", "card-g", old="sixth"), "also when the first request lapsed"
+            assert await give("i", "card-g", old="fifth", instead_of="g"), "it may ask for the first one again"
             assert await store.given_card(access_id="old") is None
         finally:
             await pool.execute(f"DROP SCHEMA IF EXISTS {store._schema} CASCADE")

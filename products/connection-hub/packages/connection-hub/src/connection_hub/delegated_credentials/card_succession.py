@@ -186,12 +186,23 @@ class PostgresCardSuccession:
 
         Another device request, of whichever agent, takes over only when the earlier one, named by ``instead_of``, gave no
         Card and can't give one any more: its device request has lapsed. ``succeeding`` is the Card this decision gives;
-        without it only the owner can bind that Card.
+        without it only the owner can bind that Card. A Card another predecessor's claim already names is refused, also
+        when that claim has lapsed: whether its Card was given after all is not known here.
         """
+        try:
+            return await self._claim(predecessor_access_id, proof_access_id, receipt, instead_of, succeeding)
+        except Exception as exc:
+            if getattr(exc, "sqlstate", "") == "23505":  # unique_violation, on the new Card's index
+                return False
+            raise
+
+    async def _claim(self, predecessor_access_id: str, proof_access_id: str, receipt: str, instead_of: str,
+                     succeeding: SucceedingCard | None) -> bool:
         async with self._pool.acquire() as connection:
+            # Through text: a pool with a jsonb codec would store the record as one JSON string, and no query finds it.
             return await connection.fetchval(
                 f"""INSERT INTO {self._table} AS held (predecessor_access_id, proof_access_id, receipt, succeeding)
-                    VALUES ($1,$2,$3,$6::jsonb)
+                    VALUES ($1,$2,$3,($6::text)::jsonb)
                     ON CONFLICT (predecessor_access_id) DO UPDATE
                     SET proof_access_id=EXCLUDED.proof_access_id, receipt=EXCLUDED.receipt,
                         succeeding=CASE WHEN held.receipt=EXCLUDED.receipt THEN held.succeeding ELSE EXCLUDED.succeeding END,
