@@ -209,15 +209,17 @@ export function getPublicOp<T>(operation: string, query: Record<string, string> 
   return readThroughDrops(() => request<T>('GET', operation, {}, 'public', query));
 }
 
-/** W599: one small request that tells whether the server answers again. While a list could not be read, the page uses
- *  it instead of re-reading all six lists, so an outage costs one request on a growing pause, not twenty-four every
- *  thirty seconds. A real HTTP answer — even a refusal — means the server is back; a lost request or a gateway page
- *  (502, 503, 504) means it is still away. One attempt, no retry, a short time limit. */
-export async function probeServerReachable(): Promise<boolean> {
+/** W599: one small request that tells whether a list that could not be read can be read again. While a list is missing
+ *  the page sends this instead of re-reading all six lists, so an outage costs one small request on a growing pause,
+ *  not twenty-four every thirty seconds. It reads one of the missing lists itself — one attempt, no retry, a short time
+ *  limit — because that asks the right server in both cases: the Hub's own app (which answers 502, 503 or 504 while it
+ *  restarts), not the platform behind it (which keeps answering a reload of the app). A real HTTP answer — even a
+ *  refusal — means the list can be read again; a lost request or a gateway page (502, 503, 504) means it is still away. */
+export async function probeOperationReachable(operation: string): Promise<boolean> {
   const controller = new AbortController();
   const timeout = window.setTimeout(() => controller.abort(), 2000);
   try {
-    const target = new URL(`${settings.getBaseUrl()}/api/cp-frontend-config`, window.location.origin);
+    const target = new URL(apiUrl('operations', operation), window.location.origin);
     const response = await fetch(target.toString(), {
       method: 'GET',
       credentials: 'include',

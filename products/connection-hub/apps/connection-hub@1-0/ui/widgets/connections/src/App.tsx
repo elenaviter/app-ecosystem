@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UnknownAction } from '@reduxjs/toolkit';
 import { LOST_READ, nextProbeDelay } from './api/lostRead';
-import { probeServerReachable } from './api/client';
+import { probeOperationReachable } from './api/client';
 import { settings } from './api/settings';
 import { signedInAccount, switchPlatformAccount, type SignedInAccount } from './api/platformAuth';
 import { useAppDispatch, useAppSelector } from './app/hooks';
@@ -246,48 +246,69 @@ export default function App() {
     }
   }, [dispatch]);
 
-  // W599: while a list could not be read, send one small request on a growing, jittered pause to learn whether the
-  // server answers again — not all six lists on a fixed 30 s clock. When it answers, read the lists once (refresh);
-  // the person returning or the network coming back tries at once and resets the pause. Only while the page is in view.
+  // W599: while a list could not be read, send one small request on a growing, jittered pause to learn whether it can
+  // be read again — not all six lists on a fixed 30 s clock. The probe reads one of the missing lists itself, so it
+  // asks the Hub's own app (which answers 503 while it restarts), never the platform behind it. The pause grows up to
+  // 60 s for as long as any list stays missing, whatever the probe said; only a read that worked, or the person coming
+  // back, sets it to the base pause. When a read works, readMissing turns false and the cleanup stops the loop.
   const readMissing = errors.includes(LOST_READ);
+  // The operations whose own read is missing right now, so the probe asks one that is actually away (a single list that
+  // keeps failing, or the whole app). Kept in a ref so the loop reads the current set without re-subscribing.
+  const missingOps: string[] = [];
+  if (identityError === LOST_READ) missingOps.push('connection_edges_list');
+  if (authenticatorsError === LOST_READ) missingOps.push('authenticators_list');
+  if (delegatedAccessError === LOST_READ) missingOps.push('delegated_access_list');
+  if (delegatedToKdcubeError === LOST_READ) missingOps.push('delegated_to_kdcube_catalog');
+  if (providerConnectionsError === LOST_READ) missingOps.push('connections_catalog');
+  if (remoteMcpError === LOST_READ) missingOps.push('remote_mcp_connectors_list');
+  const missingOpsRef = useRef(missingOps);
+  missingOpsRef.current = missingOps;
   useEffect(() => {
     if (!readMissing) return undefined;
     let stopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let attempt = 0;
-    function scheduleNext() {
-      const delay = nextProbeDelay(attempt);
-      attempt += 1;
-      timer = setTimeout(() => { void probe(); }, delay);
-    }
+    // One probe under way and one timer at any moment, however often the person returns to the tab: `schedule` always
+    // clears the pending timer before it sets one, and `inFlight` stops a second probe from starting beside the first.
+    let inFlight = false;
+    const clearTimer = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
+    const schedule = (delay: number) => {
+      clearTimer();
+      timer = setTimeout(() => { timer = null; void probe(); }, delay);
+    };
     async function probe() {
-      if (stopped) return;
-      if (document.visibilityState !== 'visible') { scheduleNext(); return; }
-      const back = await probeServerReachable();
+      if (stopped || inFlight) return;
+      // Out of view: send nothing, but keep lengthening the pause so a page left in the background is never a cost.
+      if (document.visibilityState !== 'visible') { schedule(nextProbeDelay(attempt)); attempt += 1; return; }
+      const operation = missingOpsRef.current[0];
+      inFlight = true;
+      let back = false;
+      try { back = operation ? await probeOperationReachable(operation) : true; }
+      finally { inFlight = false; }
       if (stopped) return;
       if (back) {
-        // The server answers: read the lists once, and reset the pause so recovery is responsive. When the reads
-        // clear the errors, readMissing turns false and this effect's cleanup stops the loop. The pause only grows
-        // while the probe keeps failing — i.e. while the server is truly unreachable — so an outage never costs
-        // more than one small request on a lengthening pause, not the six lists on a fixed clock.
+        // A missing list can be read again: read them all once, and drop back to the base pause so recovery is prompt.
         void refresh();
         attempt = 0;
       }
-      scheduleNext();
+      // The pause grows whatever the probe said — so a list that keeps failing is asked on a lengthening pause up to
+      // 60 s, never every 2 to 4 seconds. It drops back only above (a read that worked) or in `now` (the person came back).
+      schedule(nextProbeDelay(attempt));
+      attempt += 1;
     }
-    function now() {
+    const now = () => {
       if (stopped) return;
-      if (timer) clearTimeout(timer);
       attempt = 0;
-      void probe();
-    }
-    scheduleNext();
+      schedule(0);
+    };
+    schedule(nextProbeDelay(attempt));
+    attempt += 1;
     window.addEventListener('online', now);
     window.addEventListener('focus', now);
     document.addEventListener('visibilitychange', now);
     return () => {
       stopped = true;
-      if (timer) clearTimeout(timer);
+      clearTimer();
       window.removeEventListener('online', now);
       window.removeEventListener('focus', now);
       document.removeEventListener('visibilitychange', now);

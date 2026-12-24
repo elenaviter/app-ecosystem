@@ -21,12 +21,14 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
   // React's development build starts the page's reads twice, so a break is ended by the test, not counted.
   const cutOff = (route) => route.abort('connectionreset')
   const restarting = (route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<html><h1>502 Bad Gateway</h1></html>' })
-  // W599: `cutProbe()` makes the small liveness probe (GET /api/cp-frontend-config) fail too — a real drop or a
-  // restarting server stops answering everything, not just one list. `probes` counts those liveness requests. The
-  // probe stays healthy at startup so the page initialises as usual; a test turns it off once the outage is in effect.
+  // W599: the page learns whether a missing list can be read again by reading one of the missing lists itself (one
+  // attempt), so a broken list makes that probe fail too — the Hub's own app answers 502/503 while it restarts, and
+  // the pause keeps growing. `asked` counts reads of the list under test (its probes, and the refresh that reads it on
+  // recovery); `other` counts reads of a different list (connection_edges_list), which only a full refresh touches, so
+  // a wasteful refresh during the outage would show.
   const open = async (broken, { fail = cutOff, list = 'delegated_access_list', tab = 'delegatedAccess' } = {}) => {
     const page = await browser.newPage({ viewport: { width: 1000, height: 800 } })
-    const errors = []; let asked = 0; let probes = 0; let cards = CARDS; let cut = broken; let probeDown = false
+    const errors = []; let asked = 0; let other = 0; let cards = CARDS; let cut = broken
     page.on('pageerror', (error) => errors.push(String(error)))
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
@@ -38,11 +40,7 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
       }
       if (url.pathname.endsWith('/delegated_invocation_policies_read')) return json({ delegated_invocation_policies_read: noInvocationPolicies(route.request().postDataJSON().data) })
       if (url.pathname.endsWith('/delegated_access_list')) return json({ delegated_access_list: cards })
-      if (url.pathname.endsWith('/api/cp-frontend-config')) {
-        probes += 1
-        if (probeDown) return fail(route)
-        return json({ ok: true, tenant: 't', project: 'p', auth: {} })
-      }
+      if (url.pathname.endsWith('/connection_edges_list')) { other += 1; return json({ connection_edges_list: { ok: true, edges: [] } }) }
       if (url.pathname.startsWith('/api/')) return json({ ok: true, tenant: 't', project: 'p', auth: {} })
       return url.href.startsWith(origin) ? route.continue() : route.abort()
     })
@@ -51,7 +49,9 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
     const until = async (seconds, done) => { for (let i = 0; i < seconds * 2 && !(await done()); i += 1) { await page.clock.runFor(500); await page.waitForTimeout(20) } }
     // The connection coming back fires the browser's own 'online' event; the page tries at once rather than waiting out its pause.
     const online = () => page.evaluate(() => window.dispatchEvent(new Event('online')))
-    return { page, errors, until, online, asked: () => asked, probes: () => probes, answer: (next) => { cards = next }, cutProbe: () => { probeDown = true }, mend: () => { cut = false; probeDown = false } }
+    // Returning to the tab fires visibilitychange and focus right after each other (the pair that once spawned extra loops).
+    const returnToTab = () => page.evaluate(() => { document.dispatchEvent(new Event('visibilitychange')); window.dispatchEvent(new Event('focus')) })
+    return { page, errors, until, online, returnToTab, asked: () => asked, other: () => other, answer: (next) => { cards = next }, mend: () => { cut = false } }
   }
   const text = (page) => page.locator('body').innerText()
   const shows = (page, words) => async () => (await text(page)).includes(words)
@@ -68,7 +68,7 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
     })
 
     await t.test('a longer break: the page says so in plain words, never that nothing is granted, and recovers by itself', async () => {
-      const { page, errors, until, asked, mend } = await open(true)
+      const { page, errors, until, asked, online, mend } = await open(true)
       await until(40, shows(page, 'could not be read'))
       assert.deepEqual(errors, [])
       const broken = await text(page)
@@ -76,7 +76,7 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
       assert.match(broken, /The connection dropped/)
       assert.doesNotMatch(broken, /Failed to fetch|Nothing granted yet/)
       if (process.env.SHOTS) await page.screenshot({ path: `${process.env.SHOTS}/w3046-broken.png` })
-      mend()
+      mend(); await online()
       await until(45, shows(page, 'Garden helper'))
       const again = await text(page)
       assert.match(again, /Garden helper/)
@@ -87,26 +87,45 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
       assert.deepEqual(errors, []); await page.close()
     })
 
-    await t.test('W599: while the server is unreachable the page sends only small probes, not the six lists, and recovers', async () => {
-      const { page, errors, until, asked, probes, online, cutProbe, mend } = await open(true)
+    await t.test('W599 finding 1: a list that keeps failing is asked on a growing pause, not every few seconds, and no full refresh runs until it is back', async () => {
+      const { page, errors, until, asked, other, mend } = await open(true)
       await until(40, shows(page, 'could not be read'))
       assert.match(await text(page), /Your access cards could not be read\./)
-      // Now the whole server stops answering — the liveness probe fails too, as a real drop or restart makes it.
-      cutProbe()
-      await until(15, () => false) // let any read already in flight exhaust its own retries
-      const listReads = asked(); const probesBefore = probes()
-      await until(120, () => false) // two minutes unreachable
-      assert.equal(asked(), listReads, 'the six lists are not re-read while the server is unreachable')
-      const probesWhileDown = probes() - probesBefore
-      assert.ok(probesWhileDown > 0, 'it keeps checking with the small probe')
-      assert.ok(probesWhileDown <= 6, `a few probes on a growing pause over two minutes, not 24 every 30 s (saw ${probesWhileDown})`)
+      // From here only the W599 probe reads the list (the initial read has exhausted its own three retries).
+      const readsAtStart = asked(); const otherAtStart = other()
+      await until(150, () => false) // two and a half minutes with the list still away
+      const probes = asked() - readsAtStart
+      assert.ok(probes >= 1 && probes <= 10, `a few probes on a growing pause over 150 s, not dozens every few seconds (saw ${probes})`)
+      assert.equal(other(), otherAtStart, 'no full refresh of the other lists while the list is away')
       assert.deepEqual(errors, [])
-      // The connection returns and fires 'online': the page reads the lists once and shows the cards.
-      mend(); await online()
-      await until(20, shows(page, 'Garden helper'))
+      // The list can be read again. With no browser event, the next scheduled probe (<= 120 s) reads it and recovers.
+      mend()
+      await until(150, shows(page, 'Garden helper'))
       assert.match(await text(page), /Garden helper/)
+      assert.ok(other() > otherAtStart, 'recovery reads all the lists once')
       assert.doesNotMatch(await text(page), /could not be read|connection dropped/)
       assert.deepEqual(errors, []); await page.close()
+    })
+
+    await t.test('W599 finding 2: coming back to the tab does not multiply the probe loops', async () => {
+      // A full outage that is never mended: the probe fails every time, so reads of the list are exactly its probes.
+      const measure = async (returns) => {
+        const s = await open(true)
+        await s.until(40, shows(s.page, 'could not be read'))
+        for (let i = 0; i < returns; i += 1) { await s.returnToTab(); await s.until(15, () => false) }
+        await s.until(180, () => false)       // let the pause re-grow to the 60 s cap after any returns
+        const before = s.asked()
+        await s.until(600, () => false)       // ten quiet minutes
+        const probes = s.asked() - before
+        assert.deepEqual(s.errors, [])
+        await s.page.close()
+        return probes
+      }
+      const none = await measure(0)
+      const three = await measure(3)
+      // One loop at the 60 s cap makes ~5 to 10 probes in ten minutes; the old bug left four loops (~40) after three returns.
+      assert.ok(none >= 1 && none <= 15, `one loop over ten minutes (saw ${none})`)
+      assert.ok(three <= none + 6, `three returns leave one loop, not four (no return ${none}, three returns ${three})`)
     })
 
     await t.test('a restarting server answers 502: read again by itself, and its raw page is never shown', async () => {
@@ -119,8 +138,9 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
       await until(40, shows(page, 'could not be read'))
       assert.match(await text(page), /Your access cards could not be read\./)
       assert.doesNotMatch(await text(page), /502|Bad Gateway|<html>|Nothing granted yet/)
+      // A restarting server fires no 'online' event, so recovery waits for the next scheduled probe (<= 120 s).
       mend()
-      await until(45, shows(page, 'Garden helper'))
+      await until(150, shows(page, 'Garden helper'))
       assert.match(await text(page), /Garden helper/)
       assert.doesNotMatch(await text(page), /could not be read/)
       assert.deepEqual(errors, []); await page.close()
@@ -138,11 +158,11 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
     })
 
     await t.test('linked identities that could not be read are not called none', async () => {
-      const { page, until, mend } = await open(true, { list: 'connection_edges_list', tab: 'identity' })
+      const { page, until, online, mend } = await open(true, { list: 'connection_edges_list', tab: 'identity' })
       await until(40, shows(page, 'linked identities could not be read'))
       assert.match(await text(page), /Your linked identities could not be read\./)
       assert.doesNotMatch(await text(page), /No linked identities yet|0 linked/)
-      mend()
+      mend(); await online()
       await until(45, shows(page, 'No linked identities yet'))
       assert.match(await text(page), /No linked identities yet/); await page.close()
     })

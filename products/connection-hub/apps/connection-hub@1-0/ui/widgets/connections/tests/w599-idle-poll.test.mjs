@@ -1,5 +1,6 @@
 // W599: an open Connections page asked up to 24 requests every 30 s while a list could not be read. It now sends one
-// small liveness request on a growing, jittered pause, and re-reads the lists only when the server answers again.
+// small request — a single read of a missing list — on a growing, jittered pause, and re-reads the lists only when a
+// read works. The pause grows up to 60 s while any list stays missing, whatever the probe said.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
@@ -25,26 +26,41 @@ test('a random part of up to one pause is added, so pages do not all ask at the 
   }
 })
 
-test('the probe is one small request to the liveness endpoint, never a re-read of the six lists', () => {
+test('the probe is one single-attempt read of a missing list, asking the Hub app, never all six lists', () => {
   const client = readFileSync(new URL('../src/api/client.ts', import.meta.url), 'utf8')
-  const start = client.indexOf('export async function probeServerReachable')
-  assert.ok(start >= 0, 'probeServerReachable exists')
+  const start = client.indexOf('export async function probeOperationReachable')
+  assert.ok(start >= 0, 'probeOperationReachable(operation) exists')
   const probe = client.slice(start, start + 900)
-  assert.match(probe, /\/api\/cp-frontend-config/, 'hits the liveness endpoint')
+  assert.match(probe, /apiUrl\('operations', operation\)/, "reads the given operation on the Hub app, not the platform's config")
+  assert.doesNotMatch(probe, /cp-frontend-config/, 'no longer the platform endpoint, which answers while the app restarts')
   assert.match(probe, /method: 'GET'/, 'a read')
   assert.match(probe, /AbortController/, 'has a short time limit')
-  assert.match(probe, /\[502, 503, 504\]/, 'a gateway page for a restarting server is not an answer')
-  assert.doesNotMatch(probe, /readThroughDrops|delegated_access_list|delegated_invocation_policies_read/, 'not a list read')
+  assert.match(probe, /\[502, 503, 504\]/, 'a gateway page while the app restarts is not an answer')
+  assert.doesNotMatch(probe, /readThroughDrops/, 'one attempt, without its three repeats')
 })
 
-test('while a list is lost the page probes once on a growing pause, never all six on a fixed clock', () => {
+test('while a list is lost the page probes one missing list on a growing pause, never all six on a fixed clock', () => {
   const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
   const start = app.indexOf('const readMissing =')
   assert.ok(start >= 0, 'the readMissing effect exists')
   const effect = app.slice(start, app.indexOf('[readMissing, refresh]'))
-  assert.match(effect, /probeServerReachable\(\)/, 'it sends the small probe')
+  assert.match(effect, /probeOperationReachable\(operation\)/, 'it probes one of the missing list operations')
+  assert.match(effect, /missingOpsRef\.current\[0\]/, 'it asks a list that is actually away')
   assert.match(effect, /nextProbeDelay\(/, 'it waits a growing pause between probes')
-  assert.match(effect, /void refresh\(\)/, 'when the server answers it reads the lists')
+  assert.match(effect, /void refresh\(\)/, 'when a read works it reads the lists once')
   assert.doesNotMatch(effect, /setInterval/, 'no fixed-clock interval that re-reads the lists')
   assert.doesNotMatch(app, /MISSING_AGAIN_MS/, 'the old 30 s fixed clock is gone')
+})
+
+test('the pause grows whatever the probe said; it resets only on a read that worked or the person returning', () => {
+  const app = readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const effect = app.slice(app.indexOf('const readMissing ='), app.indexOf('[readMissing, refresh]'))
+  // One timer and one probe, however often the person returns (finding 2): the schedule clears before it sets, and a
+  // second probe cannot start beside the first.
+  assert.match(effect, /let inFlight = false/, 'a guard against a second probe')
+  assert.match(effect, /if \(stopped \|\| inFlight\) return/, 'the probe steps aside while one is already under way')
+  assert.match(effect, /clearTimer\(\);\n\s*timer = setTimeout/, 'the schedule clears the pending timer before it sets one')
+  // Reset the pause (attempt = 0) in exactly two places: a read that worked, and the person coming back (`now`).
+  assert.equal((effect.match(/(?<!let )attempt = 0/g) || []).length, 2, 'the pause drops back only on a read that worked or a return')
+  assert.match(effect, /const now = \(\) => \{[\s\S]*?attempt = 0;[\s\S]*?schedule\(0\)/, 'a return tries at once from the base pause')
 })
