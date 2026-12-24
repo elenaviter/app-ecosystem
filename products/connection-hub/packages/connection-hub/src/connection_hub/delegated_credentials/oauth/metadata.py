@@ -35,6 +35,7 @@ def authorization_server_metadata(
     icons: Iterable[Mapping[str, Any]] | None = None,
     dynamic_client_registration_supported: bool = True,
     client_id_metadata_document_supported: bool = False,
+    device_succession_supported: bool = False,
 ) -> Dict[str, Any]:
     """RFC 8414 authorization-server metadata.
 
@@ -80,6 +81,10 @@ def authorization_server_metadata(
         out["registration_endpoint"] = registration_endpoint or f"{issuer}/oauth/register"
     if client_id_metadata_document_supported:
         out["client_id_metadata_document_supported"] = True
+    if device_succession_supported:
+        # A device request may name the Card its caller takes over from. A server that doesn't say so reads such a
+        # request as an ordinary sign-in, so a caller must not send one there.
+        out["device_succession_supported"] = True
     if service_name:
         # Non-standard but harmless for OAuth clients. Some connector UIs use
         # this metadata to present the sign-in service.

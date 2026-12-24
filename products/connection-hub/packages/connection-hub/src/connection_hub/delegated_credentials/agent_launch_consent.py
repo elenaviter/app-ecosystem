@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""A person's bounded consent for what a project's coordinator does with their agents: launch them, hand its role over."""
+"""A person's bounded consent for what a project's coordinator does with their agents: launch them, hand its role over,
+replace one that works in several projects."""
 
 from __future__ import annotations
 
@@ -23,7 +24,11 @@ _RUNTIMES = frozenset({"claude-code", "codex"})
 # scope: an older version refuses a scope with an action it doesn't know, for this person and for everyone read beside
 # them (``read_live``). It never reads the column, so going back only switches this action off.
 HAND_OVER = "hand_over"
-_ACTIONS = frozenset({"run", "approve", "link", HAND_OVER})
+# An agent that works in several projects is replaced in this one too: the new agent gets a Card here, no wider than the
+# old agent's (``card_succession``). A permission for launches doesn't cover it. In a column of its own, as above.
+ROTATE_SHARED = "rotate_shared"
+_OWN_COLUMN = (HAND_OVER, ROTATE_SHARED)
+_ACTIONS = frozenset({"run", "approve", "link", *_OWN_COLUMN})
 _MAX_CHOICES = 100
 _TICKS_PER_MINUTE = 9999
 
@@ -67,7 +72,7 @@ class AgentLaunchScope:
         if (not isinstance(actions, list) or not actions
                 or any(not isinstance(action, str) or action not in _ACTIONS for action in actions)):
             raise AgentLaunchConsentError("agent_launch_consent_actions_invalid")
-        if set(actions) == {HAND_OVER}:   # it goes with a launch action: the stored scope is never without one
+        if set(actions) <= set(_OWN_COLUMN):   # they go with a launch action: the stored scope is never without one
             raise AgentLaunchConsentError("agent_launch_consent_launch_action_required")
         if type(capacity) is not int or not 1 <= capacity <= 2_147_483_647:
             raise AgentLaunchConsentError("agent_launch_consent_capacity_invalid")
@@ -130,8 +135,9 @@ class PostgresAgentLaunchConsent:
                 )
             """)
             await connection.execute(f"ALTER TABLE {self._table} ADD COLUMN IF NOT EXISTS approval_profile JSONB")
-            await connection.execute(
-                f"ALTER TABLE {self._table} ADD COLUMN IF NOT EXISTS hand_over BOOLEAN NOT NULL DEFAULT FALSE")
+            for action in _OWN_COLUMN:
+                await connection.execute(
+                    f"ALTER TABLE {self._table} ADD COLUMN IF NOT EXISTS {action} BOOLEAN NOT NULL DEFAULT FALSE")
 
     async def read(self, *, project_ref: str, owner_subject: str,
                    include_approval_profile: bool = False) -> dict[str, Any] | None:
@@ -150,7 +156,7 @@ class PostgresAgentLaunchConsent:
         async with self._pool.acquire() as connection:
             rows = await connection.fetch(
                 f"""SELECT DISTINCT ON (owner_subject) owner_subject, grant_id, revision, scope, recorded_at, version_tick,
-                           hand_over
+                           hand_over, rotate_shared
                     FROM {self._table} WHERE project_ref=$1 AND owner_subject = ANY($2::text[])
                     ORDER BY owner_subject, revision DESC""", project_ref, owner_subjects,
             )
@@ -182,24 +188,25 @@ class PostgresAgentLaunchConsent:
             grant_id = f"launch-grant-{uuid.uuid4().hex}"
             revision = expected_revision + 1
             raw = scope.to_dict() if scope is not None else None
-            hand_over = scope is not None and HAND_OVER in scope.actions
-            if hand_over:
-                raw["actions"].remove(HAND_OVER)
+            own = [scope is not None and action in scope.actions for action in _OWN_COLUMN]
+            if raw is not None:
+                raw["actions"] = [action for action in raw["actions"] if action not in _OWN_COLUMN]
             tick = max(int(moment.timestamp() // 60) * _TICKS_PER_MINUTE, (latest["version_tick"] if latest else 0) + 1)
             row = await connection.fetchrow(
                 f"""INSERT INTO {self._table}
                        (project_ref, owner_subject, revision, grant_id, scope, recorded_at, version_tick, approval_profile,
-                        hand_over)
-                    VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,$9)
-                    RETURNING grant_id, revision, scope, recorded_at, version_tick, hand_over""",
+                        hand_over, rotate_shared)
+                    VALUES ($1,$2,$3,$4,$5::jsonb,$6,$7,$8::jsonb,$9,$10)
+                    RETURNING grant_id, revision, scope, recorded_at, version_tick, hand_over, rotate_shared""",
                 project_ref, owner_subject, revision, grant_id, json.dumps(raw) if raw is not None else None, moment, tick,
-                json.dumps(approval_profile) if approval_profile is not None else None, hand_over,
+                json.dumps(approval_profile) if approval_profile is not None else None, *own,
             )
         return _grant_view(row)
 
     async def _latest(self, connection: Any, project_ref: str, owner_subject: str) -> dict[str, Any] | None:
         return await connection.fetchrow(
-            f"""SELECT grant_id, revision, scope, recorded_at, version_tick, approval_profile, hand_over
+            f"""SELECT grant_id, revision, scope, recorded_at, version_tick, approval_profile, hand_over,
+                       rotate_shared
                 FROM {self._table}
                 WHERE project_ref=$1 AND owner_subject=$2 ORDER BY revision DESC LIMIT 1""", project_ref, owner_subject,
         )
@@ -207,8 +214,8 @@ class PostgresAgentLaunchConsent:
 
 def _grant_view(row: Mapping[str, Any]) -> dict[str, Any]:
     scope = json.loads(row["scope"]) if isinstance(row["scope"], str) else row["scope"]
-    if scope is not None and row["hand_over"]:
-        scope = {**scope, "actions": sorted({*scope["actions"], HAND_OVER})}
+    if scope is not None:
+        scope = {**scope, "actions": sorted({*scope["actions"], *(one for one in _OWN_COLUMN if row[one])})}
     minute, offset = divmod(row["version_tick"], _TICKS_PER_MINUTE)
     utc = datetime.fromtimestamp(minute * 60, timezone.utc)
     return {"grant_id": row["grant_id"], "revision": row["revision"], "scope": scope,

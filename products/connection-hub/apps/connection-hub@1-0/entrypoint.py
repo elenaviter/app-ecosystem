@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import asyncio
 import copy
+import functools
 import hashlib
 import html
 import inspect
@@ -275,7 +276,10 @@ from .surfaces.delegated_gateway import (
 )
 from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
 from .services.durable_authority import ConnectionHubDurableAuthority
-from .services.agent_launch_consent import agent_launch_consent, agent_launch_permission, agent_launch_pool, launch_consent_store, launch_profile_change, launch_profile_within
+from .services.agent_launch_consent import (
+    ROTATE_SHARED, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
+    launch_consent_store, launch_profile_change, launch_profile_within,
+)
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -4272,6 +4276,17 @@ async def _delegated_access_listing(
     return response
 
 
+def _succeeding_device_approval(entrypoint: Any) -> Any:
+    """The approval of a Card that takes over from another, when every part of it is here; else ``None``."""
+    try:
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+    except ImportError:
+        return None
+    if card_succession_store is None or not ROTATE_SHARED or getattr(entrypoint, "pg_pool", None) is None:
+        return None
+    return getattr(routes, "approve_succeeding_device", None)
+
+
 @bundle_entrypoint(
     name=ENTRYPOINT_NAME,
     version="0.1.0",
@@ -4391,6 +4406,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if pg_pool is not None:
             self.pg_pool = pg_pool
             await launch_consent_store(self, *_runtime_tenant_project(self)).ensure_schema()
+            if card_succession_store is not None:
+                await card_succession_store(self, *_runtime_tenant_project(self)).ensure_schema()
         authority_config = _delegated_authority_config(self)
         if authority_config.backend == AUTHORITY_BACKEND_POSTGRESQL:
             if pg_pool is None:
@@ -5288,6 +5305,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     client_id_metadata_document_supported=(
                         parsed_cfg.client_id_metadata_documents.enabled
                     ),
+                    device_succession_supported=_succeeding_device_approval(self) is not None,
                 )
             )
         if path in {".well-known/oauth-protected-resource", "protected-resource"}:
@@ -5551,7 +5569,6 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             approve_board_launch_device,
             prepare_board_launch_profile,
         )
-
         from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import current_peer_caller_bundle_id
         from .services.project_membership import project_membership_config
 
@@ -5575,13 +5592,27 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
         await _bind_delegated_client_request_config(self, request)
         await self._bind_launch_serving_resolvers(request)
+        succeeds, approve = payload.get("succeeds"), approve_board_launch_device
+        if succeeds is not None:
+            # The new agent takes over from another of the same person in this project: its Card is no wider than that
+            # one's, and the person allowed this act by its own name.
+            approve = _succeeding_device_approval(self)
+            if approve is None:
+                return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
+            names = ("proof_access_id", "predecessor_access_id")
+            if (payload.get("delegated") is not True or not isinstance(succeeds, Mapping) or set(succeeds) != set(names)
+                    or any(not isinstance(succeeds[name], str) or not 0 < len(succeeds[name]) <= 256 for name in names)):
+                return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
+            approve = functools.partial(
+                approve, **succeeds, claims=card_succession_store(self, *_runtime_tenant_project(self)))
         owner, resource = payload["owner_subject"], payload["resource"]
         principal_ref = payload.get("actor_principal")
         if payload.get("delegated") is True:
             if not isinstance(principal_ref, str) or not principal_ref.startswith("card:") or not 5 < len(principal_ref) <= 256:
                 return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
             grant = await agent_launch_permission(
-                self, {**payload, "action": "approve"}, tenant_project=_runtime_tenant_project(self),
+                self, {**payload, "action": "approve" if succeeds is None else ROTATE_SHARED},
+                tenant_project=_runtime_tenant_project(self),
                 owner_cards=owner_cards, include_approval_profile=True,
             )
             if grant.get("ok") is not True:
@@ -5609,7 +5640,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             if profile.get("ok") is not True:
                 return profile
             grant_version, limit = "", {}
-        response = await approve_board_launch_device(
+        response = await approve(
             request, owner=principal, board_bundle=provider.provider_bundle_id, resource=resource,
             catalog_version=str(profile.get("catalog_version") or ""),
             actor_principal=principal_ref, grant_version=grant_version, **limit,

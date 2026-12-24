@@ -187,6 +187,49 @@ def test_board_peer_approves_the_exact_device_with_recorded_consent(monkeypatch)
     }]
 
 
+def test_taking_over_from_another_agent_asks_for_its_own_permission_and_names_both_cards(monkeypatch):
+    """The request names the Card that proves who asks and the one that is the ceiling; nothing else passes."""
+    from starlette.responses import JSONResponse
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+
+    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c1")
+    owner = type(instance).project_agent_launch_approve.__globals__
+    instance.pg_pool, asked, given = object(), [], []
+    names = {"proof_access_id": "card-new", "predecessor_access_id": "card-old"}
+
+    async def permission(_entrypoint, data, **_):
+        asked.append(data["action"])
+        return {"ok": True, "grant_version": "v1",
+                "approval_profile": {"resource": payload["resource"], "catalog_version": "c1", "permissions": []}}
+
+    async def succeeding(request, **decision):
+        given.append(decision)
+        return JSONResponse({"ok": True})
+
+    monkeypatch.setitem(owner, "agent_launch_permission", permission)
+    monkeypatch.setitem(owner, "card_succession_store", lambda _entrypoint, *scope: scope)
+    monkeypatch.setattr(routes, "approve_succeeding_device", succeeding, raising=False)
+
+    host = instance.bundle_props["project_membership"]["provider"]["bundle_id"]
+
+    def approve(**changes):
+        with bind_peer_caller_bundle_id(host):
+            return asyncio.run(instance.project_agent_launch_approve(data={**payload, "succeeds": names, **changes}))
+
+    assert approve() == {"ok": True} and asked == ["rotate_shared"]
+    [decision] = given
+    assert {key: decision[key] for key in names} == names and decision["claims"] == ("tenant", "host")
+    assert decision["project_ref"] == payload["project_ref"] and decision["machine"] == payload["machine"]
+
+    for changes in ({"succeeds": {}}, {"succeeds": {**names, "ceiling": "none"}}, {"delegated": False},
+                    {"succeeds": {**names, "predecessor_access_id": ""}}):
+        assert approve(**changes)["error"] == "agent_launch_consent_request_invalid"
+    monkeypatch.setitem(owner, "card_succession_store", None)
+    assert approve()["error"] == "agent_launch_approval_unavailable"
+    assert len(given) == 1
+
+
 def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch):
     """W2437: the board calls the Hub in-process, with no HTTP request.
 
@@ -368,7 +411,7 @@ def test_a_reworded_catalog_keeps_her_launch_consent(monkeypatch):
     assert answer == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
 
 
-def _approve_seen(monkeypatch, *, catalogs, knows_within=True, permission_answer=None):
+def _approve_seen(monkeypatch, *, catalogs, knows_within=True, permission_answer=None, succeeds=None):
     """One delegated approve; what the platform's approval was called with, or ``None`` when it was not called."""
     from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
     from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
@@ -377,6 +420,15 @@ def _approve_seen(monkeypatch, *, catalogs, knows_within=True, permission_answer
     instance, payload, _built = _in_process_launch_setup(
         monkeypatch, catalog_version="c2", catalogs=catalogs, permission_answer=permission_answer)
     seen = []
+    if succeeds:
+        payload = {**payload, "succeeds": succeeds}
+        instance.pg_pool = object()
+        monkeypatch.setitem(type(instance).project_agent_launch_approve.__globals__, "card_succession_store",
+                            lambda *_: "claims")
+
+    async def approve_succeeding(request, *, claims, proof_access_id, predecessor_access_id, **launch):
+        assert (claims, proof_access_id, predecessor_access_id) == ("claims", *succeeds.values())
+        return await routes.approve_board_launch_device(request, **launch)
 
     async def approve(request, *, catalog_version, within=None, **fields):
         seen.append({"catalog_version": catalog_version, "within": within, "owner": fields["owner"]})
@@ -387,6 +439,7 @@ def _approve_seen(monkeypatch, *, catalogs, knows_within=True, permission_answer
         return JSONResponse({"ok": True, "state": "approved"})
 
     monkeypatch.setattr(routes, "approve_board_launch_device", approve if knows_within else approve_before)
+    monkeypatch.setattr(routes, "approve_succeeding_device", approve_succeeding, raising=False)
     with bind_peer_caller_bundle_id("problem-board@1-0"):
         answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
     return answer, seen
@@ -404,6 +457,15 @@ def test_a_new_right_stops_no_start_and_is_not_given(monkeypatch):
         "within": {"resource_operations": {"problem_board": ["project.agent.control", "worker.publish"]},
                    "resource_grants": {"problem_board": ["work:relay"]}, "named_service_operations": {}},
     }]
+
+
+def test_a_new_right_stops_no_succession_and_is_not_given(monkeypatch):
+    """The agent that takes over is held to both: what was approved, and the Card it takes over from."""
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=_WIDER)}
+    answer, seen = _approve_seen(
+        monkeypatch, catalogs=catalogs, succeeds={"proof_access_id": "card-new", "predecessor_access_id": "card-old"})
+    assert answer == {"ok": True, "state": "approved"}
+    assert seen[0]["within"]["resource_operations"] == {"problem_board": ["project.agent.control", "worker.publish"]}
 
 
 def test_a_removed_right_stops_no_start(monkeypatch):
