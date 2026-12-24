@@ -13,10 +13,12 @@ import uuid
 from pathlib import Path
 
 import pytest
+import pytest_asyncio
 
 from connection_hub.delegated_credentials import action_confirmation as ac
 from kdcube_ai_app.apps.chat.sdk.runtime.dynamic_module_loader import load_dynamic_module_for_path
 
+pytestmark = pytest.mark.asyncio
 SECRET = "s" * 40
 OTHER_SECRET = "o" * 40
 SERVICE = "problem-board"
@@ -35,7 +37,7 @@ class _Nonces:
         return True
 
 
-@pytest.fixture
+@pytest_asyncio.fixture
 async def world(monkeypatch):
     redis_url = os.environ.get("REDIS_URL") or ""
     if not redis_url:
