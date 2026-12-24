@@ -21,9 +21,12 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
   // React's development build starts the page's reads twice, so a break is ended by the test, not counted.
   const cutOff = (route) => route.abort('connectionreset')
   const restarting = (route) => route.fulfill({ status: 502, contentType: 'text/html', body: '<html><h1>502 Bad Gateway</h1></html>' })
+  // W599: `cutProbe()` makes the small liveness probe (GET /api/cp-frontend-config) fail too — a real drop or a
+  // restarting server stops answering everything, not just one list. `probes` counts those liveness requests. The
+  // probe stays healthy at startup so the page initialises as usual; a test turns it off once the outage is in effect.
   const open = async (broken, { fail = cutOff, list = 'delegated_access_list', tab = 'delegatedAccess' } = {}) => {
     const page = await browser.newPage({ viewport: { width: 1000, height: 800 } })
-    const errors = []; let asked = 0; let cards = CARDS; let cut = broken
+    const errors = []; let asked = 0; let probes = 0; let cards = CARDS; let cut = broken; let probeDown = false
     page.on('pageerror', (error) => errors.push(String(error)))
     await page.route('**/*', (route) => {
       const url = new URL(route.request().url())
@@ -35,13 +38,20 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
       }
       if (url.pathname.endsWith('/delegated_invocation_policies_read')) return json({ delegated_invocation_policies_read: noInvocationPolicies(route.request().postDataJSON().data) })
       if (url.pathname.endsWith('/delegated_access_list')) return json({ delegated_access_list: cards })
+      if (url.pathname.endsWith('/api/cp-frontend-config')) {
+        probes += 1
+        if (probeDown) return fail(route)
+        return json({ ok: true, tenant: 't', project: 'p', auth: {} })
+      }
       if (url.pathname.startsWith('/api/')) return json({ ok: true, tenant: 't', project: 'p', auth: {} })
       return url.href.startsWith(origin) ? route.continue() : route.abort()
     })
     await page.clock.install()
     await page.goto(`${origin}?tenant=t&project=p&bundle_id=connection-hub&tab=${tab}`, { waitUntil: 'domcontentloaded' })
     const until = async (seconds, done) => { for (let i = 0; i < seconds * 2 && !(await done()); i += 1) { await page.clock.runFor(500); await page.waitForTimeout(20) } }
-    return { page, errors, until, asked: () => asked, answer: (next) => { cards = next }, mend: () => { cut = false } }
+    // The connection coming back fires the browser's own 'online' event; the page tries at once rather than waiting out its pause.
+    const online = () => page.evaluate(() => window.dispatchEvent(new Event('online')))
+    return { page, errors, until, online, asked: () => asked, probes: () => probes, answer: (next) => { cards = next }, cutProbe: () => { probeDown = true }, mend: () => { cut = false; probeDown = false } }
   }
   const text = (page) => page.locator('body').innerText()
   const shows = (page, words) => async () => (await text(page)).includes(words)
@@ -74,6 +84,28 @@ test('the page finds its cards again by itself after a lost read', async (t) => 
       const reads = asked()
       await page.clock.runFor(120_000)
       assert.equal(asked(), reads, 'once everything is read, the page asks no more')
+      assert.deepEqual(errors, []); await page.close()
+    })
+
+    await t.test('W599: while the server is unreachable the page sends only small probes, not the six lists, and recovers', async () => {
+      const { page, errors, until, asked, probes, online, cutProbe, mend } = await open(true)
+      await until(40, shows(page, 'could not be read'))
+      assert.match(await text(page), /Your access cards could not be read\./)
+      // Now the whole server stops answering — the liveness probe fails too, as a real drop or restart makes it.
+      cutProbe()
+      await until(15, () => false) // let any read already in flight exhaust its own retries
+      const listReads = asked(); const probesBefore = probes()
+      await until(120, () => false) // two minutes unreachable
+      assert.equal(asked(), listReads, 'the six lists are not re-read while the server is unreachable')
+      const probesWhileDown = probes() - probesBefore
+      assert.ok(probesWhileDown > 0, 'it keeps checking with the small probe')
+      assert.ok(probesWhileDown <= 6, `a few probes on a growing pause over two minutes, not 24 every 30 s (saw ${probesWhileDown})`)
+      assert.deepEqual(errors, [])
+      // The connection returns and fires 'online': the page reads the lists once and shows the cards.
+      mend(); await online()
+      await until(20, shows(page, 'Garden helper'))
+      assert.match(await text(page), /Garden helper/)
+      assert.doesNotMatch(await text(page), /could not be read|connection dropped/)
       assert.deepEqual(errors, []); await page.close()
     })
 

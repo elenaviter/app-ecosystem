@@ -208,3 +208,27 @@ export function postPublicOp<T>(operation: string, payload: Record<string, unkno
 export function getPublicOp<T>(operation: string, query: Record<string, string> = {}): Promise<T> {
   return readThroughDrops(() => request<T>('GET', operation, {}, 'public', query));
 }
+
+/** W599: one small request that tells whether the server answers again. While a list could not be read, the page uses
+ *  it instead of re-reading all six lists, so an outage costs one request on a growing pause, not twenty-four every
+ *  thirty seconds. A real HTTP answer — even a refusal — means the server is back; a lost request or a gateway page
+ *  (502, 503, 504) means it is still away. One attempt, no retry, a short time limit. */
+export async function probeServerReachable(): Promise<boolean> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), 2000);
+  try {
+    const target = new URL(`${settings.getBaseUrl()}/api/cp-frontend-config`, window.location.origin);
+    const response = await fetch(target.toString(), {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: settings.authHeaders({ Accept: 'application/json' }),
+      signal: controller.signal,
+    });
+    return ![502, 503, 504].includes(response.status);
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timeout);
+  }
+}

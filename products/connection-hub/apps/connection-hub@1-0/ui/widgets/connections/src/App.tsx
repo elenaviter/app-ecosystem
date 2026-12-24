@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UnknownAction } from '@reduxjs/toolkit';
-import { LOST_READ, MISSING_AGAIN_MS } from './api/lostRead';
+import { LOST_READ, nextProbeDelay } from './api/lostRead';
+import { probeServerReachable } from './api/client';
 import { settings } from './api/settings';
 import { signedInAccount, switchPlatformAccount, type SignedInAccount } from './api/platformAuth';
 import { useAppDispatch, useAppSelector } from './app/hooks';
@@ -245,21 +246,51 @@ export default function App() {
     }
   }, [dispatch]);
 
-  // W3046: while a list could not be read, ask again: every 30 s while the page is in view, and at once when the
-  // connection is back or the person returns to it.
+  // W599: while a list could not be read, send one small request on a growing, jittered pause to learn whether the
+  // server answers again — not all six lists on a fixed 30 s clock. When it answers, read the lists once (refresh);
+  // the person returning or the network coming back tries at once and resets the pause. Only while the page is in view.
   const readMissing = errors.includes(LOST_READ);
   useEffect(() => {
     if (!readMissing) return undefined;
-    const again = () => { if (document.visibilityState === 'visible') void refresh(); };
-    const timer = setInterval(again, MISSING_AGAIN_MS);
-    window.addEventListener('online', again);
-    window.addEventListener('focus', again);
-    document.addEventListener('visibilitychange', again);
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    let attempt = 0;
+    function scheduleNext() {
+      const delay = nextProbeDelay(attempt);
+      attempt += 1;
+      timer = setTimeout(() => { void probe(); }, delay);
+    }
+    async function probe() {
+      if (stopped) return;
+      if (document.visibilityState !== 'visible') { scheduleNext(); return; }
+      const back = await probeServerReachable();
+      if (stopped) return;
+      if (back) {
+        // The server answers: read the lists once, and reset the pause so recovery is responsive. When the reads
+        // clear the errors, readMissing turns false and this effect's cleanup stops the loop. The pause only grows
+        // while the probe keeps failing — i.e. while the server is truly unreachable — so an outage never costs
+        // more than one small request on a lengthening pause, not the six lists on a fixed clock.
+        void refresh();
+        attempt = 0;
+      }
+      scheduleNext();
+    }
+    function now() {
+      if (stopped) return;
+      if (timer) clearTimeout(timer);
+      attempt = 0;
+      void probe();
+    }
+    scheduleNext();
+    window.addEventListener('online', now);
+    window.addEventListener('focus', now);
+    document.addEventListener('visibilitychange', now);
     return () => {
-      clearInterval(timer);
-      window.removeEventListener('online', again);
-      window.removeEventListener('focus', again);
-      document.removeEventListener('visibilitychange', again);
+      stopped = true;
+      if (timer) clearTimeout(timer);
+      window.removeEventListener('online', now);
+      window.removeEventListener('focus', now);
+      document.removeEventListener('visibilitychange', now);
     };
   }, [readMissing, refresh]);
 
