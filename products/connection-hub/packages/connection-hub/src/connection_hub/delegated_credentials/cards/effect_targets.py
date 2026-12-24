@@ -74,7 +74,8 @@ class CredentialLifetimeTarget:
         if set_expiry is None:
             raise ParticipantEffectRefused("card_effect_adapter_unavailable")
         committed_revision = int(binding.receipt()["after"]["card_revision"])
-        outcome = await set_expiry(payload["access_id"], payload["expires_at"], card_revision=committed_revision)
+        moves = {"moves_with_use": True} if payload.get("moves_with_use") else {}
+        outcome = await set_expiry(payload["access_id"], payload["expires_at"], card_revision=committed_revision, **moves)
         if outcome == "applied":
             return binding.effect_digest
         if outcome == NO_ACTIVE_CREDENTIALS:

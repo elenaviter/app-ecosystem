@@ -12121,8 +12121,18 @@ class AutomationAccessService:
         record, existing_card_revision, held, merged_account_scope = built
         grantor, client, access_id = record.grantor_subject, record.client_id, record.access_id
         pre_gate = None
-        if not replace_authority and held is not None and held.card_revision == existing_card_revision \
-                and renewal_needs_no_card_version(held, record):
+        renewal = not replace_authority and held is not None and held.card_revision == existing_card_revision
+        unchanged = renewal and renewal_needs_no_card_version(held, record)
+        if renewal and not unchanged and (ends := getattr(self._store, "card_credentials_fixed_end", None)) is not None:
+            # A renewal doesn't move an end that a person chose, so the Card doesn't show a later one.
+            try:
+                end = await ends(access_id)
+            except GrantStoreUnavailable:
+                end = None  # the key is renewed already; the next write shows the end
+            if end is not None and end < record.expires_at:
+                record = dataclasses.replace(record, expires_at=end)
+                unchanged = end == held.expires_at and renewal_needs_no_card_version(held, record)
+        if unchanged:
             pre_gate = await self._enlisted_gate(card_authority_from_record(record),
                                                  expected_revision=existing_card_revision,
                                                  caller_write=CallerWrite("oauth_grant", grantor))
@@ -14172,17 +14182,17 @@ class AutomationAccessService:
         record: AutomationAccessRecord,
         ttl_seconds: Any,
     ) -> dict[str, Any]:
-        """Extend the life of the credential the client already holds."""
+        """Extend the life of the credential the client already holds.
+
+        Without a chosen lifetime this is what the client's next renewal would do: the usual end, never an earlier one than
+        the Card has, and every later renewal moves it on. A chosen lifetime ends the access then: no renewal moves it.
+        """
         now = int(time.time())
-        previous_lifetime = (
-            int(record.expires_at) - int(record.created_at)
-            if record.expires_at and record.created_at and record.expires_at > record.created_at
-            else 0
-        )
-        requested = ttl_seconds if ttl_seconds not in (None, "", 0, "0") else previous_lifetime
-        ttl = _bounded_ttl(requested or None)
-        new_expires_at = now + ttl
         store = self._store
+        chosen = ttl_seconds not in (None, "", 0, "0")
+        new_expires_at = now + _bounded_ttl(ttl_seconds) if chosen else max(
+            int(record.expires_at), now + max(60, int(getattr(store, "refresh_ttl", None) or 86400)))
+        ttl = new_expires_at - now
 
         def expired(way_back: str) -> dict[str, Any]:
             return {
@@ -14263,7 +14273,8 @@ class AutomationAccessService:
         # extension below runs only after the policy allowed it (F5).
         lifetime = [{"kind": "credential_lifetime", "key": "card",
                      "payload": {"access_id": record.access_id, "expires_at": int(new_expires_at),
-                                 "base_card_revision": int(committed_revision)}}] if coordinated else []
+                                 "base_card_revision": int(committed_revision),
+                                 **({} if chosen else {"moves_with_use": True})}}] if coordinated else []
 
         async def ended_after_decision() -> dict[str, Any]:
             # W580 F6: the policy was asked, so its decision is finalized
@@ -14281,7 +14292,7 @@ class AutomationAccessService:
             if record.access_token:
                 extend_grant = getattr(store, "extend_access_grant", None)
                 if extend_grant is not None:
-                    await extend_grant(record.access_token, ttl)
+                    await extend_grant(record.access_token, min(ttl, DELEGATED_SESSION_MAX_TTL_SECONDS))
         elif not coordinated:
             extend_card = getattr(store, "extend_card_credentials", None)
             if extend_card is None or not await extend_card(record.access_id, ttl):

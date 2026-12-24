@@ -193,7 +193,7 @@ class OAuthAuthorityStore(Protocol):
     ) -> bool: ...
 
     async def set_card_credentials_expiry(
-        self, registry_access_id: str, expires_at: int, *, card_revision: int = 0
+        self, registry_access_id: str, expires_at: int, *, card_revision: int = 0, moves_with_use: bool = False
     ) -> str: ...
 
     async def card_credentials_live(self, registry_access_id: str) -> bool: ...
@@ -1266,7 +1266,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         registry_access_id: str,
         ttl_seconds: int,
     ) -> bool:
-        """Extend every live OAuth credential owned by one stable Card id."""
+        """Extend every live OAuth credential owned by one stable Card id, an access token by seven days at most."""
 
         access_id = str(registry_access_id or "").strip()
         if not access_id:
@@ -1322,7 +1322,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                 await connection.execute(
                     f"""
                     UPDATE {self.schema}.{TABLE_ACCESS_BINDINGS}
-                    SET expires_at = now() + ($2 * interval '1 second'),
+                    SET expires_at = now() + LEAST($2 * interval '1 second', interval '7 days'),
                         revision = revision + 1,
                         updated_at = now()
                     WHERE registry_access_id = $1
@@ -1335,7 +1335,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         return True
 
     async def set_card_credentials_expiry(self, registry_access_id: str, expires_at: int, *,
-                                          card_revision: int = 0) -> str:
+                                          card_revision: int = 0, moves_with_use: bool = False) -> str:
         """W582: set every live OAuth credential of one Card to ONE absolute deadline.
 
         Replay-safe: rows already at that deadline are not written (no
@@ -1344,6 +1344,9 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         family or binding the outcome is ``no_active_credentials``: the effect
         applies as a no-op, because the Card's committed revision already
         carries its expiry.
+
+        ``moves_with_use``: the deadline is no cap. It takes an older cap away, sets nothing to an earlier end, and leaves
+        the access tokens alone: the client gets the next one with its refresh token.
         """
 
         access_id = str(registry_access_id or "").strip()
@@ -1387,8 +1390,33 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                     access_id,
                     card_revision,
                 )
-                if not family_ids and not bindings:
+                if not family_ids and (moves_with_use or not bindings):
                     return "no_active_credentials"
+                if moves_with_use:
+                    await connection.execute(
+                        f"""
+                        UPDATE {self.schema}.{TABLE_REFRESH_GENERATIONS}
+                        SET expires_at = to_timestamp($2), revision = revision + 1
+                        WHERE family_id = ANY($1::text[]) AND state = 'active' AND expires_at > now()
+                          AND expires_at < to_timestamp($2)
+                        """,
+                        family_ids,
+                        expires_at,
+                    )
+                    await connection.execute(
+                        f"""
+                        UPDATE {self.schema}.{TABLE_FAMILIES}
+                        SET expires_at = GREATEST(expires_at, to_timestamp($2)), cap_expires_at = NULL,
+                            card_revision = $3, revision = revision + 1, updated_at = now()
+                        WHERE family_id = ANY($1::text[])
+                          AND (expires_at < to_timestamp($2) OR cap_expires_at IS NOT NULL
+                               OR card_revision IS DISTINCT FROM $3)
+                        """,
+                        family_ids,
+                        expires_at,
+                        card_revision,
+                    )
+                    return "applied"
                 await connection.execute(
                     f"""
                     UPDATE {self.schema}.{TABLE_REFRESH_GENERATIONS}
