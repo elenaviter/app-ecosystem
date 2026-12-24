@@ -45,7 +45,7 @@ test('a long wait says it is slow and still going', () => {
 
 test('the page-wide wait never holds a consent card; it names what it waits for', () => {
   assert.match(app, /const consentInView = activeTab === 'delegatedAccess'\s+&& Boolean\(oauthConsentId\(delegatedAccessOpenParams \?\? undefined\)\);/)
-  const gate = app.indexOf('if (loading && !consentInView) {')
+  const gate = app.indexOf('if (loading && !started && !consentInView) {')
   assert.ok(gate > 0, 'the startup gate skips a consent in view')
   assert.doesNotMatch(app, /if \(loading\) \{/, 'no unconditional startup gate is left')
   assert.ok(gate < app.indexOf("if (consentCardOnly && activeTab === 'delegatedAccess') {"), 'the gate comes before the card-only branch')

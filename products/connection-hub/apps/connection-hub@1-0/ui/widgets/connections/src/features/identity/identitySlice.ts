@@ -1,5 +1,5 @@
 import { createAsyncThunk, createSlice, type PayloadAction } from '@reduxjs/toolkit';
-import { getOp, postOp } from '../../api/client';
+import { getOp, postOp, postReadOp } from '../../api/client';
 import type {
   ConnectionEdge,
   ConnectionEdgeChallengeResult,
@@ -136,7 +136,7 @@ export const loadTelegramLinkChallengeStatus = createAsyncThunk<
   'identity/loadTelegramChallengeStatus',
   async (challengeId, { rejectWithValue }) => {
     try {
-      const res = await postOp<ConnectionEdgeChallengeResult>('connection_edge_challenge_status', {
+      const res = await postReadOp<ConnectionEdgeChallengeResult>('connection_edge_challenge_status', {
         challenge_id: challengeId,
       });
       if (res && res.ok === false) {

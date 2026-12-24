@@ -5,6 +5,7 @@
 
 import { collectShown } from '../features/anonymize/anonymizeState';
 import { errorDetail } from './errorDetail';
+import { changeOnce, readThroughDrops } from './lostRead';
 import { settings } from './settings';
 
 export type ConnectionsCallOperation = <T>(
@@ -42,7 +43,11 @@ export function publicMcpUrl(alias: string): string {
 /** The platform's existing role-filtered app catalog. Connection Hub reads it
  *  to show the APIs behind the wildcard service grant; it does not maintain a
  *  second surface inventory. */
-export async function getBundlesCatalog(): Promise<unknown> {
+export function getBundlesCatalog(): Promise<unknown> {
+  return readThroughDrops(readBundlesCatalog);
+}
+
+async function readBundlesCatalog(): Promise<unknown> {
   const target = new URL(`${settings.getBaseUrl()}/api/integrations/bundles`, window.location.origin);
   target.searchParams.set('tenant', settings.getTenant());
   target.searchParams.set('project', settings.getProject());
@@ -179,17 +184,22 @@ async function request<T>(
 }
 
 export function getOp<T>(operation: string): Promise<T> {
-  return request<T>('GET', operation);
+  return readThroughDrops(() => request<T>('GET', operation));
 }
 
 export function postOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
-  return request<T>('POST', operation, payload);
+  return changeOnce(() => request<T>('POST', operation, payload));
+}
+
+/** A read that needs a payload, so it goes as a POST: it changes nothing and may be asked again. */
+export function postReadOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
+  return readThroughDrops(() => request<T>('POST', operation, payload));
 }
 
 export function postPublicOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
-  return request<T>('POST', operation, payload, 'public');
+  return changeOnce(() => request<T>('POST', operation, payload, 'public'));
 }
 
 export function getPublicOp<T>(operation: string, query: Record<string, string> = {}): Promise<T> {
-  return request<T>('GET', operation, {}, 'public', query);
+  return readThroughDrops(() => request<T>('GET', operation, {}, 'public', query));
 }
