@@ -58,7 +58,7 @@ flags supported by that installed version.
 | Widget `src/` | the app deploy below for the widget's bundle; the pipeline builds `dist/`, and the reload returns before that build finishes | editing `src/` alone, building widgets by hand, or reading the reload receipt as the widget being live |
 | Descriptor content (`bundles.yaml`) | `bundle config apply` or `bundle reload <bundle-id>`. A prop change on a live app is a widget-wide readiness change: the deployed widget manifest records a fingerprint of all the app's props, and serving answers `widget_artifact_stale` (`application_properties_mismatch`) for every user until the app is prepared again with the new props, so make it with `bundle config apply --descriptors-location <dir> --reload`, inside a window | `refresh`, which preserves `$WORKDIR/config`; a prop edit without the reload that prepares the app; a per-user or per-agent switch kept in a deployment prop (it belongs in app state or user props) |
 | An app under `apps/` | the app's **deploy worktree**, a git worktree used for nothing but deploying, is the app's only path: `git -C <deploy-worktree> checkout --detach <approved-sha>`, then `kdcube bundle reload <bundle-id>`, whose receipt must read `Loaded: mounted tree at head <approved-sha>, clean`. An app whose entry names a commit (`activation.commit`) keeps answering during the reload and follows [its own steps](#an-app-at-a-commit-a-reload-without-a-gap). In both ways web requests, the Data Bus workers and a restart load the same commit. The deploy worktrees and commits are on the project facts page. Setting or moving an app's folder is `kdcube bundle <bundle-id> --tenant <t> --project <p> --local-path <container-path>`, then a reload | a reload of an app whose path is a working checkout, which stages whatever that checkout holds at that instant; moving the deploy worktree alone when the entry names a commit, because the named commit loads and not the folder; `--local-path`, which keeps an existing `activation` block |
-| A change that adds, removes or renames a board operation, on either side: an operation id in `project_board/contract/worker_operation_contract.py` (the Project Board client's package, `src/project-board/packages/project-board` in applications) or a handler in `services/operation_dispatch.py` (applications) | both halves change together, in this order: (1) check the approved board commit out in its deploy worktree **without reloading**; (2) the platform rebuild that stages the matching `project-board` package (the `app-ecosystem` row above), whose restart loads the new board against the new contract; (3) verify the board's receipt and that it answers. At import the board reconciles its handler table with the contract (`reconcile_operation_handlers` in `services/operation_dispatch.py`): an operation the contract names with no handler makes the board **refuse to start**, and a handler the contract does not name is **withheld**, not served, and logged as waiting for a platform rebuild. So a contract that is newer than the board is an outage, and a board that is newer than the contract serves without its new operations until the rebuild. Find the case with the checks below before the window is planned | a platform rebuild before the board commit is checked out (its restart re-imports the old board against a contract that names operations it has no handler for, and the board refuses to start); a board reload alone treated as the whole change (it loads, but the new operations stay withheld until the platform rebuild). Before that reconciliation a board reload alone failed to load with `Project Board operation policy and handler table differ` (2026-09-26, down 03:32–03:36Z) |
+| A change that adds, removes or renames a board operation, on either side: an operation id in `project_board/contract/worker_operation_contract.py` (the Project Board client's package, `src/project-board/packages/project-board` in applications) or a handler in `services/operation_dispatch.py` (applications) | both halves change together, in this order: (1) check the approved board commit out in its deploy worktree, and name it in the entry's `activation.commit` where it has one, **without reloading**; (2) the platform rebuild that stages the matching `project-board` package (the `app-ecosystem` row above), whose restart loads the new board against the new contract; (3) verify the board's receipt and that it answers. At import the board reconciles its handler table with the contract (`reconcile_operation_handlers` in `services/operation_dispatch.py`): an operation the contract names with no handler makes the board **refuse to start**, and a handler the contract does not name is **withheld**, not served, and logged as waiting for a platform rebuild. So a contract that is newer than the board is an outage, and a board that is newer than the contract serves without its new operations until the rebuild. Find the case with the checks below before the window is planned | a platform rebuild before the board commit is checked out (its restart re-imports the old board against a contract that names operations it has no handler for, and the board refuses to start); a board reload alone treated as the whole change (it loads, but the new operations stay withheld until the platform rebuild). Before that reconciliation a board reload alone failed to load with `Project Board operation policy and handler table differ` (2026-09-26, down 03:32–03:36Z) |
 
 The Project Board host's own actions (relay restart, client source, procedure
 install) are in the worker procedure's runtime actions (in the Project Board client's procedures, `problem-board-worker/references/runtime-actions.md`);
@@ -287,8 +287,9 @@ names a commit is exported at that commit into a folder of its own, so its
 present version answers until the new one is ready.
 
 **Before you use it:** the running platform contains kdcube #697 (the present
-version goes on answering) and kdcube #706 (old exports are removed). For the
-board, the deploy worktree's `sync_board_descriptor.py` keeps `activation`
+version goes on answering), kdcube #702 (it also does when only settings
+change, as the board's sync tool changes them before the reload) and kdcube
+#706 (old exports are removed). For the board, the deploy worktree's `sync_board_descriptor.py` keeps `activation`
 (W556); earlier versions refuse the entry.
 
 1. Fetch the commit and check out the deploy worktree at it, as always. The
@@ -306,19 +307,21 @@ board, the deploy worktree's `sync_board_descriptor.py` keeps `activation`
    running processes read it at any moment.
 3. `kdcube bundle reload <bundle-id>`.
 
-**The receipt** reads `Loaded: snapshot of <approved-sha>` with the origin
-`descriptor`, and `Durable: yes`. `Loaded: mounted tree` means the entry names
+**The receipt** reads `Loaded: snapshot of` with the commit's first 12
+characters and the origin `descriptor`, and `Durable: yes`. `Loaded: mounted tree` means the entry names
 no commit. The reload answers at once; the switch comes when the new version is
 ready. The server's log then says `Application switched to its new version`,
 once in each server process.
 
-**The way back:** name the previous commit in the entry, check the worktree out
-at it, and reload. The two newest exports are kept.
+**The way back:** the same three steps with the previous commit, the board's
+sync tool included, so that it doesn't run with the newer template. The two
+newest exports are kept.
 
 **What to know**
 
 - **The first reload that adds the block has the usual gap.** The version
-  before it was loaded from the folder. So has every restart.
+  before it was loaded from the folder. So has every restart, and so has a
+  reload at the commit that already runs, because nothing else can answer.
 - **A platform refresh loads the named commit.** When a window refreshes the
   platform and moves the app, change `activation.commit` before the refresh,
   together with the worktree. The worktree alone moves nothing.
@@ -333,9 +336,10 @@ Seen on a real server on 24 December 2026, not yet on dev-main: the board took
 time (W556).
 
 **When one window refreshes the platform and moves an app**, check the app's
-deploy worktree out at its approved commit **before** `kdcube refresh
---build`, then refresh. The refresh restarts the process, and the process
-loads the app from its path at startup. A bundle reload afterwards evicts the
+deploy worktree out at its approved commit, and name that commit in the entry's
+`activation.commit` where it has one, **before** `kdcube refresh --build`, then
+refresh. The refresh restarts the process, and the process loads the app at
+startup: the named commit, or without one the worktree. A bundle reload afterwards evicts the
 bundle but not submodules already cached, so the process can run new code
 against old modules. That happened on 2026-09-25: the board failed with
 `ImportError: card_delegable_grants` from 11:23 to 11:27Z, until a restart
@@ -369,7 +373,7 @@ same repository: the packet lists each, with both heads.
 
 Then **check the receipt against the approved candidate**: for an app the
 reload's line reads `Loaded: mounted tree at head <sha>, clean`, or, for an
-entry that names a commit, `Loaded: snapshot of <sha>`; the other of the two is
+entry that names a commit, `Loaded: snapshot of` with its first 12 characters; the other of the two is
 a failed activation, a `Loaded: mounted tree` line with `(no git evidence: ...)` is a failed
 proof because it names no commit (fix the worktree's gitdir, above, and reload
 again), and `git -C <deploy-worktree> rev-parse HEAD` is the commit on disk;
@@ -414,7 +418,8 @@ from the image's own base instead:
    each from a clean export of the release commit. `--path` must be a **git
    worktree**: a plain export is refused before anything runs
    (`init --path requires a local git repo`).
-5. When the same window moves an app, check its deploy worktree out before the
+5. When the same window moves an app, check its deploy worktree out, and name
+   the commit in the entry's `activation.commit` where it has one, before the
    refresh (above).
 
 **After the refresh**, relay channels fail with `oauth_challenge_not_advertised`
