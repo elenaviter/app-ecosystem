@@ -9550,6 +9550,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 state_store=_delegated_to_kdcube_oauth_state_store(self),
                 state_secret=state_secret,
                 client_secret_resolver=_client_secret_resolver,
+                refresh_lock=_delegated_to_kdcube_refresh_lock(self),
             )
             account = result.get("account") or {}
             LOGGER.info(

@@ -34,7 +34,7 @@ from connection_hub.delegated_to_kdcube.oauth import (
     create_oauth_state,
     state_digest,
 )
-from connection_hub.delegated_to_kdcube.refresh_lock import RefreshLock
+from connection_hub.delegated_to_kdcube.refresh_lock import RefreshLock, default_refresh_lock
 from connection_hub.delegated_to_kdcube.store import (
     DelegatedToKdcubeStore,
     account_id_for,
@@ -528,6 +528,7 @@ class DelegatedToKdcubeOperations:
         state_store: OAuthStateStore,
         state_secret: str,
         client_secret_resolver: Callable[..., Any],
+        refresh_lock: RefreshLock | None = None,
     ) -> dict[str, Any]:
         LOGGER.info(
             "[delegated.oauth] callback begin user=%s state=%s code_present=%s",
@@ -611,38 +612,44 @@ class DelegatedToKdcubeOperations:
             "oauth": True,
             **token,
         }
-        # Connecting again replaces the stored token. A provider that can end
-        # access is told to end the replaced one, or a later disconnect,
-        # which knows only the stored token, would leave it working.
-        replaced = await self.store.get_account(account_id or account_id_for(
+        external_subject = profile.get("external_subject") or profile.get("sub") or profile.get("id")
+        replaced_id = account_id or account_id_for(
             provider_id=provider_id,
             connector_app_id=connector_app_id,
-            external_subject=as_str(profile.get("external_subject") or profile.get("sub") or profile.get("id")),
+            external_subject=as_str(external_subject),
             workspace=as_str(profile.get("workspace")),
-        )) if adapter.access_settings_url else None
-        replaced_credential = await self.store.get_credential(replaced.credential_id) if replaced is not None else {}
-        connected = await self.connect_credential(
-            {
-                "provider_id": provider_id,
-                "connector_app_id": connector_app_id,
-                "external_subject": profile.get("external_subject") or profile.get("sub") or profile.get("id"),
-                "email": profile.get("email"),
-                "display_name": profile.get("display_name") or profile.get("name"),
-                "workspace": profile.get("workspace"),
-                "claims": claims,
-                "account_id": account_id,
-                "claims_mode": claims_mode,
-                "credential": credential,
-                "metadata": {
-                    "oauth_source": payload.get("source"),
-                    "oauth_state_id": state_digest(state),
-                    "workspace_label": profile.get("workspace_label"),
-                },
-            }
         )
-        if (connected.get("ok") and as_str(replaced_credential.get("access_token"))
-                and replaced_credential["access_token"] != access_token):
-            await self._end_access(replaced, replaced_credential, client_secret_resolver=client_secret_resolver)
+        # Connecting again replaces the stored token. A provider that can end
+        # access is told to end the replaced one, or a later disconnect,
+        # which knows only the stored token, would leave it working. The
+        # refresh lock is held from the read to the end, so no refresh stores
+        # a newer token in between, which nobody would end.
+        replaced = await self.store.get_account(replaced_id) if adapter.access_settings_url else None
+        credential_id = (replaced.credential_id if replaced is not None else "") or credential_id_for(replaced_id)
+        async with (refresh_lock or default_refresh_lock()).hold(f"{self.store.user_id}:{credential_id}"):
+            replaced_credential = await self.store.get_credential(credential_id) if replaced is not None else {}
+            connected = await self.connect_credential(
+                {
+                    "provider_id": provider_id,
+                    "connector_app_id": connector_app_id,
+                    "external_subject": external_subject,
+                    "email": profile.get("email"),
+                    "display_name": profile.get("display_name") or profile.get("name"),
+                    "workspace": profile.get("workspace"),
+                    "claims": claims,
+                    "account_id": account_id,
+                    "claims_mode": claims_mode,
+                    "credential": credential,
+                    "metadata": {
+                        "oauth_source": payload.get("source"),
+                        "oauth_state_id": state_digest(state),
+                        "workspace_label": profile.get("workspace_label"),
+                    },
+                }
+            )
+            if (connected.get("ok") and as_str(replaced_credential.get("access_token"))
+                    and replaced_credential["access_token"] != access_token):
+                await self._end_access(replaced, replaced_credential, client_secret_resolver=client_secret_resolver)
         stored_account = connected.get("account") if isinstance(connected.get("account"), dict) else {}
         LOGGER.info(
             "[delegated.oauth] consent persisted: account=%s provider=%s connector=%s claims=%s user=%s",
