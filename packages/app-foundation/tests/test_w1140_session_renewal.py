@@ -265,20 +265,26 @@ async def test_a_credential_with_no_lapse_time_plans_no_renewal() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_slow_token_endpoint_keeps_the_socket_until_the_newer_credential_is_in_hand(caplog) -> None:
+@pytest.mark.parametrize("closed_while_asking", [False, True], ids=["closed_any_time", "closed_while_asking"])
+async def test_a_slow_token_endpoint_keeps_the_socket_until_the_newer_credential_is_in_hand(
+    caplog, closed_while_asking: bool
+) -> None:
     # A renewal used to drop the socket and then mint, so a Hub slower than the relay's reconnect grace left the
     # channel without a socket. Now the drop comes only after the mint.
     async with _gateway() as (url, gateway):
         tokens = _TokenEndpoint(gateway)
         connected_while_minting: list[bool] = []
         holder: dict[str, FederatedDataBusClient] = {}
-        asked: list[HandshakeAttempt] = []
+        asked_on: list[int] = []  # which connection was open when the source was asked, counted from 1
+        asking = asyncio.Event()
 
         async def slow_source(attempt: HandshakeAttempt) -> DelegatedCardCredential:
-            asked.append(attempt)
+            asked_on.append(len(gateway.admitted_bearers))
             if attempt.renewal:
                 connected_while_minting.append(holder["client"].connected)
+                asking.set()
                 await asyncio.sleep(0.4)
+                asking.clear()
                 connected_while_minting.append(holder["client"].connected)
                 bearer, expiry = tokens.mint()
             else:
@@ -297,13 +303,21 @@ async def test_a_slow_token_endpoint_keeps_the_socket_until_the_newer_credential
         with caplog.at_level(logging.INFO, logger="app_foundation.data_bus.client"):
             await client.connect()
             sent, refusals = await _keep_publishing(client, LIFETIME * 2.5)
+            if closed_while_asking:
+                asking.clear()
+                await asyncio.wait_for(asking.wait(), LIFETIME * 2)
             await client.close()
 
     assert refusals == []
     assert connected_while_minting and all(connected_while_minting)
     assert len(gateway.admitted_bearers) >= 2
     # One mint per renewal: the renewal's handshake presents the minted credential and asks the source nothing more.
-    assert len(asked) == len(gateway.admitted_bearers) - 1
+    # So each connection asks once. The last one may be asking when the client closes, and nobody connects with that.
+    renewals = len(gateway.admitted_bearers) - 1
+    assert asked_on[:renewals] == list(range(1, renewals + 1))
+    assert asked_on[renewals:] in ([], [renewals + 1])
+    if closed_while_asking:
+        assert asked_on[renewals:] == [renewals + 1]
     assert "credential=renewed" in caplog.text
     assert caplog.text.count("event=session_renewed") >= 1
 
