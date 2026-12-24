@@ -92,11 +92,14 @@ deleted and nothing stops. On 23 Dec 2026 it took dev-main from 165,733 to 127,0
 
 - **Switch it on:** `touch ~/.kdcube/devmain-watch/DOCKER_FILES_ON`, only with the operator's yes. **Off:** remove that
   file. In dry-run mode it only writes what it would have done.
-- **At most once an hour, and never** while a window is open, in a pass that ran a safe action, or while Docker does not
+- **At most once an hour, with one second try, and never** while a window is open, in a pass that ran a safe action, or while Docker does not
   answer. It writes the reason once.
+- **The second try** comes five minutes after a run that worked but freed less than 10,000: something was reading many
+  files just then. It happened on 24 Dec 2026, when a search over a shared folder ran at the same moment, and the next
+  turn would have been an hour away. A second try that frees little doesn't count towards the stop below.
 - **The record:** one line for each run in `docker_files.jsonl`: time, count before, count at least a minute after,
   seconds, exit code. A count more than 5 minutes late is written down, but judges nothing.
-- **It stops itself** when two runs in a row freed less than 10,000, with the warning `docker_files_stopped`. To let it
+- **It stops itself** when two hourly runs in a row freed less than 10,000, with the warning `docker_files_stopped`. To let it
   try again, remove `docker_files.json`.
 - **The image** is one exact `alpine`, named by its digest in `docker_files.py`, because it runs with full rights. It has
   to be on the machine and is never fetched; without it a run fails, and two of those stop it.
