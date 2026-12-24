@@ -28,12 +28,17 @@ from datetime import datetime, timezone
 from typing import Any
 
 from connection_hub.delegated_credentials.agent_launch_consent import ROTATE_SHARED, AgentLaunchScope
-from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT, CardAuthority
+from connection_hub.delegated_credentials.cards.identity import CARD_KIND_AGENT, CARD_KIND_AUTOMATION
+from connection_hub.delegated_credentials.cards.model import CardAuthority
 from connection_hub.delegated_credentials.catalog.drift import selected_named_service_operations
 from connection_hub.delegated_credentials.controls.effective import _intersect_values
 from connection_hub.delegated_credentials.oauth.device import DEVICE_REQUEST_TTL_SECONDS
 from connection_hub.hub.authenticator_store import schema_for_scope
 from connection_hub.invocation_policy.models import POLICY_ONCE, SURFACE_OUTER
+
+# An agent on a person's machine signs in as a general client, so its Card is an "automation" one
+# (``automation_access.oauth_card_kind``); "agent" is a hosted agent's. A connector's or a Control Card is neither.
+_AGENT_CARD_KINDS = frozenset({CARD_KIND_AGENT, CARD_KIND_AUTOMATION})
 
 
 class CardSuccessionRefused(ValueError):
@@ -71,7 +76,7 @@ async def may_attach_for_owner(claims: Any, consents: Any, *, card: CardAuthorit
     """
     given = await claims.given_card(access_id=card.access_id)
     if (given is None or given.access_id != card.access_id or given.project_ref != project_ref
-            or given.owner_subject != card.grantor_subject or card.card_kind != CARD_KIND_AGENT):
+            or given.owner_subject != card.grantor_subject or card.card_kind not in _AGENT_CARD_KINDS):
         return False
     consent = await consents.read(project_ref=project_ref, owner_subject=given.owner_subject)
     if consent is None or consent["scope"] is None:
@@ -90,13 +95,13 @@ async def succeeding_selection(
     if not proof_access_id or not predecessor_access_id or proof_access_id == predecessor_access_id:
         raise CardSuccessionRefused("card_succession_request_invalid")
     proof = await read_held(proof_access_id)
-    if (proof is None or proof.card.grantor_subject != owner_subject or proof.card.card_kind != CARD_KIND_AGENT
+    if (proof is None or proof.card.grantor_subject != owner_subject or proof.card.card_kind not in _AGENT_CARD_KINDS
             or not machine or not runtime_session_id
             or _asserted(proof.card) != (machine, runtime_session_id)):
         raise CardSuccessionRefused("card_succession_proof_refused")
     old = await read_held(predecessor_access_id)
     binding = old.card.control_card if old is not None else None
-    if (old is None or old.card.grantor_subject != owner_subject or old.card.card_kind != CARD_KIND_AGENT
+    if (old is None or old.card.grantor_subject != owner_subject or old.card.card_kind not in _AGENT_CARD_KINDS
             or binding is None or binding.issuer_kind != "application" or binding.issuer_ref != project_ref):
         raise CardSuccessionRefused("card_succession_predecessor_refused")
     if old.ends_soon:
