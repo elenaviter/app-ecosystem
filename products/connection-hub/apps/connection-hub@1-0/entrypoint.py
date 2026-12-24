@@ -361,6 +361,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "delegated_access_project_control_basis",
     "delegated_access_project_control_attach",
     "delegated_access_project_control_detach",
+    "delegated_invocation_policies_read",
     "delegated_invocation_policy_set",
     "delegated_access_renew",
     "delegated_access_revoke",
@@ -6839,6 +6840,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         method="POST",
         alias="delegated_invocation_policies_read",
         route="operations",
+        csrf=True,
         **_api_visibility("delegated_invocation_policies_read"),
     )
     async def delegated_invocation_policies_read(
