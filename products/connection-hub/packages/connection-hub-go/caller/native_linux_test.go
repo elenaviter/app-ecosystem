@@ -29,7 +29,12 @@ func privateBus(t *testing.T) *dbus.Conn {
 	if err != nil {
 		t.Skip("no dbus-daemon on this machine")
 	}
-	dir := t.TempDir()
+	// Not t.TempDir: it carries the test's name, and a socket's path may have 107 characters at most.
+	dir, err := os.MkdirTemp("", "bus")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	config := filepath.Join(dir, "bus.conf")
 	if err := os.WriteFile(config, []byte(`<busconfig><type>session</type><listen>unix:dir=`+dir+`</listen>`+
 		`<auth>EXTERNAL</auth><policy context="default"><allow send_destination="*" eavesdrop="true"/>`+
