@@ -57,7 +57,7 @@ flags supported by that installed version.
 | Every `app-ecosystem` distribution the images import (read the list from the runtime's requirements files, `requirements-chat*.txt`, and what they declare, never from memory) | the same refresh, with every such distribution staged in the SAME build through `--maintainer-local-python-package DIST=SOURCE`, SOURCE a clean export of the commit the ref names, as [the maintainer rebuild procedure](repo:app-ecosystem/products/kdcube/procedures/maintainer-rebuild.md) shows | rebuilding without the selector, which keeps the published version |
 | Widget `src/` | the app deploy below for the widget's bundle; the pipeline builds `dist/`, and the reload returns before that build finishes | editing `src/` alone, building widgets by hand, or reading the reload receipt as the widget being live |
 | Descriptor content (`bundles.yaml`) | `bundle config apply` or `bundle reload <bundle-id>`. A prop change on a live app is a widget-wide readiness change: the deployed widget manifest records a fingerprint of all the app's props, and serving answers `widget_artifact_stale` (`application_properties_mismatch`) for every user until the app is prepared again with the new props, so make it with `bundle config apply --descriptors-location <dir> --reload`, inside a window | `refresh`, which preserves `$WORKDIR/config`; a prop edit without the reload that prepares the app; a per-user or per-agent switch kept in a deployment prop (it belongs in app state or user props) |
-| An app under `apps/` | the app's **deploy worktree**, a git worktree used for nothing but deploying, is the app's only path, and the app's entry in the staged `config/bundles.yaml` carries **no `activation` block** (neither `commit` nor `require_commit`): `git -C <deploy-worktree> checkout --detach <approved-sha>`, then `kdcube bundle reload <bundle-id>`, whose receipt must read `Loaded: mounted tree at head <approved-sha>, clean`. Web requests, the Data Bus workers and a restart all load that folder, so a restart keeps the commit. The deploy worktrees and commits are on the project facts page. Setting or moving an app's folder is `kdcube bundle <bundle-id> --tenant <t> --project <p> --local-path <container-path>`, then a reload | a reload of an app whose path is a working checkout, which stages whatever that checkout holds at that instant; `activation.commit` in the descriptor, which a restart and the Data Bus workers ignore, so it is not the guarantee until W333 lands, and which a commitless reload still applies in the web proc (`Loaded: snapshot of ...`), splitting it from the Data Bus workers; `--local-path`, which keeps an existing `activation` block |
+| An app under `apps/` | the app's **deploy worktree**, a git worktree used for nothing but deploying, is the app's only path: `git -C <deploy-worktree> checkout --detach <approved-sha>`, then `kdcube bundle reload <bundle-id>`, whose receipt must read `Loaded: mounted tree at head <approved-sha>, clean`. An app whose entry names a commit (`activation.commit`) keeps answering during the reload and follows [its own steps](#an-app-at-a-commit-a-reload-without-a-gap). In both ways web requests, the Data Bus workers and a restart load the same commit. The deploy worktrees and commits are on the project facts page. Setting or moving an app's folder is `kdcube bundle <bundle-id> --tenant <t> --project <p> --local-path <container-path>`, then a reload | a reload of an app whose path is a working checkout, which stages whatever that checkout holds at that instant; moving the deploy worktree alone when the entry names a commit, because the named commit loads and not the folder; `--local-path`, which keeps an existing `activation` block |
 | A change that adds, removes or renames a board operation, on either side: an operation id in `project_board/contract/worker_operation_contract.py` (the Project Board client's package, `src/project-board/packages/project-board` in applications) or a handler in `services/operation_dispatch.py` (applications) | both halves change together, in this order: (1) check the approved board commit out in its deploy worktree **without reloading**; (2) the platform rebuild that stages the matching `project-board` package (the `app-ecosystem` row above), whose restart loads the new board against the new contract; (3) verify the board's receipt and that it answers. At import the board reconciles its handler table with the contract (`reconcile_operation_handlers` in `services/operation_dispatch.py`): an operation the contract names with no handler makes the board **refuse to start**, and a handler the contract does not name is **withheld**, not served, and logged as waiting for a platform rebuild. So a contract that is newer than the board is an outage, and a board that is newer than the contract serves without its new operations until the rebuild. Find the case with the checks below before the window is planned | a platform rebuild before the board commit is checked out (its restart re-imports the old board against a contract that names operations it has no handler for, and the board refuses to start); a board reload alone treated as the whole change (it loads, but the new operations stay withheld until the platform rebuild). Before that reconciliation a board reload alone failed to load with `Project Board operation policy and handler table differ` (2026-09-26, down 03:32–03:36Z) |
 
 The Project Board host's own actions (relay restart, client source, procedure
@@ -194,11 +194,10 @@ Attestation" line. Advance the CLI first when either fails.
 Execute the action the table names for the tree, at the commit the ref names:
 
 - **An app:** first read its entry in the staged `config/bundles.yaml`
-  (located by bundle id) and remove any `activation` block, `commit` or
-  `require_commit`, because a commitless reload still applies it in the web
-  proc while the Data Bus workers load the deploy worktree, and `--local-path`
-  keeps it; then `git -C <deploy-worktree> checkout --detach <sha>` and
-  `kdcube bundle reload <bundle-id>`.
+  (located by bundle id). Without an `activation` block:
+  `git -C <deploy-worktree> checkout --detach <sha>` and
+  `kdcube bundle reload <bundle-id>`. With one, follow
+  [An app at a commit](#an-app-at-a-commit-a-reload-without-a-gap).
 - **The board's descriptor entry**, in every window that reloads
   `problem-board@1-0`: after the deploy worktree checkout and any
   `kdcube refresh`, and before `kdcube bundle reload problem-board@1-0`, run
@@ -278,9 +277,60 @@ Execute the action the table names for the tree, at the commit the ref names:
 Why the deploy worktree: it is the app's only path, read by web requests, the
 Data Bus workers and a restart alike, and nobody edits it, so the commit
 checked out there is what every process loads and a restart keeps it. The
-working checkouts are never an app's path. The descriptor's
-`activation.commit` is not the guarantee: a restart and the Data Bus workers
-ignore it (W333), and the 2026-09-25 23:23Z window removed it.
+working checkouts are never an app's path.
+
+### An app at a commit: a reload without a gap
+
+An app loaded from its folder stops answering while its new version is
+prepared, because the folder's files change in place. An app whose entry
+names a commit is exported at that commit into a folder of its own, so its
+present version answers until the new one is ready.
+
+**Before you use it:** the running platform contains kdcube #697 (the present
+version goes on answering) and kdcube #706 (old exports are removed). For the
+board, the deploy worktree's `sync_board_descriptor.py` keeps `activation`
+(W556); earlier versions refuse the entry.
+
+1. Fetch the commit and check out the deploy worktree at it, as always. The
+   export reads the worktree's repository, and the board's sync tool reads its
+   template from the worktree. For the board, run the sync tool now.
+2. Name the full commit in the app's entry, and change nothing else in it:
+
+   ```yaml
+   path: "/bundles/..."          # the deploy worktree, as before
+   activation:
+     commit: "<approved-sha>"
+   ```
+
+   Write the file beside the old one and exchange it in one step, since the
+   running processes read it at any moment.
+3. `kdcube bundle reload <bundle-id>`.
+
+**The receipt** reads `Loaded: snapshot of <approved-sha>` with the origin
+`descriptor`, and `Durable: yes`. `Loaded: mounted tree` means the entry names
+no commit. The reload answers at once; the switch comes when the new version is
+ready. The server's log then says `Application switched to its new version`,
+once in each server process.
+
+**The way back:** name the previous commit in the entry, check the worktree out
+at it, and reload. The two newest exports are kept.
+
+**What to know**
+
+- **The first reload that adds the block has the usual gap.** The version
+  before it was loaded from the folder. So has every restart.
+- **A platform refresh loads the named commit.** When a window refreshes the
+  platform and moves the app, change `activation.commit` before the refresh,
+  together with the worktree. The worktree alone moves nothing.
+- **The present version stops at once, as before,** when the app has its own
+  Python environment, runs a sidecar, or imports a module of its own by a plain
+  name. The board and Connection Hub do none of these.
+- **An export holds the app's folder only.** Code that reads files elsewhere in
+  the repository doesn't find them there.
+
+Seen on a real server on 24 December 2026, not yet on dev-main: the board took
+56 s to prepare and Connection Hub 7 s, and no call to either failed in that
+time (W556).
 
 **When one window refreshes the platform and moves an app**, check the app's
 deploy worktree out at its approved commit **before** `kdcube refresh
@@ -306,7 +356,8 @@ commit. So:
    `git -C <checkout> rev-parse <tag>^{commit}`) and
    `git -C <hub deploy worktree> rev-parse HEAD`.
 2. **If they differ, the same window moves the app to the staged commit:**
-   `git -C <hub deploy worktree> checkout --detach <staged commit>`
+   `git -C <hub deploy worktree> checkout --detach <staged commit>`, and the
+   entry's `activation.commit` where it has one,
    **before** the refresh, as above, so the refresh's restart loads it. Not a
    reload afterwards, which can keep cached submodules.
 3. **The receipt proves it:** `kdcube bundle status connection-hub@1-0 --live`
@@ -317,9 +368,9 @@ The same holds for any other app whose package the refresh stages from the
 same repository: the packet lists each, with both heads.
 
 Then **check the receipt against the approved candidate**: for an app the
-reload's line reads `Loaded: mounted tree at head <sha>, clean`, a
-`Loaded: snapshot of` line is a failed activation because a pin is still in
-effect, a `Loaded: mounted tree` line with `(no git evidence: ...)` is a failed
+reload's line reads `Loaded: mounted tree at head <sha>, clean`, or, for an
+entry that names a commit, `Loaded: snapshot of <sha>`; the other of the two is
+a failed activation, a `Loaded: mounted tree` line with `(no git evidence: ...)` is a failed
 proof because it names no commit (fix the worktree's gitdir, above, and reload
 again), and `git -C <deploy-worktree> rev-parse HEAD` is the commit on disk;
 the commits the refresh exported each equal the announced commit. Compare both
