@@ -198,6 +198,10 @@ the second it loads, and its next reload cannot name a commit.
 - **Does this runtime do it?** `docker inspect <chat-proc> --format '{{range
   .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'` shows more than one
   mount under `/bundles`.
+- **The compose file lies in the runtime's `config/`,** named by its full path.
+  A refresh stages the platform's source anew, so a file inside `repo/` would be
+  gone, and the runtime would not start. `config/` stays, and a refresh keeps
+  the lines it doesn't know in `config/.env`, `COMPOSE_FILE` among them.
 - **`host_bundles_path` stays the whole folder.** The platform also finds a
   folder's path on the host by it, for code that runs in a container of its own.
 - **Commits kept for a reload without a gap** are not touched: they lie in the
