@@ -15,6 +15,8 @@ export interface DelegatedToKdcubeState {
   loading: boolean;
   busy: boolean;
   error: string;
+  /** A disconnect whose provider did not confirm the end of the access: what the person still has to do, and where. */
+  accessLeft: { message: string; url: string } | null;
 }
 
 const initialState: DelegatedToKdcubeState = {
@@ -24,6 +26,7 @@ const initialState: DelegatedToKdcubeState = {
   loading: true,
   busy: false,
   error: '',
+  accessLeft: null,
 };
 
 function message(e: unknown): string {
@@ -195,11 +198,14 @@ const delegatedToKdcubeSlice = createSlice({
       .addCase(disconnectDelegatedToKdcube.pending, (state) => {
         state.busy = true;
         state.error = '';
+        state.accessLeft = null;
       })
       .addCase(disconnectDelegatedToKdcube.fulfilled, (state, action) => {
         state.busy = false;
         const accountId = action.payload.account_id || action.meta.arg.accountId;
         state.accounts = state.accounts.filter((account) => account.account_id !== accountId);
+        const { provider_access: access, provider_settings_url: url, message: left } = action.payload;
+        if (access === 'not_confirmed' && left && url) state.accessLeft = { message: left, url };
       })
       .addCase(disconnectDelegatedToKdcube.rejected, (state, action) => {
         state.busy = false;

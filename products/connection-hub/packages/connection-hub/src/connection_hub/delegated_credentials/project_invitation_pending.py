@@ -52,7 +52,7 @@ from connection_hub.delegated_credentials.controls.snapshot import (
 from connection_hub.delegated_credentials.project_authorization import (
     ViewerSource,
     decision_for_viewer,
-    PROJECT_BOARD_RESTARTING,
+    PROJECT_HOST_RESTARTING,
     unanswered_policy_refusal,
     PROJECT_INVITATION_CONTROL_CREATE,
     PROJECT_INVITATION_CONTROL_READ,
@@ -357,10 +357,10 @@ class ProjectInvitationPendingCards:
             # (for example the board was reloading). That is not a refusal, so
             # the viewer is not told "a project admin decides this"; the save
             # is still decided by the port.
-            restarting = admin.get("error") == PROJECT_BOARD_RESTARTING
+            restarting = admin.get("error") == PROJECT_HOST_RESTARTING
             return {
                 "can_edit": None,
-                "reason": PROJECT_BOARD_RESTARTING if restarting else "project_person_control_permission_unavailable",
+                "reason": PROJECT_HOST_RESTARTING if restarting else "project_person_control_permission_unavailable",
                 "retryable": True,
             }
         can_edit = not isinstance(admin, dict)

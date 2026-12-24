@@ -499,6 +499,12 @@ calling disconnect. An already absent account returns the ordinary not-removed
 result without a destructive call. Successful removals retain
 `bindings_cleared` and `bindings_cleared_grants` when bindings were pruned.
 
+When the provider can be told that the access ends (GitHub), a removal also
+returns `provider_access`: `ended` once the provider confirmed it, or
+`not_confirmed` with `provider_settings_url`, the provider's own page where the
+person ends it, and a `message` for the person. The account is removed in both
+cases.
+
 Pruning may already have narrowed some grants before a refusal. Retry only
 after the reported dependency or pending Card operation is resolved. This
 ordering does not atomically fence a concurrent new binding or account

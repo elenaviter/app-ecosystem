@@ -111,6 +111,24 @@ A refresh GitHub refuses (the person revoked the App, the refresh token
 passed its six months, or it was already used) is **not retried**: the
 account shows **Reconnect required**, and the person connects GitHub again.
 
+## Disconnecting
+
+A disconnect removes the account and its tokens from Connection Hub at once.
+Then Connection Hub tells GitHub to end the access token
+(`DELETE /applications/{client_id}/token`), so a copy that a tool still holds
+stops working too. Older tokens have already ended: a refresh ends the one
+before it, and connecting again ends the token it replaces.
+
+Only the connection's token ends, not the person's whole authorization of the
+App (`DELETE /applications/{client_id}/grant`): that would also end what the
+same person connected with this App somewhere else.
+
+GitHub is asked once, for at most a few seconds. When it does not confirm, the
+account is disconnected all the same, and the person reads that the access can
+work for some hours more, with a link to
+<https://github.com/settings/apps/authorizations>, where they end it
+themselves.
+
 ## Which repositories a person's token reaches
 
 `connection_hub.delegated_to_kdcube.providers.github.repository_coverage`

@@ -190,8 +190,8 @@ import {
   freshestCard,
   staleEdit,
   matchesAccessCardFocus,
-  BOARD_RESTARTING_MESSAGE,
-  isBoardRestarting,
+  PROJECT_RESTARTING_MESSAGE,
+  isProjectHostRestarting,
   isRequestLimitRefusal,
   unavailableAccessCardMessage,
   linkedControlOpenOutcome,
@@ -2718,8 +2718,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     // A later Edit on another Card supersedes this one: its read is dropped.
     if (editRequest.current !== item.access_id) return false;
     if (!current) {
-      setOpenReadError(isBoardRestarting(lastReadError.current)
-        ? `${BOARD_RESTARTING_MESSAGE} The editor was not opened; press Edit again.`
+      setOpenReadError(isProjectHostRestarting(lastReadError.current)
+        ? `${PROJECT_RESTARTING_MESSAGE} The editor was not opened; press Edit again.`
         : 'This Card could not be read from Connection Hub, so the editor was not opened. Try again.');
       return false;
     }
@@ -3939,8 +3939,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         expectedCardRevision: editBaseRevision.current ?? item.card_revision,
       })).unwrap();
     } catch (error) {
-      setEditActionError(isBoardRestarting(String(error || ''))
-        ? `Save was not applied: ${BOARD_RESTARTING_MESSAGE} Your draft is kept.`
+      setEditActionError(isProjectHostRestarting(String(error || ''))
+        ? `Save was not applied: ${PROJECT_RESTARTING_MESSAGE} Your draft is kept.`
         : `Save was not applied: ${String(error || 'request refused')}`);
       return;
     }
@@ -3958,8 +3958,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           : STALE_EDIT_MESSAGE);
         return;
       }
-      setEditActionError(isBoardRestarting(updated?.error)
-        ? `Save was not applied: ${BOARD_RESTARTING_MESSAGE} Your draft is kept.`
+      setEditActionError(isProjectHostRestarting(updated?.error)
+        ? `Save was not applied: ${PROJECT_RESTARTING_MESSAGE} Your draft is kept.`
         : updated?.error === 'invocation_mode_required'
           ? 'Save was not applied: choose Once or Every time for each operation you added. Your draft is kept.'
           : String(updated?.error || '').includes('invocation_policy_earlier_change_undecided')
@@ -5456,8 +5456,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const reloadEdit = async (item: DelegatedAccessRecord) => {
     const current = await readCurrentCard(item);
     if (!current) {
-      setEditActionError(isBoardRestarting(lastReadError.current)
-        ? `${BOARD_RESTARTING_MESSAGE} Your draft is unchanged and still cannot be saved; press Reload this Card again.`
+      setEditActionError(isProjectHostRestarting(lastReadError.current)
+        ? `${PROJECT_RESTARTING_MESSAGE} Your draft is unchanged and still cannot be saved; press Reload this Card again.`
         : 'This Card could not be read from Connection Hub. Your draft is unchanged and still cannot be saved; try Reload again.');
       return;
     }
@@ -6758,11 +6758,11 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         <div className="error" role="alert">
           <strong>
             {focusTimedOut ? 'Card unavailable.'
-              : isBoardRestarting(delegatedAccessError) ? 'Project Board is restarting.'
+              : isProjectHostRestarting(delegatedAccessError) ? 'The project is restarting.'
               : isRequestLimitRefusal(delegatedAccessError) ? 'Too many requests.' : 'Card unavailable.'}
           </strong>{' '}
           {focusTimedOut ? CONTROL_OPEN_TIMEOUT_MESSAGE : unavailableAccessCardMessage(accessCardFocus, delegatedAccessError)}
-          {(focusTimedOut || isBoardRestarting(delegatedAccessError)) && controlFocus ? (
+          {(focusTimedOut || isProjectHostRestarting(delegatedAccessError)) && controlFocus ? (
             <>
               {' '}
               <button type="button" className="btn btn-ghost" onClick={() => setFocusRetry((n) => n + 1)}>Try again</button>

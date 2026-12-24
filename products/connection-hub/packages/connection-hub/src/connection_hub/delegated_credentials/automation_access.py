@@ -902,7 +902,7 @@ def _project_path_required() -> dict[str, Any]:
     return {
         "ok": False,
         "error": "card_transactions_direct_write_refused",
-        "message": "This project's Control Card is changed through its project: open it from the project in Problem Board.",
+        "message": "This Control Card belongs to a project. Open the project and change it there.",
         "retryable": False,
         "status": 409,
     }

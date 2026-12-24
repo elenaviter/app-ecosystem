@@ -920,6 +920,10 @@ export interface DelegatedToKdcubeMutationResult {
   account_id?: string;
   error?: string;
   message?: string;
+  /** After a disconnect: whether the provider confirmed that the access it gave has ended. */
+  provider_access?: 'ended' | 'not_confirmed';
+  /** The provider's own page where the person ends that access. */
+  provider_settings_url?: string;
 }
 
 export interface DelegatedToKdcubeOAuthStartResult {
