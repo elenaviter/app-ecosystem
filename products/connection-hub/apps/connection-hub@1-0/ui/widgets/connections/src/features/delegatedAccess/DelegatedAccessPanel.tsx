@@ -16,6 +16,7 @@ import { operationUrl, publicMcpUrl } from '../../api/client';
 import { subscribeConnectionHubEvents } from '../../api/dataBus';
 import { DelegatedResourceCatalog, operationRows } from './DelegatedResourceCatalog';
 import { AgentCardConsentReview } from './AgentCardConsentReview';
+import { agentJoin, agentMay } from './agentJoin';
 import {
   agentCardConsentRequest,
   agentCardResolutionMessage,
@@ -6910,6 +6911,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   // claude-e-main's review: decided from what the draft asks for and what is about to be saved (never the client's own
   // metadata claim); a changed selection falls back to the full composer.
   const machineJoin = oauthDraft ? machineJoinName(oauthDraft, resourceGrants, resourceOperations) : null;
+  // W1468: an agent the person started is one question too. Changing what it may do keeps this page: its list tells the
+  // selection as it is now, so nothing is saved that isn't shown.
+  const agent = oauthDraft && machineJoin === null ? agentJoin(oauthDraft) : null;
   // A disabled Approve says what it waits for: the decision in flight, the access-cards list, or the application list
   // it is checked against.
   const approveWaitLine = composeApproveWaitLine({
@@ -6943,7 +6947,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     <section className={`card${oauthDraft ? ' oauth-card-editor' : ''}`}>
       <form id="oauth-card-form" className="form form-flush" onSubmit={submit}>
         {/* On top: the buttons stay in view below a list that can be long, so a notice beside them could go unseen. */}
-        {machineJoin === null ? deviceNotice : null}
+        {machineJoin === null && !agent ? deviceNotice : null}
         {oauthDraft ? <OAuthCardRequest draft={oauthDraft} /> : null}
         <label className="form-field">
           <span className="form-label">Card name</span>
@@ -6982,7 +6986,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             </select>
           </label>
         ) : null}
-        {accessCards !== 'loaded' && machineJoin === null ? approveWaitNote : null}
+        {accessCards !== 'loaded' && machineJoin === null && !agent ? approveWaitNote : null}
         {accessCards === 'loaded' && !resources.length ? (
           <p className="muted">No delegable resources are configured.</p>
         ) : null}
@@ -7060,6 +7064,53 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         </div>
         <details className="oauth-machine-join__details">
           <summary>Details</summary>
+          {createPane}
+        </details>
+      </section>
+    );
+  }
+  if (oauthDraft && agent) {
+    const may = accessCards === 'loaded'
+      ? agentMay(effectiveResourceGrants, resourceOperations, createResources, oauthDraft.entry_door.resource, namedServiceOperations) : [];
+    return (
+      <section className="card oauth-machine-join oauth-agent-join">
+        <p className="oauth-machine-join__sentence">
+          {agent.name} wants to work for you{agent.coordinator ? ', as your project\u2019s coordinator' : ''}.
+        </p>
+        <dl className="oauth-card-request__facts">
+          {agent.machine ? <><dt>Machine</dt><dd>{agent.machine}</dd></> : null}
+          <RuntimeIdentityFields
+            clientMetadata={oauthDraft.client.client_metadata}
+            owner={oauthDraft.grantor.label || oauthDraft.grantor.subject}
+            ownerTitle={oauthDraft.grantor.subject}
+            layout="facts"
+          />
+        </dl>
+        {may.length ? (
+          <div className="oauth-agent-join__may" data-testid="agent-may">
+            <div className="form-title">What it may do</div>
+            <ul>
+              {may.map((row) => (
+                <li key={row.key}>
+                  <details>
+                    <summary>{row.label} <span className="muted">{row.actions.length}</span></summary>
+                    <p className="muted">{row.actions.join(' \u00b7 ')}</p>
+                  </details>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
+        {deviceNotice}
+        {catalogChangedNote}
+        {oauthDraftError ? <p className="error" role="alert">{oauthDraftError}</p> : null}
+        {approveWaitNote}
+        <div className="form-actions">
+          <button className="btn" type="submit" form="oauth-card-form" disabled={busy || oauthDecisionBusy || !canSubmit}>Approve</button>
+          <button className="btn btn-ghost" type="button" disabled={oauthDecisionBusy} onClick={cancelOAuthConsent}>Deny</button>
+        </div>
+        <details className="oauth-machine-join__details">
+          <summary>Change what it may do</summary>
           {createPane}
         </details>
       </section>

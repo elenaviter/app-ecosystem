@@ -78,7 +78,7 @@ test('every device login says when to approve and shows its code, once, before t
   // the short page itself, not its Details; the full composer only when it is the page
   const short = panel.slice(panel.indexOf('<section className="card oauth-machine-join">'), panel.indexOf('<details className="oauth-machine-join__details">'))
   assert.match(short, /\{deviceNotice\}[\s\S]*>Approve<\/button>[\s\S]*>Deny<\/button>/)
-  assert.match(panel, /\{machineJoin === null \? deviceNotice : null\}\s*\{oauthDraft \? <OAuthCardRequest draft=\{oauthDraft\} \/> : null\}/)
+  assert.match(panel, /\{machineJoin === null && !agent \? deviceNotice : null\}\s*\{oauthDraft \? <OAuthCardRequest draft=\{oauthDraft\} \/> : null\}/)
   // the button the sentence names
   assert.match(panel, /\{oauthDraft\?\.device_authorization \? 'Deny' : 'Cancel'\}/)
 })
