@@ -10,6 +10,7 @@ Each part shows as a check of its own:
 | A change in | Runs the tests of |
 |---|---|
 | `products/connection-hub` | the Connection Hub package, its command line, its app and its page, the KDCube services app, the example |
+| `products/connection-hub/packages/connection-hub-go` | the same, and the Go package |
 | `packages/app-foundation` | `app-foundation`, and everything above |
 | `packages/service-foundation` | `service-foundation`, and everything above |
 | `products/kdcube/apps/kdcube-services@1-0` | the KDCube services app |

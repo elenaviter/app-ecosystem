@@ -5,7 +5,8 @@
   changed_parts.py <base commit>     what differs from there to HEAD
   changed_parts.py                   everything
 
-Prints two lines for the workflow: ``python=`` with the jobs for the Python tests, ``page=`` with true or false.
+Prints three lines for the workflow: ``python=`` with the jobs for the Python tests, ``page=`` and ``go=`` with true or
+false.
 """
 import json
 import subprocess
@@ -13,6 +14,7 @@ import sys
 
 HUB = "products/connection-hub"
 PAGE = f"{HUB}/apps/connection-hub@1-0/ui/widgets/connections"
+GO = f"{HUB}/packages/connection-hub-go"
 
 # name: the folders that hold its code and tests, the parts it imports, whether its tests need the platform's source,
 # and in how many jobs they run
@@ -61,6 +63,7 @@ def main(base=None):
     names = touched(changed)
     print("python=" + json.dumps(list(jobs(names))))
     print("page=" + json.dumps("Connection Hub app" in names))
+    print("go=" + json.dumps(changed is None or any(under(p, GO) or p.startswith(EVERYTHING) for p in changed)))
 
 
 if __name__ == "__main__":

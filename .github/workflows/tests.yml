@@ -24,6 +24,7 @@ jobs:
     outputs:
       python: ${{ steps.parts.outputs.python }}
       page: ${{ steps.parts.outputs.page }}
+      go: ${{ steps.parts.outputs.go }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -115,3 +116,21 @@ jobs:
       - run: npx playwright-core install --with-deps chromium
       - run: npm run build
       - run: npm test
+
+  go:
+    name: Connection Hub Go package
+    needs: parts
+    if: needs.parts.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: products/connection-hub/packages/connection-hub-go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: products/connection-hub/packages/connection-hub-go/go.mod
+          cache-dependency-path: products/connection-hub/packages/connection-hub-go/go.sum
+      - run: go vet ./...
+      - run: go test ./...
