@@ -105,6 +105,20 @@ async def test_a_mistyped_prefix_takes_no_switch_that_is_off_out_of_force():
     assert project_family_gate(my, (c, p), project_families=mistyped) is False
 
 
+@pytest.mark.parametrize("a2a", [None, "on", "off"])
+@pytest.mark.parametrize("prefix", ["urn:host:project:", "work:projct:"])
+async def test_an_off_on_one_switch_never_opens_the_other(prefix, a2a):
+    """A Control the prefix doesn't match: External MCP is on, the connector isn't listed, whatever A2A says."""
+    from connection_hub.delegated_credentials.controls.external_mcp_switch import A2A_FAMILY_PROPERTY
+
+    families = dataclasses.replace(policy(), project_reference_prefix=prefix)
+    p = project_control("on")
+    if a2a is not None:
+        p = dataclasses.replace(p, properties={**p.properties, A2A_FAMILY_PROPERTY: a2a})
+    assert project_family_gate(agent(p), (p,), project_families=families) is (False if a2a == "off" else None)
+    assert CONNECTOR_A not in (await resolve(agent(p), [p], families=families)).resource_grants
+
+
 @pytest.mark.parametrize("prefix", ["", "work:project:"])
 async def test_a_project_s_own_switch_decides_with_and_without_the_named_form(prefix):
     families = dataclasses.replace(policy(), project_reference_prefix=prefix)

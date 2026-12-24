@@ -394,7 +394,9 @@ and another application's Control folds like any other resource.
   other. A switch that is on then lets no connector pass, and a connector that
   the Control itself lists folds in if the switch was never set. Check the
   prefix against a real reference before you save it.
-- **A switch that says off is always obeyed,** whatever the prefix is.
+- **A switch that says off is always obeyed,** whatever the prefix is. On a
+  Control the prefix doesn't match, it closes both kinds of connectors (MCP and
+  A2A).
 
 Over a limit, the decision refuses
 `project_resource_family_resource_limit` or

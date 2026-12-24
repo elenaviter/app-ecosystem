@@ -230,7 +230,8 @@ def project_family_gate(card: CardAuthority, dependencies: tuple[CardAuthority, 
     ``switch_property`` names the project Control property of one family's
     switch (``external_mcp_family`` by default, ``a2a_family`` for A2A).
     ``project_families`` says whose application Controls are a project's own;
-    without it all of them are, and so is each chain on which a switch says off.
+    without it all of them are. On a chain it doesn't name, a switch that says
+    off closes both kinds, and none that says on opens anything.
 
     Validated chains: agent -> P, and My -> C -> P (C a project-person Control
     bound to P). Edge checks of the full hierarchy still run separately.
@@ -240,22 +241,21 @@ def project_family_gate(card: CardAuthority, dependencies: tuple[CardAuthority, 
     )
 
     prefix = project_families.project_reference_prefix if project_families is not None else ""
-    if any(_says_off(control) for control in dependencies):
-        prefix = ""  # An "off" holds whoever's Control says it: a mistyped prefix takes none out of force.
     if len(dependencies) == 1:
-        if not _binds_project_control(card, dependencies[0], prefix):
-            return None
+        bound, project = card, dependencies[0]
         chain_controls: tuple[CardAuthority, ...] = ()
-        project = dependencies[0]
     elif len(dependencies) == 2:
         person_control, project = dependencies
         if project_held_control(card) is None or project_control_parent(person_control) is None:
             return None
-        if not _binds_project_control(person_control, project, prefix):
-            return None
+        bound = person_control
         chain_controls = (person_control,)
     else:
         return None
+    if not _binds_project_control(bound, project, prefix):
+        # An "off" holds whoever's Control says it, so a mistyped prefix takes none out of force. It only closes.
+        off = any(_says_off(item) for item in dependencies) and _binds_project_control(bound, project, "")
+        return False if off else None
     if dict(project.properties or {}).get(switch_property) != FAMILY_ON:
         return False
     for control in chain_controls:
