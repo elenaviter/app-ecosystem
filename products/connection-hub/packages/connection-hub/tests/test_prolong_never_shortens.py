@@ -129,6 +129,22 @@ async def test_a_chosen_lifetime_ends_the_access_and_the_next_press_frees_it(tmp
 
 
 @pytest.mark.asyncio
+async def test_without_the_coordinator_a_chosen_end_is_refused_not_promised(tmp_path):
+    world = await _World().open(tmp_path, bound=False)
+    try:
+        world.host._card_coordinator, before = None, await world.ends()
+        result = await world.prolong(2 * DAY)
+        assert (result["ok"], result["error"]) == (False, "delegated_access_chosen_end_unsupported")
+        assert "connections.card_transactions.enabled" in result["message"]
+        assert await world.ends() == before and await _visible(world.cards, world.card) == world.card
+        await _days_pass(world.pool, world.keys, 3)
+        world.token = await world.grants.rotate_refresh_token(world.token)
+        assert world.token and (await world.ends())[1] is None, "the app goes on as before"
+    finally:
+        await _drop(world.pool, world.keys)
+
+
+@pytest.mark.asyncio
 async def test_a_project_bound_card_gets_no_earlier_end(tmp_path):
     world = await _World().open(tmp_path, bound=True)
     try:

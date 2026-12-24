@@ -9208,7 +9208,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         holds. The previous token is retired. The new token is returned once,
         as at creation. Optional ``ttl_seconds``; default is the card's
         previous lifetime. ``mode: prolong`` extends what a connected app
-        holds; there ``ttl_seconds`` ends the access at that time."""
+        holds; there ``ttl_seconds`` ends the access at that time, and is
+        refused without ``connections.card_transactions.enabled``."""
         del fingerprint
         payload = _payload(data, **kwargs)
         user = _platform_user_payload(self, user_id=user_id)
