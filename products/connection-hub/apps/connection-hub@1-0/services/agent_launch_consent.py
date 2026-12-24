@@ -74,7 +74,10 @@ async def agent_launch_consent(
                         "eligible": eligible, "machines": eligibility.get("machines", []) if eligible else [],
                         **({"in_use": in_use} if in_use is not None else {}),
                         # The project host says whether this person may move the coordinator role; silence is a no.
-                        "may_hand_over": bool(HAND_OVER) and eligible and eligibility.get("may_hand_over") is True}
+                        "may_hand_over": bool(HAND_OVER) and eligible and eligibility.get("may_hand_over") is True,
+                        # The project host says it can replace an agent of several projects; silence is a no.
+                        "may_rotate_shared": bool(ROTATE_SHARED) and card_succession_store is not None and eligible
+                        and eligibility.get("may_rotate_shared") is True}
             if eligibility.get("ok") is not True or eligibility.get("owner_subject") != owner:
                 return _refused("agent_launch_consent_selected_owner_required", 403)
             if HAND_OVER in scope.actions and eligibility.get("may_hand_over") is not True:
@@ -168,8 +171,12 @@ async def agent_launch_pool(
             project_ref=project_ref, owner_subjects=owners) if owners else {}
     except Exception:
         return _refused("agent_launch_consent_unavailable", 503)
+    # Beside each consent, whether it could also allow replacing an agent of several projects: the host asks a person for it
+    # only then.
+    can_rotate = {"may_rotate_shared": True} if ROTATE_SHARED and card_succession_store is not None else {}
     return {"ok": True, "consents": [
-        {"owner_subject": owner, "grant_id": consent["grant_id"], "grant_version": consent["version"], **consent["scope"]}
+        {"owner_subject": owner, "grant_id": consent["grant_id"], "grant_version": consent["version"], **can_rotate,
+         **consent["scope"]}
         for owner, consent in sorted(live.items())]}
 
 
