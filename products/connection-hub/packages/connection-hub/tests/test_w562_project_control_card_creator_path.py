@@ -39,7 +39,7 @@ def test_the_refusal_names_the_project_path():
 
     assert changed["error"] == "card_transactions_direct_write_refused"
     assert changed["status"] == 409 and changed["retryable"] is False
-    assert "through its project" in changed["message"]
+    assert "Open the project" in changed["message"]
 
 
 def test_the_creator_cannot_widen_it_from_their_own_card_list_either():
