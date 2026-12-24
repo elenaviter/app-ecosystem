@@ -181,6 +181,28 @@ long as the checkout's `.git` is mounted beside it at the same relative place:
 host. A worktree that fails either is fixed before the window, not after its
 receipt comes back without evidence.
 
+### A runtime that sees only some source folders
+
+A runtime can mount only the folders its apps load from, instead of the whole
+`paths.host_bundles_path`: an extra compose file, named in `COMPOSE_FILE` of
+`config/.env`, puts an empty folder at `/bundles` and each needed folder inside
+it. On a Mac, Docker holds a file open for every file it has shown a container,
+so a smaller share keeps that number down.
+
+**An app from another folder needs its mount first.** Before its entry in
+`bundles.yaml` points there, add one line for the folder to that compose file,
+and one for the checkout that holds the git data of its deploy worktree. Then
+stop and start the runtime. Without the first the app does not load; without
+the second it loads, and its next reload cannot name a commit.
+
+- **Does this runtime do it?** `docker inspect <chat-proc> --format '{{range
+  .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'` shows more than one
+  mount under `/bundles`.
+- **`host_bundles_path` stays the whole folder.** The platform also finds a
+  folder's path on the host by it, for code that runs in a container of its own.
+- **Commits kept for a reload without a gap** are not touched: they lie in the
+  runtime's managed bundles folder, which has its own mount.
+
 ### The host `kdcube` CLI is current
 
 The attestations below are printed by the host's `kdcube` CLI, not by the
