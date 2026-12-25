@@ -299,15 +299,7 @@ def test_the_example_the_application_has_too(monkeypatch):
     assert body["service_proof"]["signature"] == "Hf8klNXBkow33rTT_cl7rl8HXXSXnPyfUCcqSETEvIM"
 
 
-@pytest.mark.parametrize(("held", "opened"), [(("docs:list",), "docs:list"), (("docs:open", "docs:list"), "docs:list"),
-                                              (("docs:read",), "docs:read")])
-def test_the_names_need_a_right_of_their_own_or_the_wide_one(world, held, opened):
-    world.account = replace(world.account, claims=held)
-    assert asyncio.run(world.opens())["ok"]
-    assert world.claims == [opened]
-
-
-def test_an_account_that_only_opens_documents_by_their_link_shows_no_names(world):
+def test_a_list_needs_the_wide_right_an_account_for_documents_by_their_link_shows_none(world):
     world.account = replace(world.account, claims=("docs:open",))
     world.refuses("lender_must_allow_at_the_provider")
     assert world.claims == []

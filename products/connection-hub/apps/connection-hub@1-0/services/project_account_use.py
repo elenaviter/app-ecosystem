@@ -40,7 +40,7 @@ PAGE = "page"   # stands in a row in place of a Card: a person opened a page, an
 #: the documents are enough.
 NARROW = {("google", "docs:read"): "docs:open"}
 #: Who connected with the wide right before needn't connect again: it holds the narrow one.
-_WIDE = {"docs:open": "docs:read", "docs:list": "docs:read"}
+_WIDE = {"docs:open": "docs:read"}
 
 
 def claim_held(account: Any, claim: str) -> str:

@@ -112,7 +112,7 @@ def _document(file: Any) -> dict[str, str] | None:
 
 
 #: The application has the same names with the same rights (its ``artifact_accounts.QUESTIONS``).
-QUESTIONS: Mapping[str, Question] = {"google.docs.newest": Question("google", "docs:read", "docs:list", _newest_documents)}
+QUESTIONS: Mapping[str, Question] = {"google.docs.newest": Question("google", "docs:read", "docs:read", _newest_documents)}
 
 
 class ProjectPageDoor(ProjectAccountDoor):

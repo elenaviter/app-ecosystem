@@ -144,8 +144,8 @@ nobody is there to ask.
 
 - **What is read** is one of the questions in `services/project_page_questions.py`: `google.docs.newest` is the name, the
   address and the day of up to 20 documents. The page can't change it.
-- **What the account must allow at Google:** `docs:list`, which is names and days without contents. The project's right
-  stays `docs:read`. An account connected with the wide `docs:read` has it too; one connected with `docs:open` alone doesn't.
+- **What the account must allow at Google:** the wide `docs:read`; a list can't be had with `docs:open`. Google calls every
+  right that lists files restricted, so none is added for this.
 - **How often:** one person and one page 5 times in a minute and 20 in an hour, one project 300 times in an hour.
 - **A row is written before the provider is called,** also for a refusal: who opened which page. In it `access_id` is
   `page` and `client_id` is the person.
