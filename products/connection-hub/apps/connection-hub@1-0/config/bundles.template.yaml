@@ -55,6 +55,26 @@ bundles:
                 visibility: *default_visibility
               project_agent_launch_consent:
                 visibility: *default_visibility
+              project_account_loans_read:
+                visibility: *default_visibility
+              project_account_loans_mine:
+                visibility: *default_visibility
+              project_account_loan_uses:
+                visibility: *default_visibility
+              project_account_loan_open:
+                visibility: *default_visibility
+              project_account_question_read:
+                visibility: *default_visibility
+              project_account_switch_read:
+                visibility: *default_visibility
+              project_account_switch_choose:
+                visibility: *default_visibility
+              project_account_question_answer:
+                visibility: *default_visibility
+              project_account_loan_lower:
+                visibility: *default_visibility
+              project_account_loan_end:
+                visibility: *default_visibility
               delegated_access_update:
                 visibility: *default_visibility
               delegated_access_apply_profile:
@@ -166,6 +186,20 @@ bundles:
           bundle_id: "problem-board@1-0"
           operation: "project_agent_github_authorize"
           peer_proof_secret_ref: "project_membership.peer_proof_secret"
+      # Accounts a project may use: an owner or admin of a project lets its
+      # agents use an account of their own. The application is asked at each
+      # call, signed with the secret of `credential_release` above. A new right
+      # is offered by adding it to `rights`. Off by default.
+      project_accounts:
+        enabled: false
+        # Agents read a Google document through this app itself. Reading only.
+        read_documents: false
+        # The applications on this server that may ask whose account a call
+        # opens. None so far.
+        services: []
+        # What may be allowed and used so far, by the names of the catalog.
+        rights:
+        - "docs:read"
       # Deprecated (W374): the legacy block. It is still read, exactly as
       # before, but only when the descriptor has no `authorities` block; the
       # two are never mixed. New descriptors use `authorities` above.

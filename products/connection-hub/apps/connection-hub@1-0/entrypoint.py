@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Optional
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 from fastapi.responses import HTMLResponse, JSONResponse
 
@@ -227,6 +227,7 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.invocation_policy i
 )
 from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube import (
     RedisOAuthStateStore,
+    DelegatedToKdcubeClient,
     DelegatedToKdcubeStore,
     operations_for_user,
     peek_state_payload,
@@ -281,6 +282,9 @@ from .services.agent_launch_consent import (
     ROTATE_SHARED, OwnerCardsUnavailable, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
     launch_consent_store, launch_profile_change, launch_profile_within,
 )
+from .services import project_account_tools, project_accounts
+from .services.project_account_documents import GoogleDocumentTool
+from .services.project_account_use import switched_on
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -288,8 +292,10 @@ from .services.issuer_authorities import (
 from .services.project_invitation_binding import (
     descriptor_project_invitation_binding_resolver,
 )
+from connection_hub.authorities import AuthorityConfigError
 from .services.project_membership import (
     descriptor_agent_card_port,
+    credential_release_authority,
     descriptor_github_authorizer,
     descriptor_control_card_port,
     descriptor_project_authorization_port,
@@ -315,6 +321,11 @@ AGENT_GRANT_DEFAULT_TTL_SECONDS = 7 * 24 * 3600
 # POST adapters are explicit exemptions; bearer/internal callers are unaffected.
 CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "action_confirmation_decide",
+    "project_account_loan_open",
+    "project_account_loan_lower",
+    "project_account_loan_end",
+    "project_account_question_answer",
+    "project_account_switch_choose",
     "authenticators_remove",
     "authenticators_upsert",
     "authority_provider_set",
@@ -399,6 +410,14 @@ CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
     "action_confirmation_poll",
     # Read-only: the named person reads what they are asked to confirm.
     "action_confirmation_read",
+    # Read-only: the project's accounts for its owners and admins, and a person's own.
+    "project_account_loans_read",
+    "project_account_loans_mine",
+    "project_account_loan_uses",
+    "project_account_question_read",
+    "project_account_switch_read",
+    # Restricted to the configured services on this server.
+    "project_account_use",
     # Read-only, for the configured project host.
     "project_owner_github_link_state",
     # Restricted to the authenticated project host.
@@ -2379,6 +2398,148 @@ async def _automation_access_service(
     )
 
 
+def _project_accounts_config(entrypoint: Any) -> Any:
+    return project_accounts.ProjectAccountsConfig.read(_connections_config(entrypoint))
+
+
+def _project_account_authority(entrypoint: Any) -> tuple[str, str]:
+    """The application whose projects these are, and where the secret shared with it stands."""
+    try:
+        return credential_release_authority(entrypoint)
+    except AuthorityConfigError as exc:   # nothing is lent through a configuration that can't be read
+        LOGGER.warning("[connection-hub.project-accounts] no application: %s", exc.reason)
+        return "", ""
+
+
+def _project_account_stores(entrypoint: Any) -> tuple[Any, Any, Any]:
+    """The records, the questions and the trace of the configured application."""
+    tenant, project = _runtime_tenant_project(entrypoint)
+    place = {"pool": entrypoint.pg_pool, "tenant": tenant, "project": project}
+    application = _project_account_authority(entrypoint)[0] or "none"
+    return (project_accounts.PostgresProjectAccountLoans(application=application, **place),
+            project_accounts.PostgresProjectAccountQuestions(application=application, **place),
+            project_accounts.PostgresProjectAccountTrace(**place))
+
+
+def _project_account_switch(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return project_accounts.PostgresProjectAccountSwitch(pool=entrypoint.pg_pool, tenant=tenant, project=project)
+
+
+def _project_account_lender(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    application, secret_ref = _project_account_authority(entrypoint)
+
+    async def secret() -> str:
+        if not secret_ref:
+            return ""
+        return str(await _bundle_secret_value(entrypoint, secret_path=secret_ref,
+                                              trace_scope="project_membership.peer_proof", warn_missing=True) or "")
+
+    return project_accounts.LenderQuestion(application=application, secret=secret, tenant=tenant, project=project)
+
+
+def _project_accounts_for_people(entrypoint: Any) -> Any:
+    loans, questions, trace = _project_account_stores(entrypoint)
+    lender = _project_account_lender(entrypoint)
+    return project_accounts.ProjectAccounts(
+        loans=loans, questions=questions, trace=trace, lender=lender, tell=lender.tell,
+        accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject),
+        claim_of=project_accounts.claims_by_right(_connections_config(entrypoint)),
+        offered=_project_accounts_config(entrypoint).rights)
+
+
+def _project_account_door(entrypoint: Any) -> Any:
+    from connection_hub.delegated_credentials.live_grant import resolve_live_grant_composition
+    from connection_hub.invocation_policy.models import POLICY_ONCE
+
+    loans, _questions, trace = _project_account_stores(entrypoint)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    connections = _connections_config(entrypoint)
+
+    async def composition(access_id: str, client_id: str) -> Any:
+        redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+        return await resolve_live_grant_composition(
+            redis, tenant=tenant, project=project, access_id=access_id, expected_client_id=client_id,
+            project_families=_project_resource_families(connections))
+
+    async def asks_each_time(found: Any, right: str) -> bool:
+        places = {resource for resource, grants in found.control_card.resource_grants.items() if right in grants}
+        policies = _invocation_policy_service(entrypoint)
+        for card in (found.caller_card, found.control_card):
+            for policy in await policies.list_for_card(owner_subject=card.grantor_subject, access_id=card.access_id):
+                if policy.mode == POLICY_ONCE and policy.authority.resource in places:
+                    return True
+        return False
+
+    async def account(subject: str, _provider_id: str, account_id: str) -> Any:
+        return await _delegated_to_kdcube_store(entrypoint, subject).get_account(account_id)
+
+    return project_accounts.ProjectAccountDoor(
+        loans=loans, trace=trace, composition=composition, account=account, asks_each_time=asks_each_time,
+        chosen=lambda card: _project_account_choice(entrypoint, card),
+        lender_role=project_accounts.lender_role(_project_account_lender(entrypoint)),
+        claim_of=project_accounts.claims_by_right(connections), offered=_project_accounts_config(entrypoint).rights)
+
+
+async def _project_account_choice(entrypoint: Any, card: Any) -> Any:
+    return await _project_account_switch(entrypoint).chosen(card)
+
+
+async def _keep_project_account_no(entrypoint: Any, request: Any, owner: str, access_id: str, user_code: str) -> None:
+    """Before the agent that signs in with ``user_code`` takes over from the one of this Card: its owner's no goes over."""
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.device import (
+        get_device_grant_store,
+    )
+
+    found = await get_device_grant_store(request).read_user_code(user_code, attempt_key=f"board-launch:{owner}")
+    if found.status == "not_found":
+        return   # decided already, by the call that this one repeats, or never asked: the approval says which
+    client_id = str((found.request or {}).get("client_id") or "")
+    if found.status != "found" or not client_id:
+        raise RuntimeError("agent_sign_in_unreadable")
+    service = await _automation_access_service(entrypoint, request)
+    held = await service.held_card(grantor_subject=owner, access_id=access_id)
+    await _project_account_switch(entrypoint).keep_no(
+        owner=owner, earlier=held.card if held is not None else None, client_id=client_id)
+
+
+async def _keep_project_account_limit(entrypoint: Any, service: Any, user: Mapping[str, Any], access_id: str,
+                                      grants: Any) -> None:
+    """Before a Card is saved without the last right it had at a service of the project: its agent is switched off."""
+    if (getattr(entrypoint, "pg_pool", None) is None or not isinstance(grants, Mapping)
+            or not _project_accounts_config(entrypoint).enabled):
+        return
+    owner = str(user.get("user_id") or "").strip()
+    held = await service.held_card(grantor_subject=owner, access_id=access_id)
+    if held is not None and await _project_account_door(entrypoint).loses_a_service(
+            access_id=access_id, client_id=held.card.client_id, grants=grants):
+        await _project_account_switch(entrypoint).choose(owner=owner, client_id=held.card.client_id, on=False)
+
+
+def _project_account_tools(entrypoint: Any) -> Any:
+    """What an agent finds in its list of tools for the accounts its project may use; None while this is off."""
+    config = _project_accounts_config(entrypoint)
+    if getattr(entrypoint, "pg_pool", None) is None or not config.enabled or not config.read_documents:
+        return None
+    door, connections = _project_account_door(entrypoint), _connections_config(entrypoint)
+
+    def client_of(subject: str) -> Any:
+        return DelegatedToKdcubeClient.from_entrypoint(
+            entrypoint, user_id=subject, store=_delegated_to_kdcube_store(entrypoint, subject))
+
+    tools = (GoogleDocumentTool(door=door, client_of=client_of,
+                                claim_of=project_accounts.claims_by_right(connections)),)
+    return project_account_tools.ProjectAccountTools(
+        door=door, chosen=lambda card: _project_account_choice(entrypoint, card),
+        accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject), tools=tools)
+
+
+def _browser_session(entrypoint: Any) -> str:
+    routing = getattr(getattr(entrypoint, "comm_context", None), "routing", None)
+    return str(getattr(routing, "session_id", "") or "").strip()
+
+
 def _delegated_to_kdcube_operations(entrypoint: Any, platform_user_id: str) -> Any:
     async def _consent_granted_notifier(
         *, provider_id: str, connector_app_id: str, claims: list, account_id: str,
@@ -4256,12 +4417,46 @@ _SLOW_LISTING_MS = 1000.0
 _INVOCATION_POLICY_READ_LIMIT = 50
 
 
+def _project_of_listed(item: Mapping[str, Any]) -> str:
+    """The project of an agent's Card as the list shows it: only an application's Control names one."""
+    linked = item.get("control_card")
+    binding = linked.get("binding") if isinstance(linked, Mapping) else None
+    named = isinstance(binding, Mapping) and binding.get("issuer_kind") == "application"
+    return str(binding.get("issuer_ref") or "") if named else ""
+
+
+async def _with_project_account_switches(entrypoint: Any, listing: Dict[str, Any]) -> None:
+    """Each of the owner's agents with their choice about the project's accounts, while projects can use accounts."""
+    if (listing.get("ok") is not True or not _project_accounts_config(entrypoint).enabled
+            or getattr(entrypoint, "pg_pool", None) is None):
+        return
+    owner = str(listing.get("platform_user_id") or "").strip()
+    items = [item for item in listing.get("items") or [] if item.get("grantor_subject") == owner]
+    switch = _project_account_switch(entrypoint)
+    try:
+        chosen = await switch.chosen_of(owner=owner, cards=[
+            (str(item.get("client_id") or ""), str(item.get("access_id") or ""), _project_of_listed(item))
+            for item in items])
+        taken_out = await switch.took_agents_out(owner=owner)
+    except Exception as exc:  # noqa: BLE001 - the page then shows no switch instead of a wrong one
+        LOGGER.warning("[connection-hub.project-accounts] the switches can't be read: %s", type(exc).__name__)
+        return
+    listing["project_accounts"] = True
+    listing["project_accounts_taken_out"] = taken_out
+    for item in items:
+        if _project_of_listed(item) and item.get("source") != "control":
+            item["project_accounts_on"] = switched_on(
+                card_kind=str(item.get("card_kind") or ""), source=str(item.get("source") or ""),
+                chosen=chosen.get(item.get("access_id")))
+
+
 async def _delegated_access_listing(
     entrypoint: Any, request: Any, user: Mapping[str, Any], timer: Any, *, policies_omitted: bool = False
 ) -> Dict[str, Any]:
     service = await _automation_access_service(entrypoint, request)
     timer.lap("service")
     response = await service.list_access(user)
+    await _with_project_account_switches(entrypoint, response)
     if response.get("ok") is not True or policies_omitted:
         return response
     owner = str(response.get("platform_user_id") or "").strip()
@@ -4418,6 +4613,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             await launch_consent_store(self, *_runtime_tenant_project(self)).ensure_schema()
             if card_succession_store is not None:
                 await card_succession_store(self, *_runtime_tenant_project(self)).ensure_schema()
+            for store in (*_project_account_stores(self), _project_account_switch(self)):
+                await store.ensure_schema()
         authority_config = _delegated_authority_config(self)
         if authority_config.backend == AUTHORITY_BACKEND_POSTGRESQL:
             if pg_pool is None:
@@ -5455,6 +5652,144 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             raise OwnerCardsUnavailable("card_unreadable")   # a Card nobody can read now is not a missing one
         return answer.get("ok") is True and answer.get("allowed") is True
 
+    # Accounts a project may use (services/project_accounts.py). Each operation takes the person from the session.
+    async def _project_accounts(self, act: Any) -> Dict[str, Any]:
+        """``act(operations, owner)`` for a signed-in person, while this is switched on."""
+        if not _project_accounts_config(self).enabled:
+            return {"ok": False, "error": "project_accounts_off", "status": 403}
+        owner = _protected_lifecycle_actor(self)
+        if not owner:
+            return project_accounts.refused("project_account_requires_person")
+        if self.pg_pool is None:
+            return project_accounts.unavailable("project_accounts_unavailable")
+        return await project_accounts.answered(act(_project_accounts_for_people(self), owner))
+
+    @api(method="POST", alias="project_account_loans_read", route="operations",
+         **_api_visibility("project_account_loans_read"))
+    async def project_account_loans_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(
+            lambda accounts, owner: accounts.read(owner=owner, project_ref=str(asked.get("project_ref") or "")))
+
+    @api(method="POST", alias="project_account_loans_mine", route="operations",
+         **_api_visibility("project_account_loans_mine"))
+    async def project_account_loans_mine(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        return await self._project_accounts(lambda accounts, owner: accounts.mine(owner=owner))
+
+    @api(method="POST", alias="project_account_loan_uses", route="operations",
+         **_api_visibility("project_account_loan_uses"))
+    async def project_account_loan_uses(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                        **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.trace(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")))
+
+    @api(method="POST", alias="project_account_loan_open", route="operations", csrf=True,
+         **_api_visibility("project_account_loan_open"))
+    async def project_account_loan_open(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                        **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+
+        async def open_question(accounts: Any, owner: str) -> Dict[str, Any]:
+            kept = await accounts.open(owner=owner, session=_browser_session(self), wanted=asked.get("loans"),
+                                       project_ref=str(asked.get("project_ref") or ""))
+            tenant, project = _runtime_tenant_project(self)
+            page = (f"{public_base_url_from_hub_props(getattr(self, 'bundle_props', None) or {})}/api/integrations/bundles/"
+                    f"{quote(tenant, safe='')}/{quote(project, safe='')}/{quote(BUNDLE_ID, safe='')}/"
+                    f"{ACTION_CONFIRMATION_PAGE}")
+            return {"ok": True, "url": _append_query(page, {project_accounts.PAGE_PARAMETER: kept["question"]})}
+
+        return await self._project_accounts(open_question)
+
+    @api(method="POST", alias="project_account_question_read", route="operations",
+         **_api_visibility("project_account_question_read"))
+    async def project_account_question_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                            **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.question(
+            owner=owner, session=_browser_session(self), name=str(asked.get("question") or "")))
+
+    @api(method="POST", alias="project_account_question_answer", route="operations", csrf=True,
+         **_api_visibility("project_account_question_answer"))
+    async def project_account_question_answer(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                              **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.answer(
+            owner=owner, session=_browser_session(self), name=str(asked.get("question") or ""),
+            allow=asked.get("allow") is True))
+
+    @api(method="POST", alias="project_account_loan_lower", route="operations", csrf=True,
+         **_api_visibility("project_account_loan_lower"))
+    async def project_account_loan_lower(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.lower(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or ""),
+            rights=asked.get("rights")))
+
+    @api(method="POST", alias="project_account_loan_end", route="operations", csrf=True,
+         **_api_visibility("project_account_loan_end"))
+    async def project_account_loan_end(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                       **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.end(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")))
+
+    @api(method="POST", alias="project_account_switch_choose", route="operations", csrf=True,
+         **_api_visibility("project_account_switch_choose"))
+    async def project_account_switch_choose(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                            **kwargs: Any) -> Dict[str, Any]:
+        """One agent of this person (``client_id``), or all of theirs in a project (``project_ref``): in or out."""
+        asked = {**_payload(data, **kwargs)}
+        on, switch = asked.get("on"), _project_account_switch(self)
+        named = [name for name in ("client_id", "project_ref") if asked.get(name)]
+
+        async def choose(_accounts: Any, owner: str) -> Dict[str, Any]:
+            if (len(named) != 1 or type(on) is not bool or not isinstance(asked[named[0]], str)
+                    or len(asked[named[0]]) > 512):
+                return project_accounts.refused("project_account_switch_invalid")
+            save = switch.choose if named == ["client_id"] else switch.choose_for_project
+            await save(owner=owner, on=on, **{named[0]: asked[named[0]]})
+            return {"ok": True, "on": on}
+
+        return await self._project_accounts(choose)
+
+    @api(method="POST", alias="project_account_switch_read", route="operations",
+         **_api_visibility("project_account_switch_read"))
+    async def project_account_switch_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                          **kwargs: Any) -> Dict[str, Any]:
+        """For a person with an agent in the project: what it may use, who allowed it, and whether they left it in."""
+        project_ref = str(_payload(data, **kwargs).get("project_ref") or "")
+
+        async def read(accounts: Any, owner: str) -> Dict[str, Any]:
+            service = await _automation_access_service(self, request)
+            listed = await service.list_access(_platform_user_payload(self))
+            if not project_ref or not any(item.get("grantor_subject") == owner and _project_of_listed(item) == project_ref
+                                          for item in listed.get("items") or []):
+                return project_accounts.refused("project_account_no_agent_here")
+            return {"ok": True, "on": await _project_account_switch(self).of_project(owner=owner, project_ref=project_ref),
+                    "accounts": await accounts.for_agents_owner(project_ref=project_ref)}
+
+        return await self._project_accounts(read)
+
+    @api(method="POST", alias="project_account_use", route="operations")
+    async def project_account_use(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                  **kwargs: Any) -> Dict[str, Any]:
+        """For the configured services on this server: whose account a call opens, decided anew each time."""
+        if not _project_accounts_config(self).enabled or self.pg_pool is None:
+            return {"ok": False, "error": "project_accounts_off", "status": 403}
+        return await project_accounts.use_account(
+            _project_account_door(self), _project_accounts_config(self), _payload(data, **kwargs))
+
+    @cron(alias="project-account-trace-prune", cron_expression="17 3 * * *", timezone="UTC", span="system")
+    async def prune_project_account_trace(self) -> Dict[str, Any]:
+        """Once a day: drop what the trace has kept long enough."""
+        if self.pg_pool is None:
+            return {"ok": True, "dropped": 0}
+        return {"ok": True, "dropped": await _project_account_stores(self)[2].prune()}
+
     @api(method="POST", alias="project_agent_launch_authorize", route="operations")
     async def project_agent_launch_authorize(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
@@ -5619,6 +5954,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
             approve = functools.partial(
                 approve, **succeeds, claims=card_succession_store(self, *_runtime_tenant_project(self)))
+        # The Card of the agent this one replaces, also where the new one starts like any other. It gives nothing: it can
+        # only carry the owner's no.
+        earlier = payload.get("replaces_access_id", "") if succeeds is None else succeeds["predecessor_access_id"]
+        if not isinstance(earlier, str) or len(earlier) > 256:
+            return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
         owner, resource = payload["owner_subject"], payload["resource"]
         principal_ref = payload.get("actor_principal")
         if payload.get("delegated") is True:
@@ -5659,6 +5999,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             if profile.get("ok") is not True:
                 return profile
             grant_version, limit = "", {}
+        if earlier:
+            # Nobody approves the new Card by hand, so the owner's no to the old agent is written down for it first.
+            try:
+                await _keep_project_account_no(self, request, owner, earlier, payload["user_code"])
+            except Exception as exc:  # noqa: BLE001 - a choice that may be lost is no ground for a new Card
+                LOGGER.warning("[connection-hub.project-accounts] a no can't be kept: %s", type(exc).__name__)
+                return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
         response = await approve(
             request, owner=principal, board_bundle=provider.provider_bundle_id, resource=resource,
             catalog_version=str(profile.get("catalog_version") or ""),
@@ -6740,6 +7087,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             tenant=tenant,
             project=project,
             connections=_connections_config(self),
+            project_accounts=_project_account_tools(self),
         )
         return await build_delegated_mcp_gateway_app(
             request=request,
@@ -6778,6 +7126,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             tenant=tenant,
             project=project,
             connections=_connections_config(self),
+            project_accounts=_project_account_tools(self),
         )
         return await describe_delegated_gateway_access(
             request=request,
@@ -8529,6 +8878,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 if _publication is not None and _publication.changed:
                     # The Save would edit the older descriptor: the administrator reviews the new Control first.
                     return descriptor_control_changed_refusal(_publication)
+                try:
+                    await _keep_project_account_limit(self, access_service, user, _access_id_for_log,
+                                                      payload.get("resource_grants"))
+                except Exception as exc:  # noqa: BLE001 - a limit that can't be kept is not saved as if it were
+                    LOGGER.warning("[connection-hub.project-accounts] a limit was not kept: %s", type(exc).__name__)
+                    return project_accounts.unavailable("project_accounts_unavailable")
+
                 async def _owner_save() -> Any:
                     return await access_service.update_access(
                         user,
@@ -9764,6 +10120,17 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         provider_id = provider_id.strip()
 
         async def _remove() -> Dict[str, Any]:
+            # What projects may do with this account ends first. If that can't be said, the account stays; if the
+            # removal itself then fails, no project uses the account any more, which is the safe side.
+            if project_accounts is not None and getattr(self, "pg_pool", None) is not None:
+                try:
+                    await _project_account_stores(self)[0].end_account(
+                        lender_subject=platform_user_id, provider_id=provider_id, account_id=resolved_account_id,
+                        ended_by=platform_user_id)
+                except Exception as exc:  # noqa: BLE001 - its kind only
+                    LOGGER.warning("[connection-hub.delegated_to_kdcube] disconnect refused: projects' use not ended "
+                                   "account=%s: %s", resolved_account_id, type(exc).__name__)
+                    return {**refusal, "reason": "project_use_not_ended", "status": 503}
             # W578: with Card transactions on, the bindings and the account go
             # under ONE durable decision (a Card group, or the effects-only input
             # when no Card binds the account); None keeps this ordered path, only

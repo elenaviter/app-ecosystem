@@ -18,6 +18,8 @@ import { ConnectionEdgesPanel } from './features/identity/ConnectionEdgesPanel';
 import { clearIdentityError, loadConnectionEdges } from './features/identity/identitySlice';
 import { TelegramClaimPage } from './features/identity/TelegramClaimPage';
 import { ActionConfirmationPage, confirmationIdFromLocation } from './features/confirm/ActionConfirmationPage';
+import { ProjectAccountsPage } from './features/projectAccounts/ProjectAccountsPage';
+import { questionFromLocation } from './features/projectAccounts/projectAccountWords';
 import { AgentLaunchConsentPage } from './features/delegatedAccess/AgentLaunchConsentPage';
 import { TelegramMiniAppLinkPanel } from './features/identity/TelegramMiniAppLinkPanel';
 import { DelegatedToKdcubePanel } from './features/delegatedToKdcube/DelegatedToKdcubePanel';
@@ -113,6 +115,8 @@ export default function App() {
   const [claimChallengeId] = useState(claimChallengeFromLocation);
   // W1874: ?confirm=<id> is one action a service asks the signed-in person to confirm; the page shows it alone.
   const [confirmationId] = useState(confirmationIdFromLocation);
+  // One question of a project's services page: may the team use these accounts of mine? The page shows it alone.
+  const [accountsQuestion] = useState(() => questionFromLocation());
   const [launchConsentProject, setLaunchConsentProject] = useState(
     () => new URLSearchParams(window.location.search).get('agent_launch_project') || '',
   );
@@ -506,6 +510,9 @@ export default function App() {
 
   if (confirmationId) {
     return <ActionConfirmationPage confirmationId={confirmationId} />;
+  }
+  if (accountsQuestion) {
+    return <ProjectAccountsPage question={accountsQuestion} />;
   }
   if (isProjectRef(launchConsentProject)) {
     return <AgentLaunchConsentPage key={launchConsentProject} projectRef={launchConsentProject}

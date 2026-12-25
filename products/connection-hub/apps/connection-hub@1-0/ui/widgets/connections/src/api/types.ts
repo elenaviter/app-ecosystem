@@ -301,6 +301,8 @@ export interface ProjectAgentCardGetResult {
 }
 
 export interface DelegatedAccessRecord {
+  /** Whether this agent uses the project's accounts, as the server decides it; only on a Card that has the switch. */
+  project_accounts_on?: boolean;
   access_id: string;
   /** Set when this Card was opened through the project path, not the owner's list (W319). */
   project_agent_card?: ProjectAgentCardAccess;
@@ -520,6 +522,10 @@ export interface DelegatedAccessListResult {
   grant_options?: DelegatedAccessGrantOption[];
   resources?: DelegatedAccessResourceOption[];
   items?: DelegatedAccessRecord[];
+  /** Projects can use accounts of their owners and admins here, so an agent's Card shows its switch for it. */
+  project_accounts?: boolean;
+  /** This person took all their agents out of some project, so a new agent's approval starts with the switch off. */
+  project_accounts_taken_out?: boolean;
   error?: string;
   message?: string;
 }

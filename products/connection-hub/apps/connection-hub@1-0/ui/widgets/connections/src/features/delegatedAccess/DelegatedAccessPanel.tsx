@@ -17,6 +17,9 @@ import { subscribeConnectionHubEvents } from '../../api/dataBus';
 import { DelegatedResourceCatalog, operationRows } from './DelegatedResourceCatalog';
 import { AgentCardConsentReview } from './AgentCardConsentReview';
 import { agentJoin, agentMay } from './agentJoin';
+import { projectAccountsOn, startsOn } from '../projectAccounts/cardSwitch';
+import { chooseProjectAccounts } from '../projectAccounts/chooseProjectAccounts';
+import { ProjectAccountsSwitch } from '../projectAccounts/ProjectAccountsSwitch';
 import { decisionProblem } from './consentProblem';
 import {
   agentCardConsentRequest,
@@ -1334,6 +1337,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
 } = {}) {
   const dispatch = useAppDispatch();
   const platformUserId = useAppSelector((s) => s.identity.platformUserId || s.delegatedAccess.platformUserId);
+  const projectAccounts = useAppSelector((s) => s.delegatedAccess.projectAccounts);
+  const projectAccountsTakenOut = useAppSelector((s) => s.delegatedAccess.projectAccountsTakenOut);
   const {
     items,
     focusedCard,
@@ -1554,6 +1559,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const [editLabel, setEditLabel] = useState('');
   const [editCompositionMode, setEditCompositionMode] = useState<'and' | 'or'>('and');
   const [editConversationTargets, setEditConversationTargets] = useState<string[]>([]);
+  // In the editor and at the first approval: null until the person chose it themselves.
+  const [editProjectAccounts, setEditProjectAccounts] = useState<boolean | null>(null);
+  const [createProjectAccounts, setCreateProjectAccounts] = useState<boolean | null>(null);
   const [editAgentCapabilities, setEditAgentCapabilities] = useState<Record<string, string[]>>({});
   const [editActionError, setEditActionError] = useState('');
   const [editSaveNotice, setEditSaveNotice] = useState('');
@@ -1633,6 +1641,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             : (draft.selection.named_service_operations || {}),
         );
         setCreateAccountScope(draft.selection.account_scope || {});
+        setCreateProjectAccounts(null);
         setCreateCatalogRows(draft.selection.catalog_row_by_resource || {});
         setOpenResources((current) => ({
           ...current,
@@ -2021,6 +2030,20 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       return [resource, (resourceOperations[resource] || []).filter((operation) => !managed.has(operation))];
     }),
   );
+  // An agent's first approval shows the switch for the project's accounts; a computer's own sign-in has none.
+  const offersProjectAccounts = projectAccounts && Boolean(oauthDraft?.device_authorization)
+    && machineJoinName(oauthDraft!, resourceGrants, resourceOperations) === null
+    && !sameSet(oauthDraft!.oauth.requested_scopes || [], [MACHINE_PROFILE_SCOPE]);
+  const newProjectAccounts = () => {
+    if (createProjectAccounts !== null || !oauthDraft) return createProjectAccounts ?? true;
+    const before = items.find((item) => item.client_id === oauthDraft.client.client_id && projectAccountsOn(item) !== undefined);
+    if (before ? !projectAccountsOn(before) : projectAccountsTakenOut) return false;
+    const managed = new Set(createResources.flatMap((option) => (option.operations || [])
+      .filter((operation) => operation.managed).map((operation) => `${option.resource}\n${operation.name}`)));
+    return startsOn(Object.fromEntries(Object.entries(oauthDraft.selection.resource_operations || {})
+      .map(([resource, operations]) => [resource, (operations || []).filter((name) => !managed.has(`${resource}\n${name}`))])),
+    operationsToSave());
+  };
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -2072,6 +2095,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         setOAuthDraftAttempt((n) => n + 1);
       };
       try {
+        if (offersProjectAccounts) await chooseProjectAccounts(oauthDraft.client.client_id, newProjectAccounts());
         const result = await approveOAuthConsent({
           draftId: oauthDraft.draft_id,
           label: label.trim() || oauthDraft.selection.label || 'Connected client',
@@ -2643,6 +2667,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     editLabel,
     editCompositionMode,
     editConversationTargets,
+    editProjectAccounts,
     editAgentCapabilities,
     editAddedResources,
     editRemovedResources,
@@ -2715,6 +2740,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         : item.composition_mode === 'or' ? 'or' : 'and',
     );
     setEditConversationTargets(cardConversationTargets(item.properties));
+    setEditProjectAccounts(null);
     setEditAgentCapabilities(agentCapabilitySelectionMap(
       item.source === 'control' && isAgentDescriptorControl(item.properties)
         ? cardAgentCapabilityDefaults(item.properties)
@@ -3458,6 +3484,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     setEditLabel('');
     setEditCompositionMode('and');
     setEditConversationTargets([]);
+    setEditProjectAccounts(null);
     setEditAgentCapabilities({});
     setEditActionError('');
     setEditSaveNotice('');
@@ -3587,6 +3614,15 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
    *  for removal, plus the ones being added. */
   const editResourceKeys = (item: DelegatedAccessRecord): string[] =>
     editedResourceKeys(Object.keys(item.resource_grants || {}), editAddedResources, editRemovedResources);
+
+  /** The switch for the project's accounts, as Save would leave it. Who cuts the Card down switches it off with that, as at
+   *  the first approval, unless they set it themselves. */
+  const editedProjectAccounts = (item: DelegatedAccessRecord): boolean => {
+    if (editProjectAccounts !== null) return editProjectAccounts;
+    const kept = new Set(editResourceKeys(item));
+    return projectAccountsOn(item) === true && startsOn(seedEditResourceOperations(defaultsSeedRecord(item)),
+      Object.fromEntries(Object.entries(editResourceOperations).filter(([resource]) => kept.has(resource))));
+  };
 
   /** The operations the card already grants on a resource. An added resource
    *  grants none yet, whatever equal names other resources carry. */
@@ -4023,11 +4059,24 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             : updated?.message || `Save was not applied: ${updated?.error || 'request refused'}`);
       return;
     }
+    // The switch for the project's accounts stands beside the Card, so it is saved by a request of its own.
+    const switched = projectAccountsOn(item) !== undefined
+      && (editProjectAccounts !== null || editedProjectAccounts(item) !== projectAccountsOn(item));
+    if (switched) {
+      try {
+        await chooseProjectAccounts(item.client_id || '', editedProjectAccounts(item));
+      } catch {
+        setEditActionError(`${isNothingToSave(updated) ? '' : 'The Card is saved. '}"Accounts of the project" is not changed. Try again.`);
+        return;
+      }
+    }
     if (isNothingToSave(updated)) {
       // W755 (operator diagram, 2026-10-11): "identical ──► ok "nothing to save" (no new revision)". The editor
       // stays open on the same draft and the same revision.
-      setEditSaveNotice(NOTHING_TO_SAVE_MESSAGE);
-      return;
+      if (!switched) {
+        setEditSaveNotice(NOTHING_TO_SAVE_MESSAGE);
+        return;
+      }
     }
     clearEditState();
     void dispatch(loadDelegatedAccess());
@@ -5947,6 +5996,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         />
       : null
   );
+  const renderProjectAccounts = (item: DelegatedAccessRecord) => (projectAccountsOn(item) !== undefined
+    ? <ProjectAccountsSwitch on={editedProjectAccounts(item)} onChange={setEditProjectAccounts} /> : null);
   // The workbench: the rail on the left lists every matched card and marks the
   // one being edited; the editor on the right is that card alone, with its
   // Save and Cancel pinned at the viewport bottom while it is in view.
@@ -6259,6 +6310,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             </label>
           ) : null}
           {renderConversationTargetPicker()}
+          {renderProjectAccounts(record)}
           {!showingEffective && controlCappedTools.length ? (
             <div className="notice warning control-cap-warning" role="status">
               <strong>
@@ -6656,6 +6708,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
                         </label>
                       ) : null}
                       {editing ? renderConversationTargetPicker() : null}
+                      {editing ? renderProjectAccounts(item) : null}
                       {item.resource_grants && Object.keys(item.resource_grants).length ? (
                         editing ? renderEditResourceSections(item) : null
                       ) : null}
@@ -6999,6 +7052,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   // A save can add rights by itself: a service reached through another one brings that one's rights along.
   const agentPage = agent && (accessCards !== 'loaded'
     || (agentService && sameSet(Object.keys(effectiveResourceGrants), [agent.resource]))) ? agent : null;
+  const projectAccountsChoice = offersProjectAccounts ? (
+    <ProjectAccountsSwitch on={newProjectAccounts()} disabled={oauthDecisionBusy} onChange={setCreateProjectAccounts} />
+  ) : null;
   // A disabled Approve says what it waits for: the decision in flight, the access-cards list, or the application list
   // it is checked against.
   const approveWaitLine = composeApproveWaitLine({
@@ -7069,6 +7125,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           toggleCreateAccount,
           oauthDraft ? 'this connection' : 'this credential',
         )}
+        {agentPage ? null : projectAccountsChoice}
         {!oauthDraft ? (
           <label className="form-field">
             <span className="form-label">Credential lifetime</span>
@@ -7194,6 +7251,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             </ul>
           </div>
         ) : null}
+        {projectAccountsChoice}
         {may.length ? <span ref={answers.end} aria-hidden="true" /> : null}
         <div className="form-actions form-actions--sticky" ref={answers.row}>
           {answerNotes}
