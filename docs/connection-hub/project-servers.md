@@ -17,6 +17,9 @@ Before the yes the page names the server's address and every tool, and says: *Wh
 sign-in. What they send goes to this server.* A tool that changed since their last yes is marked there, with what the
 server says about it now.
 
+**What the server's person said last is the limit.** A new yes replaces the one before, and what they take out themselves
+needs a new yes to come back. Another owner or admin sets the tools only within that limit, and never changes it.
+
 ## Which servers
 
 - Over `https` and at a public address only, also when `remote_mcp.outbound` allows more for a person's own use. The

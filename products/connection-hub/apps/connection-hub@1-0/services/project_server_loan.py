@@ -87,10 +87,10 @@ class PostgresProjectServerLoans:
 
     async def allow(self, *, project_ref: str, lender_subject: str, connector_id: str, incarnation: str,
                     lender_term: str, tools: Any, expected_revision: int = 0) -> dict[str, Any]:
-        """The lender's own yes: opens the record, or widens and sets the open one.
+        """The lender's own yes: opens the record, or sets the open one.
 
-        ``expected_revision`` is the revision the lender saw, 0 when none was open. What they allowed before stays
-        allowed, a tool in its newest version only; what counts now is exactly what this yes names.
+        ``expected_revision`` is the revision the lender saw, 0 when none was open. The yes replaces what they allowed
+        before: exactly what it names is allowed, and counts now.
         """
         wanted = checked_tools(tools)
         if not wanted:
@@ -120,20 +120,19 @@ class PostgresProjectServerLoans:
                                tools_allowed, tools, changed_by, application, lender_term)
                         VALUES ($1,$2,$3,$4,$5,($6::text)::jsonb,($6::text)::jsonb,$3,$7,$8) RETURNING *""",
                     uuid.uuid4().hex, *key, incarnation, json.dumps(wanted), self._application, lender_term))
-            # another sign-in or address: what was said about the one before doesn't count for it
-            before = _tools(row["tools_allowed"]) if row["incarnation"] == incarnation else {}
-            allowed = {**before, **wanted}
-            if len(allowed) > MAX_TOOLS:   # tools the server had once make room for those it has
-                allowed = wanted
             return _view(await connection.fetchrow(
-                f"""UPDATE {self._table} SET incarnation=$2, tools_allowed=($3::text)::jsonb, tools=($4::text)::jsonb,
-                           revision=revision+1, changed_at=NOW(), changed_by=$5, lender_term=$6
+                f"""UPDATE {self._table} SET incarnation=$2, tools_allowed=($3::text)::jsonb, tools=($3::text)::jsonb,
+                           revision=revision+1, changed_at=NOW(), changed_by=$4, lender_term=$5
                     WHERE loan_id=$1 RETURNING *""",
-                row["loan_id"], incarnation, json.dumps(allowed), json.dumps(wanted), key[1], lender_term))
+                row["loan_id"], incarnation, json.dumps(wanted), key[1], lender_term))
 
     async def set_tools(self, *, project_ref: str, loan_id: str, tools: Any, changed_by: str,
                         expected_revision: int) -> dict[str, Any]:
-        """Set what counts now, within what the lender allowed. More than that needs the lender's own yes."""
+        """Set what counts now, within what the lender allowed. More than that needs the lender's own yes.
+
+        The lender's own change is also the new limit, so nobody else brings back what they took out. It is written
+        even when it changes nothing now: somebody else may have lowered it before them.
+        """
         wanted = checked_tools(tools)
         _text(changed_by, "changed_by_invalid")
         async with self._pool.acquire() as connection, connection.transaction():
@@ -146,9 +145,11 @@ class PostgresProjectServerLoans:
                 raise ProjectAccountLoanError("project_account_revision_conflict")
             if not wanted.items() <= _tools(row["tools_allowed"]).items():
                 raise ProjectAccountLoanError("lender_must_allow")
+            allowed = wanted if changed_by == row["lender_subject"] else _tools(row["tools_allowed"])
             return _view(await connection.fetchrow(
-                f"""UPDATE {self._table} SET tools=($2::text)::jsonb, revision=revision+1, changed_at=NOW(),
-                           changed_by=$3 WHERE loan_id=$1 RETURNING *""", loan_id, json.dumps(wanted), changed_by))
+                f"""UPDATE {self._table} SET tools=($2::text)::jsonb, tools_allowed=($3::text)::jsonb,
+                           revision=revision+1, changed_at=NOW(), changed_by=$4
+                    WHERE loan_id=$1 RETURNING *""", loan_id, json.dumps(wanted), json.dumps(allowed), changed_by))
 
     async def end(self, *, project_ref: str, loan_id: str, ended_by: str, reason: str) -> dict[str, Any]:
         """End one record. Ended already: the first end stays as it is."""

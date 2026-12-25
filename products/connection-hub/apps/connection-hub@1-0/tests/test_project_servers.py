@@ -573,10 +573,11 @@ def test_the_record(run):
         await refuses("project_account_revision_conflict", records.allow(project_ref=LIBRARY, tools={"search": D1}, **LOAN), wrong)
         again = await records.allow(project_ref=LIBRARY, tools={"search": D2}, expected_revision=1, **LOAN)
         assert again["loan_id"] == first["loan_id"] and again["tools"] == {"search": D2}
-        assert again["tools_allowed"] == {"Add note": D1, "search": D2}   # the older version counts no more
+        assert again["tools_allowed"] == {"search": D2}   # what an earlier yes named is over
         change = dict(project_ref=LIBRARY, loan_id=first["loan_id"], changed_by="ben", expected_revision=2)
-        await refuses("lender_must_allow", records.set_tools(tools={"search": D1}, **change), wrong)
-        assert (await records.set_tools(tools={"Add note": D1}, **change))["tools"] == {"Add note": D1}
+        for more in ({"search": D1}, {"search": D2, "Add note": D1}):
+            await refuses("lender_must_allow", records.set_tools(tools=more, **change), wrong)
+        assert (await records.set_tools(tools={}, **change))["tools"] == {}
         # after a new sign-in only what this yes names was ever allowed
         new = await records.allow(project_ref=LIBRARY, tools={"search": D2}, expected_revision=3, **{**LOAN, "incarnation": "second"})
         assert new["tools_allowed"] == {"search": D2}
@@ -590,6 +591,34 @@ def test_the_record(run):
         assert ended["ended_at"] and ended["end_reason"] == accounts_loan.END_ACCOUNT
         await refuses("project_account_loan_ended", records.set_tools(tools={}, **{**change, "expected_revision": 5}), wrong)
         assert await records.open_in_project(LIBRARY) == [] == await records.open_of_lender("ana")
+    run(test)
+
+
+def test_what_the_lender_said_last_is_the_limit_for_everybody_else(run):
+    both, one = {"search": D1, "Add note": D1}, {"search": D1}
+
+    async def test(records, _where):
+        async def set_by(who, tools):
+            nonlocal now
+            now = await records.set_tools(project_ref=LIBRARY, loan_id=now["loan_id"], tools=tools, changed_by=who,
+                                          expected_revision=now["revision"])
+            return now["tools"], now["tools_allowed"]
+
+        async def may_not(who, tools):
+            await refuses("lender_must_allow", set_by(who, tools), accounts_loan.ProjectAccountLoanError)
+
+        now = await records.allow(project_ref=LIBRARY, tools=both, **LOAN)
+        assert await set_by("ben", {}) == ({}, both) and await set_by("ben", both) == (both, both)   # within the yes
+        assert await set_by("ana", one) == (one, one)
+        await may_not("ben", both)
+        await may_not("ana", both)   # more than before is a new yes, for its lender too
+        now = await records.allow(project_ref=LIBRARY, tools=both, expected_revision=now["revision"], **LOAN)
+        assert await set_by("ben", {}) == ({}, both)
+        assert await set_by("ana", {}) == ({}, {})   # off already, and her word still counts
+        await may_not("ben", one)
+        now = await records.allow(project_ref=LIBRARY, tools=both, expected_revision=now["revision"], **LOAN)
+        now = await records.allow(project_ref=LIBRARY, tools=one, expected_revision=now["revision"], **LOAN)
+        await may_not("ben", both)
     run(test)
 
 
