@@ -84,7 +84,9 @@ class Loans:
         self.rows = {}
 
     async def allow(self, *, tools, expected_revision, **row):
-        loan_id = f"{len(self.rows) + 1:032x}"
+        key = ("project_ref", "lender_subject", "connector_id")   # one open record for each, as in the database
+        held = [one for one in self.rows.values() if not one["ended_at"] and all(one[name] == row[name] for name in key)]
+        loan_id = held[0]["loan_id"] if held else f"{len(self.rows) + 1:032x}"
         self.rows[loan_id] = {**row, "loan_id": loan_id, "tools": tools, "tools_allowed": tools, "ended_at": None,
                               "revision": 1}
         return self.rows[loan_id]
@@ -465,7 +467,7 @@ def test_who_may_lend_and_what_a_yes_needs(world):
         world.projects = {LIBRARY}
         await world.people.open(owner="ana", **ask)
         seen = await world.people.question(owner="ana", session="s", name="q")
-        assert seen["server"] == {"name": "Our notes", "endpoint": "https://notes.example/mcp", "tools": ["Add_note", "search"]}
+        assert seen["server"] == {"name": "Our notes", "endpoint": "https://notes.example/mcp", "tools": ["Add_note", "search"], "changed": {}}
         await refuses("project_account_question_gone", world.people.answer(owner="ana", session="other", name="q", allow=True))
         assert (await world.people.answer(owner="ana", session="s", name="q", allow=False))["allowed"] is False
         assert not world.records.rows and not world.told
@@ -503,17 +505,22 @@ def test_a_version_the_server_offers_now_is_the_one_a_person_allows(world):
     """Looked at again after a change: the Hub holds the new version beside the one accepted before."""
     async def body():
         first = await world.add()
-        world.server.offered["search"]["description"] = "search it better"
+        await world.lend(first, names=("search",))
+        world.server.offered["search"]["description"] = "search it \u202ebetter"
         now = await world.servers.refresh(owner_subject="ana", connector_id=first.connector_id, expected_revision=first.revision)
         new = next(tool for tool in now.pending_tools if tool.name == "search")
         old = next(tool for tool in now.tools if tool.name == "search")
         ask = dict(owner="ana", session="s", project_ref=LIBRARY, connector_id=first.connector_id)
         await refuses("project_server_tool_changed", world.people.open(tools={"search": old.descriptor_digest}, **ask))
-        await world.people.open(tools={"search": new.descriptor_digest}, **ask)
+        added = next(tool for tool in now.pending_tools if tool.name == "Add_note")
+        await world.people.open(tools={"search": new.descriptor_digest, "Add_note": added.descriptor_digest}, **ask)
+        # the page marks what changed since the last yes, with what the server says now; a tool that is only new is not marked
+        seen = await world.people.question(owner="ana", session="s", name="q")
+        assert seen["server"]["changed"] == {"search": "search it better"}
         await world.people.answer(owner="ana", session="s", name="q", allow=True)
         [shown] = (await world.people.read(owner="ana", project_ref=LIBRARY))["loans"]
         assert shown["changed"] == []
-        assert (await world.listed())[1]["search"].description == "search it better"
+        assert (await world.listed())[1]["search"].description == "search it \u202ebetter"
     go(body())
 
 

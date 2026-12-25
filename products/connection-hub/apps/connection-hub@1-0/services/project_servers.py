@@ -133,13 +133,16 @@ class ProjectServers:
         connector = await self._own(owner, connector_id, set(wanted.values()))
         if any(_tools_of(connector).get(name) != digest for name, digest in wanted.items()):
             raise ProjectAccountRefused("project_server_tool_changed")
-        before = next((loan for loan in await self._loans.open_in_project(project_ref)
-                       if (loan["lender_subject"], loan["connector_id"]) == (owner, connector.connector_id)), None)
+        before = await self._lent_now(project_ref, owner, connector.connector_id)
         name = await self._questions.ask(project_ref=project_ref, owner_subject=owner, session=session, accounts=[{
             "provider_id": PROVIDER, "account_id": connector.connector_id, "incarnation": incarnation_of(connector),
             "rights": [f"{_TOOL}{digest}" for digest in wanted.values()],
             "expected_revision": before["revision"] if before else 0}])
         return {"ok": True, "question": name}
+
+    async def _lent_now(self, project_ref: str, owner: str, connector_id: str) -> Mapping[str, Any] | None:
+        return next((loan for loan in await self._loans.open_in_project(project_ref)
+                     if (loan["lender_subject"], loan["connector_id"]) == (owner, connector_id)), None)
 
     async def _asked(self, owner: str, asked: Mapping[str, Any]) -> tuple[Any, dict[str, str], Mapping[str, Any]]:
         """The question's server as it is now, with the tools by name. A tool changed since then is a refusal."""
@@ -159,8 +162,12 @@ class ProjectServers:
             raise ProjectAccountRefused("project_account_question_gone")
         role = await self._may_allow(asked["project_ref"], owner, for_page=True)
         connector, tools, _row = await self._asked(owner, asked)
+        before = await self._lent_now(asked["project_ref"], owner, connector.connector_id)
+        allowed = before["tools_allowed"] if before else {}
+        changed = {tool.name: _shown(tool.description) for tool in _offered(connector)
+                   if tool.name in tools and allowed.get(tool.name, tools[tool.name]) != tools[tool.name]}
         return {"ok": True, "project_title": role["project_title"],
-                "server": {"name": connector.label, "endpoint": connector.endpoint, "tools": sorted(tools)}}
+                "server": {"name": connector.label, "endpoint": connector.endpoint, "tools": sorted(tools), "changed": changed}}
 
     async def answer(self, *, owner: str, session: str, name: str, allow: bool) -> dict[str, Any]:
         """The one answer. A yes checks everything again."""
@@ -249,6 +256,11 @@ class ProjectServers:
 
 def _tools_of(connector: Any) -> dict[str, str]:
     return {tool.name: tool.descriptor_digest for tool in _offered(connector)}
+
+
+def _shown(words: str) -> str:
+    """A server's own words on this app's page: what can't be seen is left out, so nothing in them reads as something else."""
+    return "".join(one for one in words if one.isprintable() or one == "\n").strip()[:2000]
 
 
 def _offered(connector: Any) -> tuple[Any, ...]:

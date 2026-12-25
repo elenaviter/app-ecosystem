@@ -14,7 +14,8 @@ changes any of them, the tool is gone from the agents' lists and refused until t
 is never allowed by itself. Nothing says whether a tool only reads, so every tool counts as one that can change things.
 
 Before the yes the page names the server's address and every tool, and says: *What agents do there happens under your
-sign-in. What they send goes to this server.*
+sign-in. What they send goes to this server.* A tool that changed since their last yes is marked there, with what the
+server says about it now.
 
 ## Which servers
 
