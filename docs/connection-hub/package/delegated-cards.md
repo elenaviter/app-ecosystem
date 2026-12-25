@@ -1749,12 +1749,17 @@ authorization_profiles:
   worker:
     scope: work:profile:worker
     label: Project Board worker
+    kind: agent
     operations: [worker.publish, worker.heartbeat]
   coordinator:
     scope: work:profile:coordinator
     label: Project Board coordinator
+    kind: agent
     operations: ["*"]
 ```
+
+`kind` is optional: `machine` or `agent`, what the profile is for. The page after a device approval uses it to say what
+was connected. It is only a word there: no right depends on it, and it is in no digest, so declaring it changes no Card. Any other word is left out.
 
 The profile scope selects a proposal; it is not Card authority. Connection Hub
 expands the profile against that resource's active operation catalog, derives
