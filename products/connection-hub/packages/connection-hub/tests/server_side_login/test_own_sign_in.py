@@ -398,3 +398,21 @@ async def test_the_flow_offers_the_reset_and_names_its_providers():
         await flow.confirm_password_reset("person@example.test", "111111", "a new long password")
     assert wrong.value.reason == "code_rejected"
     assert flow.identity_providers == ("Google",)
+
+
+async def test_a_first_sign_in_that_needs_profile_details_says_which():
+    flow, idp, *_ = _flow({
+        "InitiateAuth": [{"ChallengeName": "NEW_PASSWORD_REQUIRED", "Session": "s1",
+                          "ChallengeParameters": {"requiredAttributes": '["userAttributes.name"]'}}],
+        "RespondToAuthChallenge": [TOKENS],
+    })
+    step, binding = await _start(flow)
+    step = await flow.password_sign_in(step.state, "person@example.test", "temp", attempt_binding=binding)
+    assert step.public["required_attributes"] == ["name"]
+    with pytest.raises(PasswordRejected) as missing:
+        await flow.password_answer(step.state, {"new_password": "a new long password"}, attempt_binding=binding)
+    assert missing.value.reason == "attributes_required" and missing.value.detail == "name"
+    await flow.password_answer(missing.value.state, {"new_password": "a new long password", "attributes": {"name": "Ann"}},
+                               attempt_binding=binding)
+    responses = idp.calls[-1][1]["ChallengeResponses"]
+    assert responses["userAttributes.name"] == "Ann" and responses["NEW_PASSWORD"] == "a new long password"
