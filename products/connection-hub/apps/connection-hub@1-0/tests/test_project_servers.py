@@ -85,7 +85,7 @@ class Loans:
     """The record's own rules are tried against PostgreSQL below."""
 
     def __init__(self):
-        self.rows = {}
+        self.rows, self.kept, self.away = {}, [], False
 
     async def allow(self, *, tools, expected_revision, **row):
         key = ("project_ref", "lender_subject", "connector_id")   # one open record for each, as in the database
@@ -105,6 +105,12 @@ class Loans:
 
     async def open_in_project(self, project_ref):
         return [row for row in self.rows.values() if row["project_ref"] == project_ref and not row["ended_at"]]
+
+    async def sign_in_refused(self, *, loan_id, incarnation, refused):
+        self.kept.append(refused)
+        if self.away:
+            raise ConnectionError("db.example")
+        self.rows[loan_id]["sign_in_refused_at"] = "now" if refused else None
 
     async def end(self, *, loan_id, reason, **_):
         self.rows[loan_id].update(ended_at="now", end_reason=reason)
@@ -415,6 +421,35 @@ def test_a_sign_in_the_server_no_longer_takes_is_said_as_that(world, ended, at):
     go(body())
 
 
+@pytest.mark.parametrize("at", ["its list", "the call"])
+def test_the_projects_page_says_when_the_server_no_longer_takes_the_sign_in(world, at):
+    async def body():
+        async def row():
+            [one] = (await world.people.read(owner="ana", project_ref=LIBRARY))["loans"]
+            return one["state"], one["sign_in_refused"]
+        await world.lend(names=("search",))
+        tool = (await world.listed())[1]["search"]
+        await world.call(tool)
+        assert await row() == ("active", False) and world.records.kept == [], "an ordinary call writes nothing"
+        ended = RemoteMcpConnectionError("mcp_authorization_rejected", "no")
+        world.server.no_list, world.server.answer = (ended, {}) if at == "its list" else (None, ended)
+        if at == "its list":
+            for _ in range(3):
+                assert (await world.listed())[1] == {}
+        else:
+            await world.call(tool)
+        assert await row() == ("sign_in_needed", True) and world.records.kept == [True], "written once"
+        world.server.no_list, world.server.answer = RemoteMcpConnectionError("mcp_unavailable", "away"), {}
+        await world.listed()
+        assert await row() == ("sign_in_needed", True), "a server that is away says nothing about the sign-in"
+        world.server.no_list = None
+        await world.listed()
+        assert await row() == ("active", False)
+        world.records.away, world.server.no_list = True, ended
+        assert (await world.listed())[1] == {}, "a record that can't be written changes nothing for the agent"
+    go(body())
+
+
 def test_a_slow_server_costs_only_itself(world):
     async def body():
         await world.lend(names=("search",))
@@ -627,6 +662,26 @@ def test_the_record(run):
         assert ended["ended_at"] and ended["end_reason"] == accounts_loan.END_ACCOUNT
         await refuses("project_account_loan_ended", records.set_tools(tools={}, **{**change, "expected_revision": 5}), wrong)
         assert await records.open_in_project(LIBRARY) == [] == await records.open_of_lender("ana")
+    run(test)
+
+
+def test_the_record_keeps_whether_the_server_takes_the_sign_in(run):
+    async def test(records, where):
+        loan = await records.allow(project_ref=LIBRARY, tools={"search": D1}, **LOAN)
+        assert loan["sign_in_refused_at"] is None
+
+        async def after(refused, incarnation="first", by=records):
+            await by.sign_in_refused(loan_id=loan["loan_id"], incarnation=incarnation, refused=refused)
+            return await records.read(project_ref=LIBRARY, loan_id=loan["loan_id"])
+        assert (await after(True, "another sign-in"))["sign_in_refused_at"] is None
+        assert (await after(True, by=loans.PostgresProjectServerLoans(**where, application="another")))["sign_in_refused_at"] is None
+        first = await after(True)
+        assert first["sign_in_refused_at"] and first["revision"] == loan["revision"]
+        assert (await after(True))["sign_in_refused_at"] == first["sign_in_refused_at"], "since when, not when last"
+        assert (await after(False))["sign_in_refused_at"] is None
+        await after(True)
+        again = await records.allow(project_ref=LIBRARY, tools={"search": D1}, expected_revision=1, **LOAN)
+        assert again["sign_in_refused_at"] is None
     run(test)
 
 

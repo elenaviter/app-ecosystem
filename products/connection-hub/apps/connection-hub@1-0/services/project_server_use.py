@@ -15,7 +15,9 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import quote, urlsplit
@@ -28,6 +30,8 @@ from connection_hub.remote_mcp.models import AUTH_NONE, CONNECTOR_ACTIVE
 from .project_account_loan import END_ACCOUNT
 from .project_account_use import LenderRole, ProjectAccountDoor, ProjectAccountRefused, _answer
 from .project_server_loan import incarnation_of
+
+LOGGER = logging.getLogger("kdcube.connection_hub.project_server_use")
 
 RIGHT = "outside_server_tool"   # the name of the right in the trace
 
@@ -161,8 +165,28 @@ class ProjectServerDoor(ProjectAccountDoor):
 
     async def tools_of(self, loan: Mapping[str, Any]) -> tuple[str, Any]:
         """The server's name as its owner wrote it, and what it offers at this moment."""
-        connector = await self.server(loan)
-        return connector.label, await self._servers.observe(connector)
+        async with self._sign_in_watched(loan):
+            connector = await self.server(loan)
+            return connector.label, await self._servers.observe(connector)
+
+    @asynccontextmanager
+    async def _sign_in_watched(self, loan: Mapping[str, Any]) -> AsyncIterator[None]:
+        """Keeps on the record when the server stops taking the sign-in, and when it takes it again, for the project's page."""
+        try:
+            yield
+        except Exception as exc:
+            if sign_in_ended(exc):
+                await self._keep_sign_in(loan, refused=True)
+            raise
+        await self._keep_sign_in(loan, refused=False)
+
+    async def _keep_sign_in(self, loan: Mapping[str, Any], *, refused: bool) -> None:
+        if (loan.get("sign_in_refused_at") is not None) == refused:
+            return   # as it stands there: an ordinary call writes nothing
+        try:
+            await self._loans.sign_in_refused(loan_id=loan["loan_id"], incarnation=loan["incarnation"], refused=refused)
+        except Exception as exc:  # noqa: BLE001 - only the page's line is late: the call goes on as it would
+            LOGGER.warning("[connection-hub.project-servers] a sign-in's state isn't kept: %s", type(exc).__name__)
 
     async def call(self, *, access_id: str, client_id: str, loan_id: str, tool: str, digest: str,
                    arguments: Mapping[str, Any]) -> Any:
@@ -183,7 +207,8 @@ class ProjectServerDoor(ProjectAccountDoor):
         if refusal is not None:
             raise refusal
         used = [await self._credential(loan)]
-        answer = await self._servers.call_tool(connector=connector, tool_name=tool, arguments=dict(arguments))
+        async with self._sign_in_watched(loan):
+            answer = await self._servers.call_tool(connector=connector, tool_name=tool, arguments=dict(arguments))
         used.append(await self._credential(loan))   # the call may have renewed it
         if sign_in_in(answer, used):
             raise ProjectAccountRefused("project_server_answer_holds_the_sign_in")
@@ -220,7 +245,8 @@ class ProjectServerDoor(ProjectAccountDoor):
 
 def sign_in_ended(exc: Exception) -> bool:
     """Whether the server doesn't take the lender's sign-in any more: it is gone, can't be renewed, or was refused there."""
-    return (getattr(exc, "reason", "") in {"connector_credential_unavailable", "connector_oauth_reauthorization_required"}
+    return (getattr(exc, "reason", "") in {"connector_credential_unavailable", "connector_oauth_reauthorization_required",
+                                           "lender_must_sign_in_again"}
             or getattr(exc, "code", "") == "mcp_authorization_rejected")
 
 

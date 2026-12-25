@@ -29,7 +29,7 @@ MAX_SERVERS = 8   # each one is asked for its tools whenever an agent of the pro
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _COLUMNS = ("loan_id", "application", "project_ref", "lender_subject", "connector_id", "incarnation", "lender_term",
             "tools_allowed", "tools", "revision", "opened_at", "changed_at", "changed_by", "ended_at", "ended_by",
-            "end_reason")
+            "end_reason", "sign_in_refused_at")
 
 
 def incarnation_of(connector: Any) -> str:
@@ -78,6 +78,7 @@ class PostgresProjectServerLoans:
                     changed_by TEXT NOT NULL, ended_at TIMESTAMPTZ, ended_by TEXT, end_reason TEXT
                 )
             """)
+            await connection.execute(f"ALTER TABLE {self._table} ADD COLUMN IF NOT EXISTS sign_in_refused_at TIMESTAMPTZ")
             await connection.execute(f"""
                 CREATE UNIQUE INDEX IF NOT EXISTS connection_hub_project_server_loan_open ON {self._table}
                     (application, project_ref, lender_subject, connector_id) WHERE ended_at IS NULL""")
@@ -122,7 +123,7 @@ class PostgresProjectServerLoans:
                     uuid.uuid4().hex, *key, incarnation, json.dumps(wanted), self._application, lender_term))
             return _view(await connection.fetchrow(
                 f"""UPDATE {self._table} SET incarnation=$2, tools_allowed=($3::text)::jsonb, tools=($3::text)::jsonb,
-                           revision=revision+1, changed_at=NOW(), changed_by=$4, lender_term=$5
+                           revision=revision+1, changed_at=NOW(), changed_by=$4, lender_term=$5, sign_in_refused_at=NULL
                     WHERE loan_id=$1 RETURNING *""",
                 row["loan_id"], incarnation, json.dumps(wanted), key[1], lender_term))
 
@@ -165,6 +166,14 @@ class PostgresProjectServerLoans:
         if row is None:
             raise ProjectAccountLoanError("project_account_loan_not_found")
         return _view(row)
+
+    async def sign_in_refused(self, *, loan_id: str, incarnation: str, refused: bool) -> None:
+        """Whether the server took the lender's sign-in when it was last asked. Not a change of the record: no new revision."""
+        async with self._pool.acquire() as connection:
+            await connection.execute(
+                f"""UPDATE {self._table} SET sign_in_refused_at=CASE WHEN $3 THEN NOW() END
+                    WHERE loan_id=$1 AND incarnation=$2 AND application=$4 AND ended_at IS NULL
+                      AND (sign_in_refused_at IS NOT NULL) <> $3""", loan_id, incarnation, refused, self._application)
 
     async def end_server(self, *, lender_subject: str, connector_id: str, ended_by: str) -> int:
         """Its owner removes the server or signs in to it anew: its records end in every project of every application."""

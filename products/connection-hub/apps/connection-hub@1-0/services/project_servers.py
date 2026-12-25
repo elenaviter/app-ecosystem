@@ -245,12 +245,14 @@ class ProjectServers:
             LOGGER.warning("[connection-hub.project-servers] a server can't be read: %s", type(exc).__name__)
         same = connector is not None and incarnation_of(connector) == loan["incarnation"]
         offered = _tools_of(connector) if same else {}
+        refused = same and loan.get("sign_in_refused_at") is not None   # by the server itself, when an agent last asked it
         return {"loan_id": loan["loan_id"], "name": connector.label if connector is not None else "",
                 "endpoint": connector.endpoint if connector is not None else "",
                 "lender_subject": loan["lender_subject"], "mine": mine, "tools": loan["tools"],
                 "tools_allowed": loan["tools_allowed"],
                 "changed": sorted(name for name, digest in loan["tools"].items() if same and offered.get(name) != digest),
-                "state": "active" if same and connector.state == CONNECTOR_ACTIVE else "sign_in_needed",
+                "state": "active" if same and connector.state == CONNECTOR_ACTIVE and not refused else "sign_in_needed",
+                "sign_in_refused": refused,
                 **({"connector_id": loan["connector_id"]} if mine else {})}
 
 

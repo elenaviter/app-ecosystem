@@ -56,7 +56,8 @@ before the server is removed; if that fails, the server stays. A server that can
 its record may be away for a moment.
 
 When the server no longer takes the sign-in, or it can't be renewed, a call is refused with `lender_must_sign_in_again`
-and isn't marked as worth another try. A server that is only away stays `retryable`.
+and isn't marked as worth another try. A server that is only away stays `retryable`. The project's row then says
+`sign_in_needed` with `sign_in_refused`, until the server takes the sign-in again or the person signs in anew.
 
 ## Operations
 
