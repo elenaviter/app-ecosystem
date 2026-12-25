@@ -28,6 +28,9 @@ class DelegatedToKdcubeAdapter(ABC):
     token_url: str = ""
     oauth_default_scopes: tuple[str, ...] = ()
     access_settings_url: str = ""
+    # The same person in another workspace is another account there. Elsewhere the workspace may change by itself, as
+    # the organization of a LinkedIn person does.
+    workspace_is_account: bool = False
 
     @property
     def oauth_enabled(self) -> bool:
@@ -88,6 +91,11 @@ class DelegatedToKdcubeAdapter(ABC):
         return "scope"
 
     def authorize_extra_params(self) -> dict[str, Any]:
+        return {}
+
+    def authorize_account_params(self, external_subject: str) -> dict[str, Any]:
+        """What makes the provider's page open for one account the person has here already; empty where it has no such thing."""
+        del external_subject
         return {}
 
     def token_request_headers(self) -> dict[str, str]:

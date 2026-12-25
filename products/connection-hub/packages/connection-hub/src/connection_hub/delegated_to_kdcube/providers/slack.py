@@ -18,6 +18,7 @@ SLACK_AUTH_TEST_URL = "https://slack.com/api/auth.test"
 @adapter("slack.oauth_user_token")
 class SlackUserTokenAdapter(DelegatedToKdcubeAdapter):
     label = "Slack"
+    workspace_is_account = True
     kind = "oauth2"
     authorize_url = "https://slack.com/oauth/v2/authorize"
     token_url = "https://slack.com/api/oauth.v2.access"

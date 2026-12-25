@@ -20,7 +20,7 @@ from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Optional
 from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.federated_tokens.data_bus import issue_federated_data_bus_token
 from kdcube_ai_app.apps.chat.emitters import ChatRelayCommunicator
@@ -236,7 +236,7 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube
 )
 import connection_hub.delegated_to_kdcube.providers  # noqa: F401
 from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore, sign_state
-from connection_hub.delegated_to_kdcube.operations import NothingGranted
+from connection_hub.delegated_to_kdcube.operations import AnotherAccountChosen, NothingGranted
 from connection_hub.one_time_state import OneTimeStateError
 from connection_hub.delegated_to_kdcube.refresh_lock import RedisRefreshLock
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
@@ -10178,6 +10178,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 client_secret_resolver=_client_secret_resolver,
                 refresh_lock=_delegated_to_kdcube_refresh_lock(self),
             )
+            if result.get("ask_again_url"):
+                # The person chose an account that is here already and may do more: once more, for that account.
+                return RedirectResponse(
+                    result["ask_again_url"], status_code=303,
+                    headers={"Cache-Control": "no-store", "Referrer-Policy": "no-referrer"})
             account = result.get("account") or {}
             LOGGER.info(
                 "[connection-hub.delegated_to_kdcube] OAuth callback complete user=%s provider=%s connector=%s account=%s claims=%s",
@@ -10212,6 +10217,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 title="Nothing was connected",
                 body=(f"Not allowed at {exc.provider_label}: {', '.join(exc.left_out)}. To connect the account, start "
                       "again and allow it there."),
+                link=_request_origin(request),
+            )
+        except AnotherAccountChosen as exc:
+            return _delegated_to_kdcube_html_done(
+                title="Nothing was changed",
+                body=f"You chose another account at {exc.provider_label}. To connect that one, start a new connection.",
                 link=_request_origin(request),
             )
         except OneTimeStateUnavailable as exc:

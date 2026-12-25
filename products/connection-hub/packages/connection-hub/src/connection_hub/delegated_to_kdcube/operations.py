@@ -103,6 +103,16 @@ async def _resolve_client_secret(
 LOGGER = logging.getLogger("kdcube.connections.delegated_to_kdcube")
 
 
+# How long the second question to the provider stays open, when the person chose an account that is here already.
+ASK_AGAIN_SECONDS = 600
+
+
+def _held_claims(account: ConnectedAccount, provider: Any, connector_app: Any) -> set[str]:
+    """What the account may do, of what this connector app still offers."""
+    ceiling = set(connector_app.allowed_claims or ())
+    return {claim for claim in account.claims or () if claim in provider.claims and (not ceiling or claim in ceiling)}
+
+
 class NothingGranted(ValueError):
     """The person finished the sign-in and allowed none of the requested claims."""
 
@@ -110,6 +120,14 @@ class NothingGranted(ValueError):
         super().__init__("nothing_granted")
         self.provider_label = provider_label
         self.left_out = left_out
+
+
+class AnotherAccountChosen(ValueError):
+    """The sign-in was for one connected account, and the person signed in with another one."""
+
+    def __init__(self, provider_label: str) -> None:
+        super().__init__("another_account_chosen")
+        self.provider_label = provider_label
 
 
 class DelegatedToKdcubeOperations:
@@ -457,6 +475,7 @@ class DelegatedToKdcubeOperations:
         # authoritative (the hub's manage form: unticking removes a claim).
         claims_mode = as_str(payload.get("claims_mode") or "add").lower()
         account_id = as_str(payload.get("account_id"))
+        existing = None
         if account_id and claims_mode != "replace":
             existing = await self.store.get_account(account_id)
             if (
@@ -464,13 +483,9 @@ class DelegatedToKdcubeOperations:
                 and existing.provider_id == provider_id
                 and (not existing.connector_app_id or existing.connector_app_id == connector_app_id)
             ):
-                app_ceiling = set(connector_app.allowed_claims or ())
-                held = tuple(
-                    item
-                    for item in (existing.claims or ())
-                    if item in set(provider.claims) and (not app_ceiling or item in app_ceiling)
-                )
-                claims = tuple(sorted({*claims, *held}))
+                claims = tuple(sorted({*claims, *_held_claims(existing, provider, connector_app)}))
+            else:
+                existing = None
         LOGGER.info(
             "[delegated.oauth] start claims resolved user=%s provider=%s connector=%s claims=%s mode=%s",
             user_id,
@@ -505,7 +520,10 @@ class DelegatedToKdcubeOperations:
         scope_param = adapter.authorize_scope_param()
         if scopes:
             params[scope_param] = " ".join(scopes)
-        for key, value in adapter.authorize_extra_params().items():
+        for key, value in {
+            **adapter.authorize_extra_params(),
+            **(adapter.authorize_account_params(existing.external_subject) if existing is not None else {}),
+        }.items():
             params.setdefault(key, value)
         LOGGER.info(
             "[delegated.oauth] start ok user=%s provider=%s connector=%s state_id=%s scope_count=%s requested_scopes=[%s] redirect_uri=%s",
@@ -636,12 +654,42 @@ class DelegatedToKdcubeOperations:
             external_subject=as_str(external_subject),
             workspace=as_str(profile.get("workspace")),
         )
+        known = await self.store.get_account(replaced_id)
+        if account_id and known is not None and any(
+                here and there and here != there for here, there in (
+                    (known.external_subject, as_str(external_subject)),
+                    (known.workspace, as_str(profile.get("workspace"))) if adapter.workspace_is_account else ("", ""))):
+            # Another person, or the same one in another workspace: stored under this account, it would take its place.
+            raise AnotherAccountChosen(adapter.label or provider_id)
+        if not account_id and known is not None and claims_mode != "replace" and (
+                _held_claims(known, provider, connector_app) - set(requested)):
+            # A new account was asked for, and the person chose one that is here already and may do more. Stored now, it
+            # would lose the rest. So the person is asked once more, for this account with all it may do. The token of
+            # this first answer goes no further than here: it is neither stored nor used. It is not ended at the provider
+            # either, because Google ends every access of the person for the project with it.
+            again = await self.start_oauth(
+                {
+                    "provider_id": provider_id,
+                    "connector_app_id": connector_app_id,
+                    "claims": requested,
+                    "account_id": known.account_id,
+                    "return_hint": payload.get("return_hint"),
+                },
+                user_id=user_id,
+                callback_url=callback_url,
+                state_store=state_store,
+                state_secret=state_secret,
+                ttl_seconds=ASK_AGAIN_SECONDS,
+                source=as_str(payload.get("source")),
+            )
+            return {"ok": True, "ask_again_url": again["authorize_url"], "provider_id": provider_id,
+                    "connector_app_id": connector_app_id, "user_id": user_id}
         # Connecting again replaces the stored token. A provider that can end
         # access is told to end the replaced one, or a later disconnect,
         # which knows only the stored token, would leave it working. The
         # refresh lock is held from the read to the end, so no refresh stores
         # a newer token in between, which nobody would end.
-        replaced = await self.store.get_account(replaced_id) if adapter.access_settings_url else None
+        replaced = known if adapter.access_settings_url else None
         credential_id = (replaced.credential_id if replaced is not None else "") or credential_id_for(replaced_id)
         async with (refresh_lock or default_refresh_lock()).hold(f"{self.store.user_id}:{credential_id}"):
             replaced_credential = await self.store.get_credential(credential_id) if replaced is not None else {}

@@ -184,6 +184,17 @@ secrets:
 
 ## Notes
 
+- **An account that is connected already:** a page may ask a new account for a few
+  rights only. If the person picks an account at Google that is connected here and
+  may do more, Google opens once more for that account, with all its rights. Until
+  they agree, its rights and its sign-in stay as they are. That second question is
+  open for 10 minutes. The first answer is dropped here and not ended at Google,
+  because ending one access there ends every access of the person for the project.
+- **Another account than the one asked for:** a sign-in that was started for one
+  connected account and comes back with another one changes nothing, and the page
+  says so. To connect the other one, start a new connection. This holds for every
+  provider; where accounts have a workspace, as at Slack, another workspace counts
+  as another account.
 - **Refresh tokens:** the hub requests `access_type=offline` + `prompt=consent`
   automatically, so Google can return a refresh token. Runtime tools should use
   the brokered credential and surface provider errors clearly if the stored
