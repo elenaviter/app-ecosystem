@@ -15,6 +15,7 @@ called. The person's browser gets the answer to draw; the page never does. Nothi
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable, Mapping
@@ -33,6 +34,7 @@ FILES = "https://www.googleapis.com/drive/v3/files"
 DOCUMENT = "application/vnd.google-apps.document"
 MAX_BYTES = 200_000
 MOST_ROWS = 20
+SECONDS = 25.0   # for all of one reading: the client's own limit counts anew with each piece that arrives
 # How often: one person and one page in a minute and in an hour, one project in an hour.
 A_MINUTE, AN_HOUR, PROJECT_HOUR = 5, 20, 300
 
@@ -75,12 +77,22 @@ async def _newest_documents(http: httpx.AsyncClient, key: str, count: int) -> li
                 break
         if response.status_code != 200 or len(body) > MAX_BYTES:   # its message isn't passed on
             raise ProjectAccountRefused("page_account_not_readable_now",
-                                        retryable=response.status_code in (403, 429) or response.status_code >= 500)
+                                        retryable=_worth_another_try(response.status_code, bytes(body)))
     try:
         files = json.loads(bytes(body))["files"]
         return [row for row in map(_document, files[:count]) if row]
     except (ValueError, KeyError, TypeError):
         raise ProjectAccountRefused("page_account_not_readable_now", retryable=True) from None
+
+
+def _worth_another_try(status: int, body: bytes) -> bool:
+    """Google says 403 both for "too often" and for a permission that is missing; the second one stays."""
+    if status != 403:
+        return status == 429 or status >= 500 or status == 200
+    try:
+        return any("limit" in str(row.get("reason") or "").lower() for row in json.loads(body)["error"]["errors"])
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return False
 
 
 def _document(file: Any) -> dict[str, str] | None:
@@ -110,10 +122,11 @@ class ProjectPageDoor(ProjectAccountDoor):
     def __init__(self, *, loans: Any, trace: Any, lender_role: Any, account: Any, claim_of: Callable[[str, str], str],
                  offered: frozenset[str], counts_for: Callable[[str], bool], allowed: Callable[[str, str, str], Awaitable[PageAllowed]],
                  held: Callable[[str, str], Awaitable[Any]], client_of: Callable[[str], Any],
-                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+                 transport: httpx.AsyncBaseTransport | None = None, seconds: float = SECONDS) -> None:
         super().__init__(loans=loans, trace=trace, lender_role=lender_role, account=account, claim_of=claim_of,
                          offered=offered, counts_for=counts_for, composition=_no_card, chosen=_no_card, asks_each_time=_no_card)
         self._allowed, self._held, self._client_of, self._transport = allowed, held, client_of, transport
+        self._seconds = seconds
 
     async def open(self, *, person: str, project_ref: str, artifact: str) -> dict[str, Any]:
         if not self._counts_for(project_ref):
@@ -139,9 +152,13 @@ class ProjectPageDoor(ProjectAccountDoor):
             raise refusal
         if not room:
             raise ProjectAccountRefused("page_opened_too_often")
-        account = await _answer(self._account(loan["lender_subject"], loan["provider_id"], loan["account_id"]),
-                                "project_account_unavailable")
-        rows = await self._read(loan, claim, lambda http, key: question.read(http, key, page.count))
+        try:
+            async with asyncio.timeout(self._seconds):
+                account = await _answer(self._account(loan["lender_subject"], loan["provider_id"], loan["account_id"]),
+                                        "project_account_unavailable")
+                rows = await self._read(loan, claim, lambda http, key: question.read(http, key, page.count))
+        except TimeoutError:
+            raise ProjectAccountRefused("page_account_not_readable_now", retryable=True) from None
         return {"ok": True, "kind": "list", "question": page.question, "rows": rows,
                 "account": _BLANK.sub(" ", str(account.email or account.display_name or "") if account else "").strip()[:200]}
 

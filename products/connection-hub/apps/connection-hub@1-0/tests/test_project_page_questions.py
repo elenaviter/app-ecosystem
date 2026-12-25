@@ -43,6 +43,7 @@ class World:
         self.control = SimpleNamespace(issuer_kind="application", issuer_ref=LIBRARY, composition_mode="and", properties={})
         self.places, self.policies = {"door": (READ,)}, ()
         self.room, self.broken, self.projects = True, set(), {LIBRARY}
+        self.seconds = 25.0
         self.rows, self.asked, self.marked, self.keys = [], [], [], [KEY, SECOND_KEY]
         self.google = lambda request: httpx.Response(200, json={"files": [file(1)]})
 
@@ -94,15 +95,16 @@ class World:
             self.marked.append(account_id)
         return SimpleNamespace(ensure_claim=ensure_claim, mark_account_auth_failure=mark)
 
-    def answer(self, request):
+    async def answer(self, request):
         self.asked.append(request)
-        return self.google(request)
+        reply = self.google(request)
+        return await reply if asyncio.iscoroutine(reply) else reply
 
     def opens(self):
         door = pages.ProjectPageDoor(
             loans=self, trace=self, lender_role=self.lender_role, account=self.account_of, claim_of=lambda _p, right: right,
             offered=frozenset({READ}), counts_for=lambda one: one in self.projects, allowed=self.allowed, held=self.held, client_of=self.client_of,
-            transport=httpx.MockTransport(self.answer))
+            transport=httpx.MockTransport(self.answer), seconds=self.seconds)
         return door.open(person="ben", project_ref=LIBRARY, artifact="asked-page")
 
     def refuses(self, reason):
@@ -194,6 +196,31 @@ def test_googles_own_message_never_reaches_the_browser(world, status, word):
     world.google = lambda _request: httpx.Response(status, text="team@library.example")
     answer = asyncio.run(pages.shown(world.opens()))
     assert answer["error"] == word and "example" not in json.dumps(answer)
+
+
+@pytest.mark.parametrize("reason, word", [
+    ("userRateLimitExceeded", "page_try_again"), ("insufficientPermissions", "page_not_available"), (None, "page_not_available")])
+def test_a_missing_permission_at_google_is_no_reason_to_try_again(world, reason, word):
+    world.google = lambda _request: httpx.Response(403, json={"error": {"errors": [{"reason": reason}]}} if reason else [])
+    assert asyncio.run(pages.shown(world.opens()))["error"] == word
+
+
+def test_one_reading_ends_in_time_however_slowly_google_sends(world):
+    class Slow(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            while True:
+                yield b" "
+                await asyncio.sleep(0.01)
+    world.seconds, world.google = 0.1, lambda _request: httpx.Response(200, stream=Slow())
+    assert asyncio.run(pages.shown(world.opens()))["error"] == "page_try_again"
+    assert world.rows == [(LOAN, "ben", PAGE, READ, "")]
+
+
+def test_only_a_listed_project_and_the_next_opening_hears_that_it_was_taken_off(world):
+    assert asyncio.run(world.opens())["ok"]
+    world.projects, world.broken = {"choir"}, {"board"}   # the application isn't even asked
+    world.asked.clear()
+    world.refuses("project_accounts_off")
 
 
 def test_the_browser_hears_one_of_three_words_and_never_why(world):
