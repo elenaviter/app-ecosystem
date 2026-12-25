@@ -716,6 +716,39 @@ async def test_exact_access_id_card_reader_is_owner_scoped_and_typed(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_exact_access_id_card_reader_without_policies_opens_no_policy_file(tmp_path, monkeypatch):
+    h = _Harness(tmp_path)
+    created = await h.service.create_access(
+        USER,
+        label="lg-react",
+        resource_grants={TASKS: ["tasks:use"]},
+        resource_operations={TASKS: ["search"]},
+        client_id=CLIENT,
+    )
+    access_id = created["access"]["access_id"]
+    await h.policies.set_policy(
+        owner_subject=GRANTOR,
+        authority=InvocationAuthority(access_id=access_id, resource=TASKS, surface=SURFACE_OUTER, operation="search"),
+        mode=POLICY_ONCE,
+    )
+    reads = []
+    list_for_card = h.policies.list_for_card
+
+    async def counted(**kwargs):
+        reads.append(kwargs["access_id"])
+        return await list_for_card(**kwargs)
+
+    monkeypatch.setattr(h.policies, "list_for_card", counted)
+
+    card = await h.service.card_for_access_id(grantor_subject=GRANTOR, access_id=access_id, with_policies=False)
+    assert card is not None and card.access_id == access_id and card.client_id == CLIENT
+    assert reads == []
+
+    whole = await h.service.card_for_access_id(grantor_subject=GRANTOR, access_id=access_id)
+    assert whole.resource(TASKS).operations[0].policy["mode"] == "once" and reads == [access_id]
+
+
+@pytest.mark.asyncio
 async def test_resident_profile_exact_token_lookup_returns_card_observation(tmp_path):
     h = _Harness(tmp_path)
     created = await h.service.create_access(

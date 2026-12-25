@@ -10665,6 +10665,7 @@ class AutomationAccessService:
         *,
         grantor_subject: str,
         access_id: str,
+        with_policies: bool = True,
     ) -> DelegatedCardView | None:
         """Resolve one active card for a trusted request-bound host adapter.
 
@@ -10672,6 +10673,10 @@ class AutomationAccessService:
         never from caller input. Keeping this as a typed internal read avoids
         making Gateway or Projection parse the public ``describe_card``
         payload or reach into card persistence directly.
+
+        ``with_policies=False`` leaves the invocation policies out for a caller
+        that only needs to know which card this is: they are one stored file per
+        operation of the card.
         """
 
         grantor = _clean(grantor_subject)
@@ -10684,7 +10689,7 @@ class AutomationAccessService:
         )
         if record is None or record.grantor_subject != grantor:
             return None
-        return await self._card_view(record)
+        return await self._card_view(record, policies=None if with_policies else ())
 
     async def effective_card_for_access_id(
         self,
