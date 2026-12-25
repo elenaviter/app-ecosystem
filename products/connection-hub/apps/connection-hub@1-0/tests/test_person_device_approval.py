@@ -33,9 +33,11 @@ pytestmark = [
                        reason="needs CONNECTION_HUB_TEST_POSTGRES_DSN and REDIS_URL"),
 ]
 
-HOST, DESK, PERSON, PROJECT = "projects@1-0", "projects:desk", "platform:ana", "work:project:one"
+HOST, PERSON, PROJECT = "projects@1-0", "platform:ana", "work:project:one"
+# The catalogue has one row for every place this app runs at; the host and the device name the place itself.
+ROW, DESK = "*/bundles/*/projects@1-0/public/mcp/desk*", "https://hub.example/bundles/main/projects@1-0/public/mcp/desk"
 MAIL = "ana@example.test"
-ENTRY = {"application": HOST, "resource": DESK, "profile": "worker", "match": {
+ENTRY = {"application": HOST, "resource": ROW, "profile": "worker", "match": {
     "machine": {"field": "kdcube_machine_id"}, "runtime": {"field": "kdcube_agent_provider"},
     "runtime_session_id": {"field": "kdcube_agent_session_id"},
     "account_fingerprint": {"field": "kdcube_agent_account.email", "compare": "sha256"}}}
@@ -46,7 +48,7 @@ SCOPE = {"machines": ["studio"], "accounts": [{"runtime": "codex", "account": MA
 def _catalog(operations=("item.read", "item.report")):
     return {"delegated_catalog": {
         "version": "1", "capabilities": [{"grant": "work:relay", "label": "Relay"}],
-        "resources": [{"resource": DESK, "label": "Desk", "grants": ["work:relay"],
+        "resources": [{"resource": ROW, "label": "Desk", "grants": ["work:relay"],
                        "tools": {name: {"grants": ["work:relay"]} for name in ("item.read", "item.report", "item.close")},
                        "authorization_profiles": {
                            "worker": {"scope": "work:profile:worker", "label": "Worker", "operations": list(operations)}}}]}}
@@ -201,7 +203,7 @@ async def test_from_the_settings_through_a_persons_yes_to_one_new_card(hub):
     assert (first.get("ok"), first.get("replayed")) == (True, False), first
     again = await hub.approve(code)
     assert again["ok"] is True and again["replayed"] is True
-    assert await hub.collect(code) == {DESK: ["item.read", "item.report"]}
+    assert await hub.collect(code) == {ROW: ["item.read", "item.report"]}
 
 
 def _error(answer):
@@ -243,7 +245,7 @@ async def test_a_yes_from_before_counts_for_the_profile_it_was_given_for(hub):
     assert before["resource"] == DESK and await hub.kept(before) == before
     code = await hub.device()
     assert (await hub.approve(code))["ok"] is True
-    assert await hub.collect(code) == {DESK: ["item.read", "item.report"]}
+    assert await hub.collect(code) == {ROW: ["item.read", "item.report"]}
 
 
 @pytest.mark.asyncio
@@ -303,7 +305,7 @@ async def test_a_right_that_came_later_is_not_given(hub):
     await hub.load(operations=("item.read", "item.report", "item.close"))
     code = await hub.device()
     assert (await hub.approve(code))["ok"] is True
-    assert await hub.collect(code) == {DESK: ["item.read", "item.report"]}
+    assert await hub.collect(code) == {ROW: ["item.read", "item.report"]}
 
 
 @pytest.mark.asyncio
@@ -318,11 +320,13 @@ async def test_a_yes_taken_back_approves_nothing_more(hub):
 @pytest.mark.asyncio
 async def test_the_same_approval_twice_at_once_gives_one_card(hub):
     await hub.yes()
+    # A new deployment's first look at its Cards sweeps them once; a call during it is told to come back (503).
+    assert (await hub.approve(await hub.device(), run_request_id="run-0"))["ok"] is True
     code = await hub.device()
     answers = await asyncio.gather(hub.approve(code), hub.approve(code))
     assert sorted(answer["replayed"] for answer in answers) == [False, True]
-    assert await hub.collect(code) == {DESK: ["item.read", "item.report"]}
-    assert await hub.collect(code) not in (*WAITS, {DESK: ["item.read", "item.report"]})
+    assert await hub.collect(code) == {ROW: ["item.read", "item.report"]}
+    assert await hub.collect(code) not in (*WAITS, {ROW: ["item.read", "item.report"]})
 
 
 @pytest.mark.asyncio
@@ -330,7 +334,7 @@ async def test_the_person_themself_approves_a_start_without_a_kept_yes(hub):
     code = await hub.device()
     pressed = {"delegated": False, "actor_principal": f"user:{PERSON}"}
     assert (await hub.approve(code, **pressed))["ok"] is True
-    assert await hub.collect(code) == {DESK: ["item.read", "item.report"]}
+    assert await hub.collect(code) == {ROW: ["item.read", "item.report"]}
 
 
 @pytest.mark.parametrize("terms", [{}, {"profile": "lead", "match": ENTRY["match"]}])
@@ -381,6 +385,6 @@ async def test_an_agent_that_takes_over_gets_no_more_than_the_other_has_and_once
     assert (first.get("ok"), first.get("replayed")) == (True, False), first
     assert (await hub.approve(code, succeeds=names))["replayed"] is True
     assert asked[-1] == ("card-new", "card-old", PROJECT, "studio")
-    assert await hub.collect(code) == {DESK: ["item.read"]}
+    assert await hub.collect(code) == {ROW: ["item.read"]}
     other = await hub.device(succeeds=form)
     assert _error(await hub.approve(other, succeeds=names, run_request_id="run-2")) == ("card_succession_already_used", 409)
