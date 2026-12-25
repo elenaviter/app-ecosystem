@@ -67,9 +67,10 @@ class ProjectAccountTools:
     resource_kinds = frozenset({KIND})
 
     def __init__(self, *, door: ProjectAccountDoor, chosen: Callable[[Any], Awaitable[bool | None]],
-                 accounts_of: Callable[[str], Any], tools: Sequence[ProjectAccountTool],
+                 accounts_of: Callable[[str], Any], tools: Sequence[ProjectAccountTool], counts_for: Callable[[str], bool],
                  seconds: float = CALL_SECONDS) -> None:
         self._door, self._chosen, self._accounts_of, self._seconds = door, chosen, accounts_of, seconds
+        self._counts_for = counts_for
         self._tools = {tool.name: tool for tool in tools}
         described = [(LIST, "List the project's accounts",
                       "The accounts this project may use: the name for a call (account), the service, the address and "
@@ -84,8 +85,8 @@ class ProjectAccountTools:
 
     async def entry_for(self, card: Any) -> DelegatedResourceEntry | None:
         # This view of a Card names no kind; the door, which knows it, decides again at each call.
-        if not project_of(card) or not switched_on(card_kind=CARD_KIND_AUTOMATION, source=card.source,
-                                                   chosen=await self._chosen(card)):
+        if not self._counts_for(project_of(card)) or not switched_on(card_kind=CARD_KIND_AUTOMATION, source=card.source,
+                                                                   chosen=await self._chosen(card)):
             return None
         return DelegatedResourceEntry(
             resource_id=RESOURCE, kind=KIND, provider_id=KIND, display_label="Accounts of the project",

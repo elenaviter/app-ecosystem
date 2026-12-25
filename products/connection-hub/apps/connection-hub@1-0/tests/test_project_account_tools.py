@@ -40,7 +40,7 @@ class World:
                          "acc-9": self.account("acc-9", "ana.private@home.example")}
         self.rows, self.keys, self.marked, self.asked = [], [KEY, SECOND_KEY], [], []
         self.google = lambda request: httpx.Response(200, text="\ufeffOpen on Sundays")
-        self.seconds = 25.0
+        self.seconds, self.listed = 25.0, {"library"}
 
     @staticmethod
     def loan(loan_id, account_id):
@@ -109,9 +109,11 @@ class World:
     async def binding(self):
         door = use.ProjectAccountDoor(
             loans=self, trace=self, composition=self.composition, lender_role=self.role, account=self.account_of,
-            claim_of=lambda provider, right: right, chosen=self.chosen, asks_each_time=self.no, offered=self.offered)
+            claim_of=lambda provider, right: right, chosen=self.chosen, asks_each_time=self.no, offered=self.offered,
+            counts_for=self.listed.__contains__)
         entry = tools.ProjectAccountTools(
             door=door, chosen=self.chosen, accounts_of=self.accounts_of, seconds=self.seconds,
+            counts_for=self.listed.__contains__,
             tools=(documents.GoogleDocumentTool(door=door, client_of=self.client_of, claim_of=lambda _p, right: right,
                                                 transport=httpx.MockTransport(self.answer)),))
 
@@ -179,6 +181,20 @@ def test_listed_then_switched_off_the_call_is_refused(world):
                                             arguments={"document": DOCUMENT}, invocation_id="one")
         assert caught.value.reason == "tool_not_in_current_card"
         assert "read_google_document" not in (await world.named())[1]
+    asyncio.run(test())
+    assert not world.asked
+
+
+def test_an_agent_of_another_project_sees_no_tools_and_calls_none(world):
+    async def test():
+        binding, names = await world.named()
+        world.listed.clear()   # taken off between the list and the call
+        with pytest.raises(DelegatedGatewayError) as caught:
+            await binding.gateway.call_tool(binding.caller, tool_name=names["read_google_document"],
+                                            arguments={"document": DOCUMENT}, invocation_id="one")
+        assert caught.value.reason == "tool_not_in_current_card"
+        world.listed.add("choir")
+        assert not {"read_google_document", "list_project_accounts"} & set((await world.named())[1])
     asyncio.run(test())
     assert not world.asked
 

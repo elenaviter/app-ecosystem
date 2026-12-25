@@ -53,6 +53,14 @@ class ProjectAccountsConfig:
     services: frozenset[str]
     rights: frozenset[str] = frozenset()   # what may be allowed and used so far
     read_documents: bool = False   # agents read a document through this app itself
+    projects: frozenset[str] = frozenset()   # the only projects this counts for, by their exact names; none without a list
+
+    def counts_for(self, project_ref: str) -> bool:
+        """Whether a project may use accounts here. Asked before a yes, for what is shown, and at each call.
+
+        Never before something is taken back: that works for every project.
+        """
+        return self.enabled and project_ref in self.projects
 
     @classmethod
     def read(cls, connections: Mapping[str, Any]) -> ProjectAccountsConfig:
@@ -64,7 +72,7 @@ class ProjectAccountsConfig:
             return frozenset(name for name in (listed if isinstance(listed, (list, tuple)) else ())
                              if isinstance(name, str) and name)
         return cls(raw.get("enabled") is True, names("services"), names("rights"),
-                   raw.get("read_documents") is True)
+                   raw.get("read_documents") is True, names("projects"))
 
 
 def claims_by_right(connections: Mapping[str, Any]) -> Callable[[str, str], str]:
@@ -140,9 +148,11 @@ class ProjectAccounts:
     def __init__(self, *, loans: PostgresProjectAccountLoans, questions: PostgresProjectAccountQuestions,
                  trace: PostgresProjectAccountTrace, lender: Callable[..., Awaitable[dict[str, Any]]],
                  tell: Callable[[str, str, list[dict[str, Any]]], Awaitable[None]],
-                 accounts_of: Callable[[str], Any], claim_of: Callable[[str, str], str], offered: frozenset[str]) -> None:
+                 accounts_of: Callable[[str], Any], claim_of: Callable[[str, str], str], offered: frozenset[str],
+                 counts_for: Callable[[str], bool]) -> None:
         self._loans, self._questions, self._trace, self._lender = loans, questions, trace, lender
         self._accounts_of, self._claim_of, self._offered, self._tell = accounts_of, claim_of, offered, tell
+        self._counts_for = counts_for
 
     async def _role(self, project_ref: str, owner: str, *, for_page: bool = False) -> dict[str, Any]:
         """The person's role now; a refusal when they are no owner or admin."""
@@ -155,10 +165,18 @@ class ProjectAccounts:
             raise ProjectAccountRefused("project_account_owner_or_admin_required")
         return role
 
+    async def _may_allow(self, project_ref: str, owner: str, *, for_page: bool = False) -> dict[str, Any]:
+        """Their role, in a project that may use accounts here: nobody says yes for one that can't."""
+        role = await self._role(project_ref, owner, for_page=for_page)
+        if not self._counts_for(project_ref):
+            raise ProjectAccountRefused("project_accounts_off")
+        return role
+
     async def read(self, *, owner: str, project_ref: str) -> dict[str, Any]:
-        """The project's accounts with their levels, for its owners and admins."""
+        """The project's accounts with their levels, for its owners and admins. They see and end them also where no
+        account can be used now; no right is offered there."""
         await self._role(project_ref, owner)
-        return {"ok": True, "rights_offered": sorted(self._offered), "loans": [
+        return {"ok": True, "rights_offered": sorted(self._offered) if self._counts_for(project_ref) else [], "loans": [
             await self._shown(loan, owner) for loan in await self._loans.open_in_project(project_ref)]}
 
     async def mine(self, *, owner: str) -> dict[str, Any]:
@@ -170,6 +188,8 @@ class ProjectAccounts:
 
     async def for_agents_owner(self, *, project_ref: str) -> list[dict[str, Any]]:
         """What the project's agents may use, for a person who has one there: who allowed which account, how far."""
+        if not self._counts_for(project_ref):
+            return []
         return [{name: shown[name] for name in ("loan_id", "provider_id", "name", "lender_subject", "rights", "state")}
                 for shown in [await self._shown(loan, "") for loan in await self._loans.open_in_project(project_ref)]
                 if shown["rights"]]
@@ -185,7 +205,7 @@ class ProjectAccounts:
         """Keep the question for this person's browser. Nothing is allowed yet."""
         if not isinstance(wanted, list) or not 1 <= len(wanted) <= MAX_ACCOUNTS:
             raise ProjectAccountLoanError("project_account_question_invalid")
-        await self._role(project_ref, owner)
+        await self._may_allow(project_ref, owner)
         held = {(loan["lender_subject"], loan["account_id"]): loan
                 for loan in await self._loans.open_in_project(project_ref)}
         asked = []
@@ -208,7 +228,7 @@ class ProjectAccounts:
         asked = await self._questions.read(name, owner_subject=owner, session=session)
         if asked is None:
             raise ProjectAccountRefused("project_account_question_gone")
-        role = await self._role(asked["project_ref"], owner, for_page=True)
+        role = await self._may_allow(asked["project_ref"], owner, for_page=True)
         accounts = [(row, await self._own(owner, row["account_id"], row["rights"], row)) for row in asked["accounts"]]
         return {"ok": True, "project_title": role["project_title"], "accounts": [
             {"provider_id": row["provider_id"], "name": _name(account), "rights": row["rights"]}
@@ -223,7 +243,7 @@ class ProjectAccounts:
             return {"ok": True, "allowed": False, "project_ref": asked["project_ref"]}
         named = [{"provider_id": row["provider_id"], "rights": list(row["rights"]),
                   "name": _name(await self._own(owner, row["account_id"], row["rights"], row))} for row in asked["accounts"]]
-        role = await self._role(asked["project_ref"], owner)
+        role = await self._may_allow(asked["project_ref"], owner)
         try:   # before it is saved: no account is used that the agents' owners were not told of
             await self._tell(asked["project_ref"], owner, named)
         except Exception as exc:  # noqa: BLE001 - not told is not allowed
