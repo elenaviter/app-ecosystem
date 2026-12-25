@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import os
+import socket
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 import test_delegated_gateway_host as host_tests
-from app_foundation.mcp import RemoteMcpConnectionError
+from app_foundation.mcp.client import open_mcp_client
 from connection_hub.delegated_credentials.cards.model import CARD_KIND_AUTOMATION, ControlCardBinding
 from connection_hub.delegated_gateway import DelegatedGatewayError
 from connection_hub.remote_mcp import (
@@ -33,6 +34,14 @@ host = host_tests._module()
 LIBRARY, CHOIR = "library", "choir"
 KEY = "sign-in-of-ana-0001"
 SCHEMA = {"type": "object", "properties": {"text": {"type": "string"}}}
+
+
+class Refused(RuntimeError):
+    """As the connection reports a server's own status; that it does is tried with a real one below."""
+
+    def __init__(self, status_code):
+        super().__init__("refused")
+        self.status_code = status_code
 
 
 class Server:
@@ -390,7 +399,7 @@ def test_a_server_that_hands_the_sign_in_back(world, echo, caplog):
 
 
 @pytest.mark.parametrize("ended", [
-    RemoteMcpConnectionError("mcp_authorization_rejected", "The remote MCP endpoint rejected the supplied authorization."),
+    Refused(401),
     RemoteMCPConnectorConflict("connector_oauth_reauthorization_required")])
 @pytest.mark.parametrize("at", ["its list", "the call"])
 def test_a_sign_in_the_server_no_longer_takes_is_said_as_that(world, ended, at):
@@ -414,7 +423,7 @@ def test_a_sign_in_the_server_no_longer_takes_is_said_as_that(world, ended, at):
         assert list((await world.listed())[1]) == ([] if at == "its list" else ["search"])
         world.server.no_list, world.server.answer = None, {"found": 3}
         assert (await world.call((await world.listed())[1]["search"])).structured_content == {"found": 3}
-        world.server.no_list = RemoteMcpConnectionError("mcp_unavailable", "away")
+        world.server.no_list = ConnectionError("away")
         with pytest.raises(DelegatedGatewayError) as away:
             await world.call(tool)
         assert (away.value.reason, away.value.retryable) == ("resource_provider_unavailable", True), "one that is only away"
@@ -431,10 +440,10 @@ def test_the_projects_page_says_when_the_server_no_longer_takes_the_sign_in(worl
         tool = (await world.listed())[1]["search"]
         await world.call(tool)
         assert await row() == ("active", False) and world.records.kept == [], "an ordinary call writes nothing"
-        ended = RemoteMcpConnectionError("mcp_authorization_rejected", "no", details={"status": 401})
-        for unsure in (RemoteMcpConnectionError("mcp_authorization_rejected", "no", details={"status": 403}),
+        ended = Refused(401)
+        for unsure in (Refused(403),
                        RemoteMCPConnectorConflict("connector_oauth_reauthorization_required"),
-                       RemoteMcpConnectionError("mcp_rate_limited", "busy", details={"status": 429})):
+                       Refused(429)):
             world.server.no_list, world.server.answer = (unsure, {}) if at == "its list" else (None, unsure)
             await world.listed() if at == "its list" else await world.call(tool)
             assert await row() == ("active", False) and world.records.kept == [], "one forbidden tool, or a short outage"
@@ -445,7 +454,7 @@ def test_the_projects_page_says_when_the_server_no_longer_takes_the_sign_in(worl
         else:
             await world.call(tool)
         assert await row() == ("sign_in_needed", True) and world.records.kept == [True], "written once"
-        world.server.no_list, world.server.answer = RemoteMcpConnectionError("mcp_unavailable", "away"), {}
+        world.server.no_list, world.server.answer = ConnectionError("away"), {}
         await world.listed()
         assert await row() == ("sign_in_needed", True), "a server that is away says nothing about the sign-in"
         world.server.no_list = None
@@ -453,6 +462,55 @@ def test_the_projects_page_says_when_the_server_no_longer_takes_the_sign_in(worl
         assert await row() == ("active", False)
         world.records.away, world.server.no_list = True, ended
         assert (await world.listed())[1] == {}, "a record that can't be written changes nothing for the agent"
+    go(body())
+
+
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("at", ["initialize", "tools/list", "tools/call"])
+def test_what_a_real_server_that_refuses_looks_like(at, status):
+    """Over HTTP and through the connection Connection Hub uses: an error made by hand could look like one that never comes."""
+    uvicorn = pytest.importorskip("uvicorn")
+    answers = {
+        "initialize": {"protocolVersion": "2025-06-18", "capabilities": {"tools": {}}, "serverInfo": {"name": "x", "version": "1"}},
+        "tools/list": {"tools": [{"name": "search", "inputSchema": {"type": "object"}}]},
+        "tools/call": {"content": [{"type": "text", "text": "found"}]}}
+
+    async def app(scope, receive, send):
+        body, more = b"", True
+        while more:
+            part = await receive()
+            body, more = body + part.get("body", b""), part.get("more_body", False)
+        asked = json.loads(body) if body else {}
+        method, reply = asked.get("method", ""), {"jsonrpc": "2.0", "id": asked.get("id")}
+        if method == at or (at == "initialize" and scope["method"] == "POST"):
+            code, reply = status, {"error": "invalid_token"}
+        elif "id" not in asked:
+            code = 202 if scope["method"] == "POST" else 405
+        else:
+            code = 200
+            reply |= {"result": answers[method]} if method in answers else {"error": {"code": -32601, "message": "no"}}
+        await send({"type": "http.response.start", "status": code, "headers": [(b"content-type", b"application/json")]})
+        await send({"type": "http.response.body", "body": json.dumps(reply).encode() if code != 202 else b""})
+
+    async def body():
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            server = uvicorn.Server(uvicorn.Config(app, log_config=None, lifespan="off"))
+            serving = asyncio.create_task(server.serve([listener]))
+            while not server.started:
+                await asyncio.sleep(0.01)
+            try:
+                with pytest.raises(Exception) as failure:
+                    async with asyncio.timeout(10), open_mcp_client(
+                            transport="streamable-http", endpoint=f"http://127.0.0.1:{listener.getsockname()[1]}/mcp",
+                            headers={}, follow_redirects=False, trust_env=False) as client:
+                        await client.list_tools()
+                        await client.call_tool("search", {})
+            finally:
+                server.should_exit = True
+                await serving
+        assert use.sign_in_ended(failure.value) and use._refused_there(failure.value) == status
     go(body())
 
 

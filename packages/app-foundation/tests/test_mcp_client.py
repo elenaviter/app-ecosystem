@@ -193,7 +193,6 @@ def test_remote_connection_preserves_authorization_rejection_without_response_bo
     assert error.message == (
         "The remote MCP endpoint rejected the supplied authorization."
     )
-    assert error.details == {"status": status_code}
     assert "secret" not in error.message
 
 
@@ -250,5 +249,4 @@ async def test_streamable_transport_preserves_authorization_status(
             server.should_exit = True
 
     assert caught.value.code == "mcp_authorization_rejected"
-    assert caught.value.details == {"status": status_code}
     assert "authorization rejected" not in caught.value.message

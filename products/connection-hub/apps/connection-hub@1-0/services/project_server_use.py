@@ -179,8 +179,7 @@ class ProjectServerDoor(ProjectAccountDoor):
         try:
             yield
         except Exception as exc:
-            if (getattr(exc, "code", "") == "mcp_authorization_rejected"
-                    and dict(getattr(exc, "details", None) or {}).get("status") == 401):
+            if _refused_there(exc) == 401:
                 await self._keep_sign_in(loan, refused=True)
             raise
         await self._keep_sign_in(loan, refused=False)
@@ -248,10 +247,16 @@ class ProjectServerDoor(ProjectAccountDoor):
             raise _away(exc) from None
 
 
+def _refused_there(exc: Exception) -> int:
+    """401 or 403 when the server itself refused, else 0. The connection leaves the status on its error."""
+    status = getattr(exc, "status_code", None)
+    return status if status in {401, 403} else 0
+
+
 def sign_in_ended(exc: Exception) -> bool:
     """Whether the server doesn't take the lender's sign-in any more: it is gone, can't be renewed, or was refused there."""
     return (getattr(exc, "reason", "") in {"connector_credential_unavailable", "connector_oauth_reauthorization_required"}
-            or getattr(exc, "code", "") == "mcp_authorization_rejected")
+            or _refused_there(exc) != 0)
 
 
 def _away(exc: Exception) -> ProjectAccountRefused:
