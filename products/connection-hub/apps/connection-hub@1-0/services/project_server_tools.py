@@ -16,13 +16,13 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from connection_hub.delegated_gateway import (
-    AcceptedDescriptor, DelegatedResourceEntry, GatewayProviderContext, ProviderCallAdmission, ProviderCallResult,
-    ProviderDescriptor, ProviderTool,
+    AcceptedDescriptor, DelegatedGatewayError, DelegatedResourceEntry, GatewayProviderContext, ProviderCallAdmission,
+    ProviderCallResult, ProviderDescriptor, ProviderTool,
 )
 from connection_hub.delegated_gateway.models import canonical_digest
 
 from .project_account_use import ProjectAccountRefused, project_of
-from .project_server_use import RIGHT, ProjectServerDoor
+from .project_server_use import RIGHT, ProjectServerDoor, sign_in_ended
 
 LOGGER = logging.getLogger("kdcube.connection_hub.project_server_tools")
 
@@ -82,7 +82,13 @@ class ProjectServerTools:
             identity_scope=card.identity_scope)
 
     async def current_descriptor(self, context: GatewayProviderContext) -> ProviderDescriptor:
-        _label, found = await self._offered(context.resource.resource_id)
+        """Asked before every call. A refusal that lasts keeps its reason; any other error is "try again" to the gateway."""
+        try:
+            _label, found = await self._offered(context.resource.resource_id)
+        except ProjectAccountRefused as refusal:
+            if refusal.retryable:
+                raise
+            raise DelegatedGatewayError(refusal.reason, resource_id=context.resource.resource_id) from None
         return ProviderDescriptor(
             resource_id=context.resource.resource_id, revision="live", digest=found.descriptor_digest,
             operation_digests={tool.name: tool.descriptor_digest for tool in found.tools})
@@ -119,6 +125,8 @@ class ProjectServerTools:
             return _refused("project_server_too_slow", message="The server took too long. It may have done it all the same.")
         except Exception as exc:  # noqa: BLE001 - the cause may hold an address or a key, so only its kind is logged
             LOGGER.warning("[connection-hub.project-server-tools] a call failed: %s", type(exc).__name__)
+            if sign_in_ended(exc):
+                return _refused("lender_must_sign_in_again")
             return _refused("project_server_unavailable",
                             message="The server gave no answer that can be used. It may have done it all the same.")
 
@@ -142,6 +150,8 @@ class ProjectServerTools:
             return refusal
         except Exception as exc:  # noqa: BLE001 - its kind only
             LOGGER.warning("[connection-hub.project-server-tools] a server's tools can't be read: %s", type(exc).__name__)
+            if sign_in_ended(exc):
+                return ProjectAccountRefused("lender_must_sign_in_again")
             return ProjectAccountRefused("project_server_unavailable", retryable=True)
 
 

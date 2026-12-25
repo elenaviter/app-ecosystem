@@ -218,10 +218,16 @@ class ProjectServerDoor(ProjectAccountDoor):
             raise _away(exc) from None
 
 
+def sign_in_ended(exc: Exception) -> bool:
+    """Whether the server doesn't take the lender's sign-in any more: it is gone, can't be renewed, or was refused there."""
+    return (getattr(exc, "reason", "") in {"connector_credential_unavailable", "connector_oauth_reauthorization_required"}
+            or getattr(exc, "code", "") == "mcp_authorization_rejected")
+
+
 def _away(exc: Exception) -> ProjectAccountRefused:
-    if getattr(exc, "reason", "") in {"connector_credential_unavailable", "connector_oauth_reauthorization_required"}:
+    if sign_in_ended(exc):
         return ProjectAccountRefused("lender_must_sign_in_again")
     return ProjectAccountRefused("project_server_unavailable", retryable=True)
 
 
-__all__ = ["RIGHT", "ProjectServerDoor", "ServerRule", "sign_in_in"]
+__all__ = ["RIGHT", "ProjectServerDoor", "ServerRule", "sign_in_ended", "sign_in_in"]

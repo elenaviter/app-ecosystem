@@ -15,11 +15,12 @@ from types import SimpleNamespace
 import pytest
 
 import test_delegated_gateway_host as host_tests
+from app_foundation.mcp import RemoteMcpConnectionError
 from connection_hub.delegated_credentials.cards.model import CARD_KIND_AUTOMATION, ControlCardBinding
 from connection_hub.delegated_gateway import DelegatedGatewayError
 from connection_hub.remote_mcp import (
-    AUTH_BEARER, AUTH_OAUTH, BundleStorageRemoteMCPConnectorStore, RemoteMCPConnectorService, RemoteMCPDiscovery,
-    RemoteMCPEndpointPolicy, RemoteMCPOAuthCredential,
+    AUTH_BEARER, AUTH_OAUTH, BundleStorageRemoteMCPConnectorStore, RemoteMCPConnectorConflict, RemoteMCPConnectorService,
+    RemoteMCPDiscovery, RemoteMCPEndpointPolicy, RemoteMCPOAuthCredential,
 )
 from hub_services import hub_service
 
@@ -40,10 +41,13 @@ class Server:
     def __init__(self):
         self.offered = {name: {"name": name, "description": f"{name} it", "input_schema": SCHEMA} for name in ("search", "Add_note")}
         self.answer, self.wait, self.wait_list, self.seen, self.listed = {"found": 2}, 0.0, 0.0, [], 0
+        self.no_list = None
 
     async def discover(self, *, connector_id, **_):
         self.listed += 1
         await asyncio.sleep(self.wait_list)
+        if self.no_list is not None:
+            raise self.no_list
         return RemoteMCPDiscovery.build(connector_id=connector_id, tools=list(self.offered.values()), server_name="",
                                         server_version="", protocol_version="")
 
@@ -377,6 +381,38 @@ def test_a_server_that_hands_the_sign_in_back(world, echo, caplog):
     with caplog.at_level(logging.DEBUG):
         go(body())
     assert KEY not in caplog.text
+
+
+@pytest.mark.parametrize("ended", [
+    RemoteMcpConnectionError("mcp_authorization_rejected", "The remote MCP endpoint rejected the supplied authorization."),
+    RemoteMCPConnectorConflict("connector_oauth_reauthorization_required")])
+@pytest.mark.parametrize("at", ["its list", "the call"])
+def test_a_sign_in_the_server_no_longer_takes_is_said_as_that(world, ended, at):
+    """Trying again never helps there, so the answer says who has to do what. The tool comes back with the next sign-in."""
+    async def body():
+        loan = await world.lend(names=("search",))
+        tool = (await world.listed())[1]["search"]
+        if at == "its list":
+            world.server.no_list = ended
+        else:
+            world.server.answer = ended
+        if at == "its list":
+            with pytest.raises(DelegatedGatewayError) as refused:
+                await world.call(tool)
+            assert (refused.value.reason, refused.value.retryable) == ("lender_must_sign_in_again", False)
+        else:
+            said = (await world.call(tool)).structured_content
+            assert (said["reason"], said["retryable"]) == ("lender_must_sign_in_again", False)
+            assert said["message"] == "The person this server belongs to has to sign in to it again."
+        assert not loan["ended_at"], "the project keeps the server"
+        assert list((await world.listed())[1]) == ([] if at == "its list" else ["search"])
+        world.server.no_list, world.server.answer = None, {"found": 3}
+        assert (await world.call((await world.listed())[1]["search"])).structured_content == {"found": 3}
+        world.server.no_list = RemoteMcpConnectionError("mcp_unavailable", "away")
+        with pytest.raises(DelegatedGatewayError) as away:
+            await world.call(tool)
+        assert (away.value.reason, away.value.retryable) == ("resource_provider_unavailable", True), "one that is only away"
+    go(body())
 
 
 def test_a_slow_server_costs_only_itself(world):

@@ -55,6 +55,9 @@ As with accounts, and also when the person removes the server or signs in to it 
 before the server is removed; if that fails, the server stays. A server that can't be found at a call is only refused:
 its record may be away for a moment.
 
+When the server no longer takes the sign-in, or it can't be renewed, a call is refused with `lender_must_sign_in_again`
+and isn't marked as worth another try. A server that is only away stays `retryable`.
+
 ## Operations
 
 All take the person from the browser's session, never from the request.
