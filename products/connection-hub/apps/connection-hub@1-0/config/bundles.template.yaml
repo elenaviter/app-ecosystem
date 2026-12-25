@@ -75,6 +75,22 @@ bundles:
                 visibility: *default_visibility
               project_account_loan_end:
                 visibility: *default_visibility
+              project_server_loans_read:
+                visibility: *default_visibility
+              project_server_loans_mine:
+                visibility: *default_visibility
+              project_server_loan_uses:
+                visibility: *default_visibility
+              project_server_loan_open:
+                visibility: *default_visibility
+              project_server_question_read:
+                visibility: *default_visibility
+              project_server_question_answer:
+                visibility: *default_visibility
+              project_server_loan_lower:
+                visibility: *default_visibility
+              project_server_loan_end:
+                visibility: *default_visibility
               delegated_access_update:
                 visibility: *default_visibility
               delegated_access_apply_profile:
@@ -186,6 +202,19 @@ bundles:
           bundle_id: "problem-board@1-0"
           operation: "project_agent_github_authorize"
           peer_proof_secret_ref: "project_membership.peer_proof_secret"
+      # Outside MCP servers a project may use: an owner or admin of a project
+      # lets its agents call tools of a server of their own, over https only and
+      # at a public address only, whatever `remote_mcp.outbound` says. The
+      # project's own switch for outside MCP servers must be on. Off by default.
+      project_servers:
+        enabled: false
+        # The host names this deployment answers at, each with all names below
+        # it. A server there is never lent: its sign-in is the person's own
+        # access here. While this list is empty no server is lent at all.
+        own_hosts: []
+        # The projects this counts for at all, by their exact references.
+        # While this list is empty it counts for none.
+        projects: []
       # Accounts a project may use: an owner or admin of a project lets its
       # agents use an account of their own. The application is asked at each
       # call, signed with the secret of `credential_release` above. A new right

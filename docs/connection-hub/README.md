@@ -89,6 +89,7 @@ The package contracts are:
 - [Action confirmation, service-only](action-confirmation.md): one named person approves or denies a few sentences on their own device
 - [Project operation for a proven person, service-only](project-operation-for-person.md) (W615: a Telegram reply decided by its sender's own Cards)
 - [Accounts a project may use](project-accounts.md): an owner or admin lets every agent of a project use an account of their own
+- [Outside MCP servers a project may use](project-servers.md): the same for tools of a server they added
 - [Durable PostgreSQL authority generations](package/durable-authority-generations.md)
 - [Refresh retry after a lost token response](package/refresh-retry-after-lost-response.md) (current policy, approved 2026-09-30, W408)
 - [Delegated secret administration](package/delegated-secret-administration.md)

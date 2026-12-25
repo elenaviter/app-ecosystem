@@ -200,8 +200,10 @@ class HostedCardReader:
         project: str,
         capabilities: Sequence[str] = (),
         project_accounts: Any = None,
+        project_servers: Any = None,
     ) -> None:
         self._project_accounts = project_accounts
+        self._project_servers = project_servers
         self._access_service = access_service
         self._grantor_subject = grantor_subject
         self._access_id = access_id
@@ -236,7 +238,13 @@ class HostedCardReader:
                 entry = await self._project_accounts.entry_for(card)
             except Exception as exc:  # noqa: BLE001 - only this entry is left out; its kind is logged
                 LOGGER.warning("[delegated-gateway] the project's accounts can't be read: %s", type(exc).__name__)
-        return view if entry is None else replace(view, resources=(*view.resources, entry))
+        added = () if entry is None else (entry,)
+        if self._project_servers is not None:   # the same for the outside servers its project may use, one entry each
+            try:
+                added += await self._project_servers.entries_for(card)
+            except Exception as exc:  # noqa: BLE001 - only these entries are left out; its kind is logged
+                LOGGER.warning("[delegated-gateway] the project's servers can't be read: %s", type(exc).__name__)
+        return replace(view, resources=(*view.resources, *added)) if added else view
 
 
 def _public_policy(policy: Any) -> InvocationPolicyView | None:
@@ -637,6 +645,7 @@ async def build_hosted_gateway_binding(
     connections: Mapping[str, Any],
     managed_dispatch: ManagedDispatch | None = None,
     project_accounts: Any = None,
+    project_servers: Any = None,
 ) -> HostedGatewayBinding:
     view = DelegatedCredentialView.from_request(request)
     if (
@@ -685,13 +694,14 @@ async def build_hosted_gateway_binding(
         project=project,
         capabilities=capabilities,
         project_accounts=project_accounts,
+        project_servers=project_servers,
     )
     managed_host = HostedManagedKDCubeMCPHost(dispatch=managed_dispatch)
     providers = DelegatedMCPProviderRegistry(
         (
             ExternalRemoteMCPProvider(remote_mcp_service),
             *((ExternalRemoteA2AProvider(remote_a2a_service),) if remote_a2a_service is not None else ()),
-            *((project_accounts,) if project_accounts is not None else ()),
+            *(one for one in (project_accounts, project_servers) if one is not None),
             ManagedKDCubeMCPProvider(
                 managed_host,
                 resource_kinds=("catalog", "managed_kdcube_mcp"),
@@ -726,7 +736,8 @@ async def build_hosted_gateway_binding(
             providers=providers,
             invocation_policy=HostedInvocationPolicy(
                 invocation_policy_service,
-                decided_by_provider=tuple(project_accounts.resource_kinds) if project_accounts is not None else (),
+                decided_by_provider=tuple(kind for one in (project_accounts, project_servers) if one is not None
+                                          for kind in one.resource_kinds),
             ),
             audit=HostedGatewayAudit(),
             requestable=requestable,
