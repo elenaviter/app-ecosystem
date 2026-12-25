@@ -258,7 +258,7 @@ def test_a_refused_key_is_renewed_once_and_decided_again(world):
     (403, "insufficientPermissions", "lender_must_allow_at_the_provider"),
     (403, "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "lender_must_allow_at_the_provider"),
     (403, "SERVICE_DISABLED", "document_service_off"), (403, "accessNotConfigured", "document_service_off"),
-    (400, "failedPrecondition", "document_not_allowed"), (403, "userRateLimitExceeded", "document_not_readable_now"),
+    (403, "userRateLimitExceeded", "document_not_readable_now"),
     (500, "x", "document_not_readable_now"), (302, "x", "document_not_readable_now")])
 def test_googles_no_gets_our_own_word(world, status, reason, said):
     world.google = lambda request: httpx.Response(status, headers={"Location": "https://elsewhere.example"}, json={
@@ -279,6 +279,22 @@ def test_a_very_large_document_is_refused_before_it_is_all_here(world):
     world.google = lambda request: httpx.Response(200, stream=Endless())
     assert world.reads()["reason"] == "document_too_large"
     assert len(sent) < 45
+
+
+def test_a_request_google_does_not_take_is_our_fault_and_said_so(world, caplog):
+    def refusing(request, status="INVALID_ARGUMENT"):
+        return httpx.Response(400, json={"error": {"code": 400, "status": status, "message": f"team@library.example {KEY}"}})
+    world.google = lambda request: refusing(request) if "fields" in request.url.params else google_says("Hello")
+    assert world.reads()["text"] == "Hello" and len(world.asked) == 2   # only the list of parts: once more without it
+    assert len(world.rows) == 1   # one call of the agent, decided once
+    world.google = refusing
+    answer = world.reads()
+    assert answer["reason"] == "document_request_not_taken" and "not of the document or the account" in answer["message"]
+    assert not answer["retryable"] and len(world.asked) == 4
+    assert "400 INVALID_ARGUMENT" in caplog.text
+    assert not any(secret in caplog.text + json.dumps(answer) for secret in ("library.example", KEY))
+    world.google = lambda request: refusing(request, "FAILED_PRECONDITION")   # a file that is no Google document
+    assert world.reads()["reason"] == "document_not_allowed" and len(world.asked) == 5
 
 
 def test_an_answer_that_is_no_document_is_not_passed_on(world):
