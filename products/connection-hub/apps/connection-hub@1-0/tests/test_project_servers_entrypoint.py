@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from kdcube_ai_app.apps.chat.sdk.runtime.dynamic_module_loader import load_dynamic_module_for_path
 
@@ -23,6 +24,16 @@ def app(monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_connections_config", lambda one: one.connections)
     monkeypatch.setattr(module, "_runtime_tenant_project", lambda _: ("tenant", "project"))
     return entrypoint
+
+
+def test_the_example_settings_stand_where_they_are_read():
+    template = yaml.safe_load((Path(module.__file__).parent / "config/bundles.template.yaml").read_text())
+    config = next(item for item in template["bundles"]["items"] if "connections" in item.get("config", {}))["config"]
+    assert "project_servers" not in config
+    config["connections"]["project_servers"].update(ON["project_servers"])
+    config["connections"]["project_accounts"].update(ON["project_accounts"])
+    settings = module._project_servers_config(SimpleNamespace(bundle_props=config))
+    assert settings.enabled and settings.counts_for(LIBRARY)
 
 
 def test_it_is_put_together_only_when_every_setting_is_there(app):
