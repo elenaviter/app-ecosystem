@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from connection_hub.delegated_to_kdcube import operations as operations_module
+from connection_hub.delegated_to_kdcube.adapters import resolve_adapter
 from connection_hub.delegated_to_kdcube.models import DelegatedToKdcubeConfig
 from connection_hub.delegated_to_kdcube.operations import DelegatedToKdcubeOperations, NothingGranted
 from connection_hub.delegated_to_kdcube.providers.github import GitHubAppAdapter
@@ -117,6 +118,16 @@ async def test_a_service_that_separates_its_scopes_by_commas(world):
 def test_a_service_whose_rights_name_no_scope_keeps_them():
     claims = _config().providers["github"].claims
     assert [GitHubAppAdapter().granted_claims([CLAIM], claims, scope) for scope in ("", None, "read:user")] == [[CLAIM]] * 3
+
+
+@pytest.mark.parametrize(("setting", "kept"), [({}, ["read", "write"]), ({"check_granted_scopes": True}, ["read"]),
+                                               ({"check_granted_scopes": "yes"}, ["read", "write"])])
+def test_a_configured_provider_is_checked_only_where_its_settings_say_so(setting, kept):
+    provider = DelegatedToKdcubeConfig.from_config({"enabled": True, "providers": {"s1": {
+        "adapter": "oidc.generic", "oauth": {"token_url": "https://s1.example/token", **setting},
+        "claims": {"read": {"provider_scopes": ["s1.read"]}, "write": {"provider_scopes": ["s1.write"]}}}}}).providers["s1"]
+    adapter = resolve_adapter(provider.adapter).bind(provider=provider)
+    assert adapter.granted_claims(["read", "write"], provider.claims, "openid s1.read") == kept
 
 
 @pytest.mark.asyncio
