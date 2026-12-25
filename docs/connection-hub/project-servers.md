@@ -57,7 +57,8 @@ its record may be away for a moment.
 
 When the server no longer takes the sign-in, or it can't be renewed, a call is refused with `lender_must_sign_in_again`
 and isn't marked as worth another try. A server that is only away stays `retryable`. The project's row then says
-`sign_in_needed` with `sign_in_refused`, until the server takes the sign-in again or the person signs in anew.
+`sign_in_needed` with `sign_in_refused` once the server itself answered 401, until it takes the sign-in again or the person
+signs in anew. A 403 may be about one tool, and a failed renewal may be a short outage: neither changes the row.
 
 ## Operations
 

@@ -431,7 +431,13 @@ def test_the_projects_page_says_when_the_server_no_longer_takes_the_sign_in(worl
         tool = (await world.listed())[1]["search"]
         await world.call(tool)
         assert await row() == ("active", False) and world.records.kept == [], "an ordinary call writes nothing"
-        ended = RemoteMcpConnectionError("mcp_authorization_rejected", "no")
+        ended = RemoteMcpConnectionError("mcp_authorization_rejected", "no", details={"status": 401})
+        for unsure in (RemoteMcpConnectionError("mcp_authorization_rejected", "no", details={"status": 403}),
+                       RemoteMCPConnectorConflict("connector_oauth_reauthorization_required"),
+                       RemoteMcpConnectionError("mcp_rate_limited", "busy", details={"status": 429})):
+            world.server.no_list, world.server.answer = (unsure, {}) if at == "its list" else (None, unsure)
+            await world.listed() if at == "its list" else await world.call(tool)
+            assert await row() == ("active", False) and world.records.kept == [], "one forbidden tool, or a short outage"
         world.server.no_list, world.server.answer = (ended, {}) if at == "its list" else (None, ended)
         if at == "its list":
             for _ in range(3):

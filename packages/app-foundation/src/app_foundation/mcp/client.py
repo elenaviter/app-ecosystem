@@ -410,6 +410,7 @@ def _safe_connection_error(exc: Exception) -> RemoteMcpConnectionError:
             return RemoteMcpConnectionError(
                 "mcp_authorization_rejected",
                 "The remote MCP endpoint rejected the supplied authorization.",
+                details={"status": status_value},
             )
         headers = getattr(response, "headers", None)
         try:

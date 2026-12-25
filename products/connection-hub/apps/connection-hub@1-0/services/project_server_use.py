@@ -171,11 +171,16 @@ class ProjectServerDoor(ProjectAccountDoor):
 
     @asynccontextmanager
     async def _sign_in_watched(self, loan: Mapping[str, Any]) -> AsyncIterator[None]:
-        """Keeps on the record when the server stops taking the sign-in, and when it takes it again, for the project's page."""
+        """Keeps on the record when the server stops taking the sign-in, and when it takes it again, for the project's page.
+
+        Only the server's own 401 counts. A 403 may be about one tool, and a sign-in that couldn't be renewed may be a
+        sign-in server that is busy: neither sends a person to sign in for nothing.
+        """
         try:
             yield
         except Exception as exc:
-            if sign_in_ended(exc):
+            if (getattr(exc, "code", "") == "mcp_authorization_rejected"
+                    and dict(getattr(exc, "details", None) or {}).get("status") == 401):
                 await self._keep_sign_in(loan, refused=True)
             raise
         await self._keep_sign_in(loan, refused=False)
@@ -245,8 +250,7 @@ class ProjectServerDoor(ProjectAccountDoor):
 
 def sign_in_ended(exc: Exception) -> bool:
     """Whether the server doesn't take the lender's sign-in any more: it is gone, can't be renewed, or was refused there."""
-    return (getattr(exc, "reason", "") in {"connector_credential_unavailable", "connector_oauth_reauthorization_required",
-                                           "lender_must_sign_in_again"}
+    return (getattr(exc, "reason", "") in {"connector_credential_unavailable", "connector_oauth_reauthorization_required"}
             or getattr(exc, "code", "") == "mcp_authorization_rejected")
 
 
