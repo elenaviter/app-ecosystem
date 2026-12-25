@@ -144,8 +144,8 @@ class ProjectAccountDoor:
     """Decides one call. What it needs to know it asks through the functions it was given.
 
     ``composition(access_id, client_id)`` answers the Card with its Control as they are now, or None.
-    ``lender_role(project_ref, subject, caller)`` asks the application; ``caller`` is the person whose Card it is. ``account(subject, provider_id, account_id)`` reads the
-    lender's connected account. ``claim_of(provider_id, right)`` is the provider's own right for one of ours, or "".
+    ``lender_role(project_ref, subject, caller)`` asks the application; ``caller`` is the person whose Card it is.
+    ``account(subject, provider_id, account_id)`` reads the lender's connected account. ``claim_of(provider_id, right)`` is the provider's own right for one of ours, or "".
     ``chosen(card)`` is what the Card's owner chose for this agent, or None (``project_account_switch``).
     ``asks_each_time(composition, right)`` says whether the Card or the Control wants a person asked for each call.
     ``offered`` names the rights that may be used at all; None for every one.
@@ -194,6 +194,22 @@ class ProjectAccountDoor:
         loans = await _answer(self._loans.open_in_project(project_ref), "project_account_unavailable")
         return [loan for loan in loans if covers(loan, [right])]
 
+    async def loses_a_service(self, *, access_id: str, client_id: str, grants: Mapping[str, Any]) -> bool:
+        """Whether a Card saved with ``grants`` would no longer name a service it names now, one the project offers here.
+
+        A Card that never named it isn't limited, so without a "no" kept beside it, taking the last right away would
+        give the agent more than taking one of two.
+        """
+        try:
+            found, _project_ref = await self._agent(access_id, client_id)
+        except ProjectAccountRefused as refusal:
+            if refusal.retryable:
+                raise
+            return False   # no agent of a project: nothing to keep
+        return any(found.caller_card.resource_grants.get(place) and not grants.get(place)
+                   for place, held in found.control_card.resource_grants.items()
+                   if self._offered is None or self._offered.intersection(held))
+
     async def _agent(self, access_id: str, client_id: str) -> tuple[Any, str]:
         """The caller's Card with its Control as they are now, and the project they belong to."""
         if not access_id or not client_id:
@@ -211,7 +227,7 @@ class ProjectAccountDoor:
             raise ProjectAccountRefused("project_accounts_off_for_this_agent")
 
     async def _agent_may(self, found: Any, right: str) -> None:
-        """What holds for every account of the project: the right is offered, the Control has it, the Card isn't limited, nobody is asked."""
+        """What holds for every account: the right is offered, the Control has it, the Card isn't limited, nobody is asked."""
         if self._offered is not None and right not in self._offered:
             raise ProjectAccountRefused("project_account_right_not_offered")
         if control_has_union(found.control_card):
@@ -270,7 +286,9 @@ class ProjectAccountDoor:
     async def _account_still_there(self, loan: Mapping[str, Any], claim: str) -> None:
         account = await _answer(self._account(loan["lender_subject"], loan["provider_id"], loan["account_id"]),
                                 "project_account_unavailable")
-        if account is None or not same_account(loan, account):
+        if account is None:   # also what a store that is away for a moment answers; a disconnect ends the use itself
+            raise ProjectAccountRefused("project_account_unavailable", retryable=True)
+        if not same_account(loan, account):
             await self._end(loan, END_ACCOUNT)
             raise ProjectAccountRefused("project_account_loan_ended")
         if not account.connected:

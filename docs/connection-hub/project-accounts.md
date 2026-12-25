@@ -19,7 +19,8 @@ agent, or all of theirs in a project, also those they add later; the last word c
 Card down to single acts at its first approval. A Card that isn't an agent's needs an explicit "on".
 
 The choice is kept in a table of Connection Hub's app, not on the Card, so editing or renewing a Card can't lose it.
-When another agent takes over, the choice goes over to it before its Card is given; if that fails, no Card is given.
+When the owner takes the last right at such a service off a Card, the agent is switched off first, so taking more away
+never opens more. When another agent takes over, the choice goes over to it before its Card is given; if that fails, no Card is given.
 
 ## What an agent sees
 

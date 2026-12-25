@@ -91,13 +91,15 @@ class World:
         assert subject == "ana"   # never the agent's owner
         return self.accounts.get(account_id)
 
-    def use(self, loan=A, claim=READ, offered=None, **changes):
-        door = ProjectAccountDoor(loans=self, trace=self, composition=self.composition, lender_role=self.lender_role,
+    def door(self, offered=None):
+        return ProjectAccountDoor(loans=self, trace=self, composition=self.composition, lender_role=self.lender_role,
                                   account=self.account, claim_of=lambda provider, right: right,
                                   chosen=self.chosen, asks_each_time=self.asks_each_time, offered=offered)
+
+    def use(self, loan=A, claim=READ, offered=None, **changes):
         call = {"access_id": "card-ben", "client_id": "agent-ben", "account_id": call_name(loan),
                 "provider_id": "google", "claim": claim, "operation": "object.get", **changes}
-        return asyncio.run(door.use(**call))
+        return asyncio.run(self.door(offered).use(**call))
 
     def refuses(self, reason, retryable=False, **call):
         with pytest.raises(ProjectAccountRefused) as caught:
@@ -154,6 +156,21 @@ def test_a_card_its_owner_limited_at_the_service_opens_nothing_there(world):
     assert world.use().account_id == "acc-1"
 
 
+def test_taking_the_last_right_away_is_noticed_before_the_card_is_saved(world):
+    world.control.resource_grants, world.card.resource_grants = {DOOR: (READ, EDIT), "board": ("work",)}, {
+        DOOR: (READ,), "board": ("work",)}
+    loses = lambda grants: asyncio.run(world.door(frozenset({READ})).loses_a_service(
+        access_id="card-ben", client_id="agent-ben", grants=grants))
+    assert loses({"board": ["work"]}) and loses({DOOR: [], "board": ["work"]})
+    assert not loses({DOOR: [EDIT]})      # one of two: the Card itself says so
+    assert not loses({DOOR: [READ]})      # the board's own rights are no matter of these accounts
+    world.card.resource_grants = {"board": ("work",)}
+    assert not loses({})                  # it never named the service
+    world.broken = {"card"}
+    with pytest.raises(ProjectAccountRefused):
+        loses({})
+
+
 def test_the_owner_switches_it_off_for_their_agent(world):
     world.choice = False
     world.refuses("project_accounts_off_for_this_agent")
@@ -205,7 +222,12 @@ def test_the_account_must_be_the_one_that_was_chosen(world):
     world.refuses("lender_must_allow_at_the_provider")
     world.accounts["acc-1"] = account(incarnation="second")   # signed in again, same fixed id
     assert world.use().account_id == "acc-1"
-    del world.accounts["acc-1"]
+    held = world.accounts.pop("acc-1")   # a store that is away for a moment answers the same
+    world.refuses("project_account_unavailable", retryable=True)
+    assert world.loans[A]["ended_at"] is None
+    world.accounts["acc-1"] = held
+    assert world.use().account_id == "acc-1"
+    world.accounts["acc-1"] = replace(held, external_subject=held.email, incarnation="third")   # an address may be somebody else's by now
     world.refuses("project_account_loan_ended")
     assert world.loans[A]["end_reason"] == "account_disconnected"
 

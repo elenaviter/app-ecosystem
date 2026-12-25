@@ -2493,6 +2493,19 @@ async def _keep_project_account_choice(entrypoint: Any, request: Any, owner: str
         await _project_account_switch(entrypoint).keep_for_successor(held.card)
 
 
+async def _keep_project_account_limit(entrypoint: Any, service: Any, user: Mapping[str, Any], access_id: str,
+                                      grants: Any) -> None:
+    """Before a Card is saved without the last right it had at a service of the project: its agent is switched off."""
+    if (getattr(entrypoint, "pg_pool", None) is None or not isinstance(grants, Mapping)
+            or not _project_accounts_config(entrypoint).enabled):
+        return
+    owner = str(user.get("user_id") or "").strip()
+    held = await service.held_card(grantor_subject=owner, access_id=access_id)
+    if held is not None and await _project_account_door(entrypoint).loses_a_service(
+            access_id=access_id, client_id=held.card.client_id, grants=grants):
+        await _project_account_switch(entrypoint).choose(owner=owner, client_id=held.card.client_id, on=False)
+
+
 def _project_account_tools(entrypoint: Any) -> Any:
     """What an agent finds in its list of tools for the accounts its project may use; None while this is off."""
     config = _project_accounts_config(entrypoint)
@@ -8847,6 +8860,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 if _publication is not None and _publication.changed:
                     # The Save would edit the older descriptor: the administrator reviews the new Control first.
                     return descriptor_control_changed_refusal(_publication)
+                try:
+                    await _keep_project_account_limit(self, access_service, user, _access_id_for_log,
+                                                      payload.get("resource_grants"))
+                except Exception as exc:  # noqa: BLE001 - a limit that can't be kept is not saved as if it were
+                    LOGGER.warning("[connection-hub.project-accounts] a limit was not kept: %s", type(exc).__name__)
+                    return project_accounts.unavailable("project_accounts_unavailable")
+
                 async def _owner_save() -> Any:
                     return await access_service.update_access(
                         user,
