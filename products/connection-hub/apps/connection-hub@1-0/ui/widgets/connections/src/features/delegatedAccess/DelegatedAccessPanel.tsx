@@ -890,11 +890,15 @@ function OAuthCardRequest({ draft }: { draft: OAuthConsentDraft }) {
           ownerTitle={draft.grantor.subject}
           layout="facts"
         />
-        <dt>{multiResource ? 'Authorization route' : 'Entry service'}</dt>
-        <dd>
-          <strong>{draft.entry_door.label || 'Service endpoint'}</strong>
-          <DoorRef value={draft.entry_door.resource} />
-        </dd>
+        {draft.entry_door.label || draft.entry_door.resource ? (
+          <>
+            <dt>{multiResource ? 'Authorization route' : 'Entry service'}</dt>
+            <dd>
+              <strong>{draft.entry_door.label || 'Service endpoint'}</strong>
+              {draft.entry_door.resource ? <DoorRef value={draft.entry_door.resource} /> : null}
+            </dd>
+          </>
+        ) : null}
         <dt>Requested authority</dt>
         <dd><ChipRow entries={draft.oauth.requested_scopes} /></dd>
         {deviceAuthorization ? (
