@@ -23,15 +23,13 @@ from typing import Any
 
 from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT
 from connection_hub.delegated_credentials.controls.effective import control_has_union
-from connection_hub.delegated_credentials.project_account_loan import (
+from .project_account_loan import (
     END_ACCOUNT, END_ROLE, PostgresProjectAccountLoans, ProjectAccountLoanError, covers, loan_id_of,
 )
 from connection_hub.hub.authenticator_store import schema_for_scope
 
 LOGGER = logging.getLogger("connection_hub.project_account_use")
 
-# The Card's own switch: "on" or "off". Set by its owner alone.
-PROJECT_ACCOUNTS_PROPERTY = "project_accounts"
 KEEP_DAYS = 30
 SYSTEM = "connection-hub"
 
@@ -73,10 +71,9 @@ def project_of(card: Any) -> str:
     return binding.issuer_ref
 
 
-def switched_on(card: Any) -> bool:
-    """On for an agent's Card unless its owner switched it off; any other Card needs the owner's explicit on."""
-    value = dict(getattr(card, "properties", None) or {}).get(PROJECT_ACCOUNTS_PROPERTY)
-    return value == "on" or (value is None and card.card_kind == CARD_KIND_AGENT)
+def switched_on(card: Any, chosen: bool | None) -> bool:
+    """On for an agent's Card unless its owner chose off; any other Card needs the owner's explicit on."""
+    return chosen is True or (chosen is None and card.card_kind == CARD_KIND_AGENT)
 
 
 def same_account(loan: Mapping[str, Any], account: Any) -> bool:
@@ -149,6 +146,7 @@ class ProjectAccountDoor:
     ``composition(access_id, client_id)`` answers the Card with its Control as they are now, or None.
     ``lender_role(project_ref, subject, caller)`` asks the application; ``caller`` is the person whose Card it is. ``account(subject, provider_id, account_id)`` reads the
     lender's connected account. ``claim_of(provider_id, right)`` is the provider's own right for one of ours, or "".
+    ``chosen(card)`` is what the Card's owner chose for this agent, or None (``project_account_switch``).
     ``asks_each_time(composition, right)`` says whether the Card or the Control wants a person asked for each call.
     ``offered`` names the rights that may be used at all; None for every one.
     """
@@ -157,29 +155,24 @@ class ProjectAccountDoor:
         self, *, loans: PostgresProjectAccountLoans, trace: PostgresProjectAccountTrace,
         composition: Callable[[str, str], Awaitable[Any]], lender_role: Callable[[str, str, str], Awaitable[LenderRole]],
         account: Callable[[str, str, str], Awaitable[Any]], claim_of: Callable[[str, str], str],
-        asks_each_time: Callable[[Any, str], Awaitable[bool]], offered: frozenset[str] | None = None,
+        chosen: Callable[[Any], Awaitable[bool | None]], asks_each_time: Callable[[Any, str], Awaitable[bool]],
+        offered: frozenset[str] | None = None,
     ) -> None:
         self._loans, self._trace = loans, trace
         self._composition, self._lender_role, self._account = composition, lender_role, account
         self._claim_of, self._asks_each_time, self._offered = claim_of, asks_each_time, offered
+        self._chosen = chosen
 
     async def use(self, *, access_id: str, client_id: str, account_id: str, provider_id: str, claim: str,
                   operation: str) -> ProjectAccountUse:
         """Whose account this call opens, or ``ProjectAccountRefused``."""
-        if not access_id or not client_id:
-            raise ProjectAccountRefused("project_account_needs_an_agent")
         try:
             loan_id = loan_id_of(account_id)
         except ProjectAccountLoanError as exc:
             raise ProjectAccountRefused(str(exc)) from None
         if not loan_id:
             raise ProjectAccountRefused("project_account_loan_invalid")
-        found = await _answer(self._composition(access_id, client_id), "agent_card_unavailable")
-        if found is None:
-            raise ProjectAccountRefused("agent_card_not_valid")
-        project_ref = project_of(found.caller_card)
-        if not project_ref or found.control_card is None:
-            raise ProjectAccountRefused("agent_card_has_no_project")
+        found, project_ref = await self._agent(access_id, client_id)
         loan = await _answer(self._loans.read(project_ref=project_ref, loan_id=loan_id), "project_account_unavailable")
         if loan is None:   # also a record of another project: the caller learns nothing about it
             raise ProjectAccountRefused("project_account_loan_not_found")
@@ -193,28 +186,60 @@ class ProjectAccountDoor:
         return ProjectAccountUse(loan_id=loan_id, project_ref=project_ref, lender_subject=loan["lender_subject"],
                                  provider_id=loan["provider_id"], account_id=loan["account_id"], claim=claim)
 
+    async def choices(self, *, access_id: str, client_id: str, right: str) -> list[dict[str, Any]]:
+        """The project's records this agent could name for this right now. It opens none of them: ``use`` decides."""
+        found, project_ref = await self._agent(access_id, client_id)
+        await self._owner_left_it_on(found.caller_card)
+        await self._agent_may(found, right)
+        loans = await _answer(self._loans.open_in_project(project_ref), "project_account_unavailable")
+        return [loan for loan in loans if covers(loan, [right])]
+
+    async def _agent(self, access_id: str, client_id: str) -> tuple[Any, str]:
+        """The caller's Card with its Control as they are now, and the project they belong to."""
+        if not access_id or not client_id:
+            raise ProjectAccountRefused("project_account_needs_an_agent")
+        found = await _answer(self._composition(access_id, client_id), "agent_card_unavailable")
+        if found is None:
+            raise ProjectAccountRefused("agent_card_not_valid")
+        project_ref = project_of(found.caller_card)
+        if not project_ref or found.control_card is None:
+            raise ProjectAccountRefused("agent_card_has_no_project")
+        return found, project_ref
+
+    async def _owner_left_it_on(self, card: Any) -> None:
+        if not switched_on(card, await _answer(self._chosen(card), "agent_card_unavailable")):
+            raise ProjectAccountRefused("project_accounts_off_for_this_agent")
+
+    async def _agent_may(self, found: Any, right: str) -> None:
+        """What holds for every account of the project: the right is offered, the Control has it, the Card isn't limited, nobody is asked."""
+        if self._offered is not None and right not in self._offered:
+            raise ProjectAccountRefused("project_account_right_not_offered")
+        if control_has_union(found.control_card):
+            raise ProjectAccountRefused("project_account_not_with_either_one")
+        places = [place for place, grants in found.control_card.resource_grants.items() if right in grants]
+        if not places:
+            raise ProjectAccountRefused("project_does_not_allow_this")
+        # A Card needn't name the service at all. One that names it without this right was limited by its owner.
+        held = found.caller_card.resource_grants
+        if any(place in held and right not in held[place] for place in places):
+            raise ProjectAccountRefused("agent_card_is_limited")
+        if await _answer(self._asks_each_time(found, right), "agent_card_unavailable"):
+            raise ProjectAccountRefused("project_account_asks_each_time")
+
     async def _decide(self, found: Any, loan: Mapping[str, Any], *, provider_id: str, claim: str,
                       ) -> tuple[str, ProjectAccountRefused | None]:
         right = ""
         try:
             if loan["ended_at"] is not None:
                 raise ProjectAccountRefused("project_account_loan_ended")
-            if not switched_on(found.caller_card):
-                raise ProjectAccountRefused("project_accounts_off_for_this_agent")
+            await self._owner_left_it_on(found.caller_card)
             if provider_id != loan["provider_id"]:
                 raise ProjectAccountRefused("project_account_of_another_service")
             right = self._right_for(loan, claim)
             if not covers(loan, [right]):
                 raise ProjectAccountRefused("lender_must_allow" if right not in loan["rights_allowed"]
                                             else "project_account_right_not_given")
-            if self._offered is not None and right not in self._offered:
-                raise ProjectAccountRefused("project_account_right_not_offered")
-            if control_has_union(found.control_card):
-                raise ProjectAccountRefused("project_account_not_with_either_one")
-            if not any(right in grants for grants in found.control_card.resource_grants.values()):
-                raise ProjectAccountRefused("project_does_not_allow_this")
-            if await _answer(self._asks_each_time(found, right), "agent_card_unavailable"):
-                raise ProjectAccountRefused("project_account_asks_each_time")
+            await self._agent_may(found, right)
             await self._lender_still_may(loan, str(found.caller_card.grantor_subject or ""))
             await self._account_still_there(loan, claim)
         except ProjectAccountRefused as refusal:
@@ -270,6 +295,6 @@ async def _answer(asked: Awaitable[Any], reason: str) -> Any:
 
 
 __all__ = [
-    "KEEP_DAYS", "LenderRole", "PROJECT_ACCOUNTS_PROPERTY", "PostgresProjectAccountTrace", "ProjectAccountDoor",
+    "KEEP_DAYS", "LenderRole", "PostgresProjectAccountTrace", "ProjectAccountDoor",
     "ProjectAccountRefused", "ProjectAccountUse", "project_of", "same_account", "switched_on",
 ]

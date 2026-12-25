@@ -4,9 +4,12 @@ import copy
 
 import pytest
 
-from connection_hub.account_lender_proof import (
-    AccountLenderAnswerInvalid, read_account_lender_answer, sign_account_lender_question, verify_account_lender_question,
-)
+from hub_services import hub_service
+
+_proof = hub_service("account_lender_proof")
+AccountLenderAnswerInvalid, read_account_lender_answer = _proof.AccountLenderAnswerInvalid, _proof.read_account_lender_answer
+sign_account_lender_question = _proof.sign_account_lender_question
+verify_account_lender_question = _proof.verify_account_lender_question
 
 SECRET, NOW = "s" * 40, 1_800_000_000
 

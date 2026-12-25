@@ -65,6 +65,10 @@ bundles:
                 visibility: *default_visibility
               project_account_question_read:
                 visibility: *default_visibility
+              project_account_switch_read:
+                visibility: *default_visibility
+              project_account_switch_choose:
+                visibility: *default_visibility
               project_account_question_answer:
                 visibility: *default_visibility
               project_account_loan_lower:
@@ -184,13 +188,15 @@ bundles:
           peer_proof_secret_ref: "project_membership.peer_proof_secret"
       # Accounts a project may use: an owner or admin of a project lets its
       # agents use an account of their own. The application is asked at each
-      # call, signed with the secret of `credential_release` above. `services`
-      # names the applications on this server that may ask whose account a call
-      # opens. A new right is offered by adding it to `rights`. Off by default.
+      # call, signed with the secret of `credential_release` above. A new right
+      # is offered by adding it to `rights`. Off by default.
       project_accounts:
         enabled: false
-        services:
-        - "kdcube-services@1-0"
+        # Agents read a Google document through this app itself. Reading only.
+        read_documents: false
+        # The applications on this server that may ask whose account a call
+        # opens. None so far.
+        services: []
         # What may be allowed and used so far, by the names of the catalog.
         rights:
         - "docs:read"

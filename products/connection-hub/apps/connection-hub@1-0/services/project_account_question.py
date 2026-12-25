@@ -15,7 +15,7 @@ import secrets
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from connection_hub.delegated_credentials.project_account_loan import ProjectAccountLoanError, normalized_rights
+from .project_account_loan import ProjectAccountLoanError, normalized_rights
 from connection_hub.hub.authenticator_store import schema_for_scope
 
 TTL_SECONDS = 10 * 60

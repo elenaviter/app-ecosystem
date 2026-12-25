@@ -207,22 +207,3 @@ def test_a_decision_must_name_this_card_and_this_action_and_a_write_must_come_fr
         refused = asyncio.run(call(ProjectAgentCardAccess(host, Port({(PROJECT, "write"): reader}))))
         assert refused["status"] == 403 and refused["reason"] == "decision_via_cannot_edit"
     assert not any(name in {"update_access", "apply_authorization_profile"} for name, _ in host.calls)
-
-
-def test_only_the_owner_sets_whether_the_agent_uses_the_projects_accounts():
-    class WithCard(Host):
-        async def _load_record(self, access_id, *, grantor_subject):
-            assert (access_id, grantor_subject) == (ACCESS, "owner-one")
-            return SimpleNamespace(properties={"project_accounts": "off"})
-
-    host, port = WithCard(), Port({(PROJECT, "write"): _allow("project_admin", "write")})
-
-    def save(user, properties):
-        return asyncio.run(ProjectAgentCardAccess(host, port).update(
-            user, access_id=ACCESS, project_ref=PROJECT, properties=properties))
-
-    for properties in ({"project_accounts": "on"}, {}, {"other": "1"}):   # left out would switch it on again
-        assert save(ADA, properties)["error"] == "project_accounts_owner_only"
-    assert not [call for call in host.calls if call[0] == "update_access"]
-    assert save(ADA, {"project_accounts": "off", "other": "1"})["ok"] is True
-    assert save({**ADA, "user_id": "owner-one"}, {"project_accounts": "on"})["ok"] is True

@@ -14,16 +14,17 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from connection_hub.account_lender_proof import (
+from .account_lender_proof import (
     ACCOUNT_LENDER_OPERATION, read_account_lender_answer, sign_account_lender_question,
 )
 from connection_hub.bundle_operations import normalize_bundle_operation_result
 from connection_hub.delegated_credentials.admission import MIN_SERVICE_SECRET_BYTES
-from connection_hub.delegated_credentials.project_account_loan import (
+from .project_account_loan import (
     END_ADMIN, END_LENDER, PostgresProjectAccountLoans, ProjectAccountLoanError, call_name, normalized_rights,
 )
-from connection_hub.delegated_credentials.project_account_question import MAX_ACCOUNTS, PostgresProjectAccountQuestions
-from connection_hub.delegated_credentials.project_account_use import (
+from .project_account_question import MAX_ACCOUNTS, PostgresProjectAccountQuestions
+from .project_account_switch import PostgresProjectAccountSwitch
+from .project_account_use import (
     LenderRole, PostgresProjectAccountTrace, ProjectAccountDoor, ProjectAccountRefused, same_account,
 )
 from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import call_bundle_operation, current_peer_caller_bundle_id
@@ -33,7 +34,7 @@ PAGE_PARAMETER = "project_accounts_question"
 
 _NOT_FOUND = {"project_account_loan_not_found", "project_account_question_gone"}
 _FORBIDDEN = {"project_account_owner_or_admin_required", "project_account_service_required", "project_accounts_off",
-              "project_account_requires_person"}
+              "project_account_requires_person", "project_account_no_agent_here"}
 
 
 def refused(code: str, **details: Any) -> dict[str, Any]:
@@ -50,6 +51,7 @@ class ProjectAccountsConfig:
     enabled: bool
     services: frozenset[str]
     rights: frozenset[str] = frozenset()   # what may be allowed and used so far
+    read_documents: bool = False   # agents read a document through this app itself
 
     @classmethod
     def read(cls, connections: Mapping[str, Any]) -> ProjectAccountsConfig:
@@ -60,7 +62,8 @@ class ProjectAccountsConfig:
             listed = raw.get(key)
             return frozenset(name for name in (listed if isinstance(listed, (list, tuple)) else ())
                              if isinstance(name, str) and name)
-        return cls(raw.get("enabled") is True, names("services"), names("rights"))
+        return cls(raw.get("enabled") is True, names("services"), names("rights"),
+                   raw.get("read_documents") is True)
 
 
 def claims_by_right(connections: Mapping[str, Any]) -> Callable[[str, str], str]:
@@ -152,6 +155,12 @@ class ProjectAccounts:
             {"loan_id": loan["loan_id"], "project_ref": loan["project_ref"], "provider_id": loan["provider_id"],
              "account_id": loan["account_id"], "rights": list(loan["rights"])}
             for loan in await self._loans.open_of_lender(owner)]}
+
+    async def for_agents_owner(self, *, project_ref: str) -> list[dict[str, Any]]:
+        """What the project's agents may use, for a person who has one there: who allowed which account, how far."""
+        return [{name: shown[name] for name in ("loan_id", "provider_id", "name", "lender_subject", "rights", "state")}
+                for shown in [await self._shown(loan, "") for loan in await self._loans.open_in_project(project_ref)]
+                if shown["rights"]]
 
     async def trace(self, *, owner: str, project_ref: str, loan_id: str) -> dict[str, Any]:
         loan = await self._loans.read(project_ref=project_ref, loan_id=loan_id)

@@ -17,7 +17,8 @@ import { subscribeConnectionHubEvents } from '../../api/dataBus';
 import { DelegatedResourceCatalog, operationRows } from './DelegatedResourceCatalog';
 import { AgentCardConsentReview } from './AgentCardConsentReview';
 import { agentJoin, agentMay } from './agentJoin';
-import { hasProjectAccounts, PROJECT_ACCOUNTS_PROPERTY, projectAccountsOn, startsOn, withProjectAccounts } from '../projectAccounts/cardSwitch';
+import { hasProjectAccounts, projectAccountsOn, startsOn } from '../projectAccounts/cardSwitch';
+import { chooseProjectAccounts } from '../projectAccounts/chooseProjectAccounts';
 import { ProjectAccountsSwitch } from '../projectAccounts/ProjectAccountsSwitch';
 import { decisionProblem } from './consentProblem';
 import {
@@ -1337,6 +1338,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const dispatch = useAppDispatch();
   const platformUserId = useAppSelector((s) => s.identity.platformUserId || s.delegatedAccess.platformUserId);
   const projectAccounts = useAppSelector((s) => s.delegatedAccess.projectAccounts);
+  const projectAccountsTakenOut = useAppSelector((s) => s.delegatedAccess.projectAccountsTakenOut);
   const {
     items,
     focusedCard,
@@ -2035,9 +2037,9 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     && !sameSet(oauthDraft!.oauth.requested_scopes || [], [MACHINE_PROFILE_SCOPE]);
   const newProjectAccounts = () => {
     if (createProjectAccounts !== null || !oauthDraft) return createProjectAccounts ?? true;
-    if (oauthDraft.selection.properties?.[PROJECT_ACCOUNTS_PROPERTY] !== undefined) {
-      return projectAccountsOn(oauthDraft.selection.properties);
-    }
+    const before = items.find((item) => item.client_id === oauthDraft.client.client_id && item.project_accounts_on !== undefined);
+    if (before) return projectAccountsOn(before);
+    if (projectAccountsTakenOut) return false;
     return startsOn(Object.fromEntries(Object.entries(oauthDraft.selection.resource_operations || {})
       .map(([resource, operations]) => [resource, notManaged(resource, operations || [])])), operationsToSave());
   };
@@ -2092,6 +2094,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         setOAuthDraftAttempt((n) => n + 1);
       };
       try {
+        if (offersProjectAccounts) await chooseProjectAccounts(oauthDraft.client.client_id, newProjectAccounts());
         const result = await approveOAuthConsent({
           draftId: oauthDraft.draft_id,
           label: label.trim() || oauthDraft.selection.label || 'Connected client',
@@ -2100,9 +2103,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           invocationPolicies: invocationModes,
           namedServiceOperations: encodedNamedServiceOperations,
           accountScope: createAccountScope,
-          properties: offersProjectAccounts
-            ? { ...applicationOperationProperties, [PROJECT_ACCOUNTS_PROPERTY]: newProjectAccounts() ? 'on' : 'off' }
-            : applicationOperationProperties,
+          properties: applicationOperationProperties,
           expectedCardRevision: oauthDraft.card_revision,
           expectedCatalogVersion: oauthDraft.catalog_version,
         });
@@ -2738,7 +2739,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         : item.composition_mode === 'or' ? 'or' : 'and',
     );
     setEditConversationTargets(cardConversationTargets(item.properties));
-    setEditProjectAccounts(projectAccountsOn(item.properties));
+    setEditProjectAccounts(projectAccountsOn(item));
     setEditAgentCapabilities(agentCapabilitySelectionMap(
       item.source === 'control' && isAgentDescriptorControl(item.properties)
         ? cardAgentCapabilityDefaults(item.properties)
@@ -3947,7 +3948,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       ? cardAgentCapabilityAuthority(item.properties)
       : null;
     const editedProperties = changedEditorCardProperties({
-      selected: withProjectAccounts(baseProperties, item.properties, editProjectAccounts),
+      selected: baseProperties,
       seeded: propertiesFor(
         seedApplicationOperationRolePolicy(item.properties, item.resource_grants),
         cardConversationTargets(item.properties),
@@ -4048,7 +4049,18 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
             : updated?.message || `Save was not applied: ${updated?.error || 'request refused'}`);
       return;
     }
-    if (isNothingToSave(updated)) {
+    // The switch for the project's accounts stands beside the Card, so it is saved by a request of its own.
+    const switched = projectAccounts && hasProjectAccounts(item, platformUserId)
+      && editProjectAccounts !== projectAccountsOn(item);
+    if (switched) {
+      try {
+        await chooseProjectAccounts(item.client_id || '', editProjectAccounts);
+      } catch {
+        setEditActionError(`${isNothingToSave(updated) ? '' : 'The Card is saved. '}"Accounts of the project" is not changed. Try again.`);
+        return;
+      }
+    }
+    if (isNothingToSave(updated) && !switched) {
       // W755 (operator diagram, 2026-10-11): "identical ──► ok "nothing to save" (no new revision)". The editor
       // stays open on the same draft and the same revision.
       setEditSaveNotice(NOTHING_TO_SAVE_MESSAGE);

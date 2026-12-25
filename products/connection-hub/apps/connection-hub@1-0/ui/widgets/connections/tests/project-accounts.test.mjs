@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { moreAbout, questionFromLocation, rightsInWords, whatFollows } from '../src/features/projectAccounts/projectAccountWords.ts'
-import { hasProjectAccounts, projectAccountsOn, startsOn, withProjectAccounts } from '../src/features/projectAccounts/cardSwitch.ts'
+import { hasProjectAccounts, projectAccountsOn, startsOn } from '../src/features/projectAccounts/cardSwitch.ts'
 
 const account = (...rights) => ({ provider_id: 'google', name: 'team@library.example', rights })
 
@@ -31,13 +31,11 @@ test('only a question the Hub made is read from the address', () => {
   }
 })
 
-test('the switch is on until its owner turns it off, and an unchanged one is not saved', () => {
+test('the switch is on until its owner turns it off', () => {
+  assert.equal(projectAccountsOn(undefined), true)
   assert.equal(projectAccountsOn({}), true)
-  assert.equal(projectAccountsOn({ project_accounts: 'off' }), false)
-  assert.equal(projectAccountsOn({ project_accounts: true }), false)
-  assert.deepEqual(withProjectAccounts({ a: 1 }, {}, true), { a: 1 })
-  assert.deepEqual(withProjectAccounts({ a: 1 }, {}, false), { a: 1, project_accounts: 'off' })
-  assert.deepEqual(withProjectAccounts({}, { project_accounts: 'off' }, true), { project_accounts: 'on' })
+  assert.equal(projectAccountsOn({ project_accounts_on: true }), true)
+  assert.equal(projectAccountsOn({ project_accounts_on: false }), false)
 })
 
 test('only the owner of an agent that works in a project sees the switch', () => {

@@ -10,7 +10,8 @@ test('one question, one answer, and the opening page hears only that it was answ
     t.skip('no Chromium available; set PLAYWRIGHT_CHROMIUM_EXECUTABLE to run the mounted page')
     return
   }
-  const server = await startFixtureServer()
+  const session = new URL('./fixtures/no-session.ts', import.meta.url).pathname
+  const server = await startFixtureServer({ '@kdcube/components-core/session': session })
   try {
     const open = async (query, size = { width: 1100, height: 700 }) => {
       const page = await browser.newPage({ viewport: size })

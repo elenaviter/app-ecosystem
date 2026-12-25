@@ -1,20 +1,10 @@
-// The switch "Accounts of the project" on an agent's Card: may this agent use the accounts that owners and admins of its
-// project let the team use? Its owner alone sets it.
+// The switch "Accounts of the project" of an agent: may it use the accounts that owners and admins of its project let the
+// team use? Its owner alone sets it. It stands beside the Card, never on it, so no change of the Card can lose it.
 import type { DelegatedAccessRecord } from '../../api/types';
 
-export const PROJECT_ACCOUNTS_PROPERTY = 'project_accounts';
-
-/** On unless it was switched off: the same rule as the server's, for an agent's Card. */
-export function projectAccountsOn(properties: Record<string, unknown> | undefined): boolean {
-  const value = properties?.[PROJECT_ACCOUNTS_PROPERTY];
-  return value === undefined || value === 'on';
-}
-
-/** The properties with the switch as chosen; unchanged when the choice is what already stands. */
-export function withProjectAccounts(
-  properties: Record<string, unknown>, stored: Record<string, unknown> | undefined, on: boolean,
-): Record<string, unknown> {
-  return on === projectAccountsOn(stored) ? properties : { ...properties, [PROJECT_ACCOUNTS_PROPERTY]: on ? 'on' : 'off' };
+/** On unless its owner switched it off: the same rule as the server's, for an agent's Card. */
+export function projectAccountsOn(item: Pick<DelegatedAccessRecord, 'project_accounts_on'> | undefined): boolean {
+  return item?.project_accounts_on !== false;
 }
 
 /** Only on the Card of an agent that works in a project, and only for its owner. */

@@ -211,7 +211,13 @@ def test_taking_over_from_another_agent_asks_for_its_own_permission_and_names_bo
     monkeypatch.setitem(owner, "card_succession_store", lambda _entrypoint, *scope: scope)
     monkeypatch.setattr(routes, "approve_succeeding_device", succeeding, raising=False)
 
-    host = instance.bundle_props["project_membership"]["provider"]["bundle_id"]
+    host, kept = instance.bundle_props["project_membership"]["provider"]["bundle_id"], []
+
+    async def keep(_entrypoint, _request, owner_subject, access_id):
+        assert not given   # before the new Card is given
+        kept.append((owner_subject, access_id))
+
+    monkeypatch.setitem(owner, "_keep_project_account_choice", keep)
 
     def approve(**changes):
         with bind_peer_caller_bundle_id(host):
@@ -219,6 +225,18 @@ def test_taking_over_from_another_agent_asks_for_its_own_permission_and_names_bo
 
     assert approve() == {"ok": True} and asked == ["rotate_shared"]
     [decision] = given
+    assert kept == [(payload["owner_subject"], "card-old")]
+
+    async def lost(*_):
+        raise RuntimeError("the database is away")
+
+    # What the owner chose about the project's accounts can't be kept: no new Card.
+    monkeypatch.setitem(owner, "_keep_project_account_choice", lost)
+    assert approve()["status"] == 503 and len(given) == 1
+    asked.pop()
+    given.clear()
+    given.append(decision)
+    monkeypatch.setitem(owner, "_keep_project_account_choice", lambda *_: asyncio.sleep(0))
     assert {key: decision[key] for key in names} == names and decision["claims"] == ("tenant", "host")
     assert decision["project_ref"] == payload["project_ref"] and decision["machine"] == payload["machine"]
 
@@ -421,6 +439,8 @@ def _approve_seen(monkeypatch, *, catalogs, knows_within=True, permission_answer
         monkeypatch, catalog_version="c2", catalogs=catalogs, permission_answer=permission_answer)
     seen = []
     if succeeds:
+        monkeypatch.setitem(type(instance).project_agent_launch_approve.__globals__, "_keep_project_account_choice",
+                            lambda *_: asyncio.sleep(0))
         payload = {**payload, "succeeds": succeeds}
         instance.pg_pool = object()
         monkeypatch.setitem(type(instance).project_agent_launch_approve.__globals__, "card_succession_store",

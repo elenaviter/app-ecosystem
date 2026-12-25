@@ -6,15 +6,23 @@ import os
 import uuid
 
 import pytest
+from hub_services import hub_service
 
-from connection_hub.delegated_credentials.project_account_loan import (
-    END_ADMIN, END_LENDER, PostgresProjectAccountLoans, ProjectAccountLoanError, call_name, covers, loan_id_of,
-    normalized_rights,
-)
-from connection_hub.delegated_credentials.project_account_question import (
-    PostgresProjectAccountQuestions, checked_accounts,
-)
-from connection_hub.delegated_credentials.project_account_use import KEEP_DAYS, PostgresProjectAccountTrace
+_loan = hub_service("project_account_loan")
+END_ADMIN = _loan.END_ADMIN
+END_LENDER = _loan.END_LENDER
+PostgresProjectAccountLoans = _loan.PostgresProjectAccountLoans
+ProjectAccountLoanError = _loan.ProjectAccountLoanError
+call_name = _loan.call_name
+covers = _loan.covers
+loan_id_of = _loan.loan_id_of
+normalized_rights = _loan.normalized_rights
+_question = hub_service("project_account_question")
+PostgresProjectAccountQuestions = _question.PostgresProjectAccountQuestions
+checked_accounts = _question.checked_accounts
+_use = hub_service("project_account_use")
+KEEP_DAYS = _use.KEEP_DAYS
+PostgresProjectAccountTrace = _use.PostgresProjectAccountTrace
 
 LIBRARY, CHOIR = "project:library", "project:choir"
 READ, EDIT, SEND = "docs:read", "docs:write", "mail:send"

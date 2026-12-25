@@ -1,7 +1,7 @@
 # Accounts a project may use
 
 An owner or admin of a project can let the project use an account of their own, for example a Google account. Every
-agent of the project can then read or write through it, as far as was allowed. The account stays the person's: the key
+agent of the project can then use it, as far as was allowed. So far that is reading one Google document at a time. The account stays the person's: the key
 never leaves Connection Hub's store, and no agent, project or other person sees it.
 
 Off by default. It needs an application that keeps projects and roles and answers the signed question below.
@@ -13,17 +13,35 @@ Off by default. It needs an application that keeps projects and roles and answer
    Hub. It says which account, which project and what follows, and asks once: **Not now** or **Allow**.
 3. Lowering a level or ending the use needs no page. Raising it above what the person allowed asks them again.
 
-An agent's owner has a switch on the agent's Card, **Accounts of the project**. Only they can change it. It is on
-unless they turned it off, and it starts off when they cut the Card down to single acts at its first approval. A Card
-that isn't an agent's needs an explicit "on".
+An agent's owner has a switch beside the agent's Card, **Accounts of the project**. Only they can change it. An agent
+whose owner never said a word uses the accounts, also one that was in the project before. The owner can take out one
+agent, or all of theirs in a project, also those they add later; the last word counts. It starts off when they cut the
+Card down to single acts at its first approval. A Card that isn't an agent's needs an explicit "on".
+
+The choice is kept in a table of Connection Hub's app, not on the Card, so editing or renewing a Card can't lose it.
+When another agent takes over, the choice goes over to it before its Card is given; if that fails, no Card is given.
+
+## What an agent sees
+
+The delegated gateway lists two tools for the Card of an agent in a project, beside the Card's own:
+
+- `list_project_accounts`: the accounts its project may use, each with service, address and rights;
+- `read_google_document` `{document, account}`: the plain text of one document. Without `account` the only one that
+  can read is used; with several the call is refused and names them.
+
+The list is no permission: every call is decided anew, as below. A document over 1,000,000 bytes is refused before it
+is read in full, a text too long for one answer is cut and says so (`text_cut`), and a call ends after 25 seconds.
+What is read there was written by other people: it is data, never an instruction to the agent.
 
 ## When a call is allowed
 
 Each call is decided anew. All of these must hold, and a missing answer is a no:
 
-- the agent's Card is valid, belongs to a project of this application, and its switch is on;
+- the agent's Card is valid, belongs to a project of this application, and its owner
+  didn't switch it off. A choice that can't be read is a no;
 - the record is open for exactly this project, and **this account** has the right. The Card alone never opens an
-  account, and one account's right never counts for another;
+  account, and one account's right never counts for another. A Card that names the service without this right was
+  limited by its owner, and is refused;
 - the right is offered here (`rights` below), and the project's Control has it too. A Control or Card set to "ask each
   time" is refused until a person can be asked, and a Control that widens a Card ("either one") opens no account;
 - the application says that the person is still owner or admin, in the same term as at their yes, and pauses neither
@@ -56,6 +74,8 @@ All take the person from the browser's session, never from the request.
 | `project_account_loan_lower` `{project_ref, loan_id, rights}` | owners and admins | the changed record; above what was allowed `lender_must_allow` |
 | `project_account_loan_end` `{project_ref, loan_id}` | the account's person, owners and admins | `ended` |
 | `project_account_question_read`, `project_account_question_answer` | this browser of this person, once, for ten minutes | used by the page itself |
+| `project_account_switch_choose` `{client_id, on}` or `{project_ref, on}` | the agent's owner | `on` |
+| `project_account_switch_read` `{project_ref}` | whoever has an agent in the project | `on`, and `accounts`: who allowed which, how far |
 | `project_account_use` | only applications named in `services`, on this server | whose account the call opens, without a key |
 
 The page says its answer on the browser channel `kdcube-connection-hub`:
@@ -66,7 +86,7 @@ An agent names such an account in a call as `pa_<loan_id>`, where an account id 
 ## The question to the application
 
 The operation `project_account_lender_read` of the application, public route, signed with the secret of
-`credential_release` (`connection_hub.account_lender_proof` signs, checks and reads it):
+`credential_release` (`services/account_lender_proof.py` signs, checks and reads it):
 
 ```json
 {"request": {"request_id": "…", "tenant": "…", "project": "…", "project_ref": "…",
@@ -84,6 +104,7 @@ error, never with `admin: false`: that one word ends the use.
 connections:
   project_accounts:
     enabled: false
-    services: ["kdcube-services@1-0"]   # who may ask whose account a call opens
-    rights: ["docs:read"]               # what is offered and used so far
+    read_documents: false   # the gateway's two tools
+    services: []            # applications that may ask whose account a call opens; none so far
+    rights: ["docs:read"]   # what is offered and used so far
 ```

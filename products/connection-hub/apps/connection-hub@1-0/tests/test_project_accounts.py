@@ -12,12 +12,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from connection_hub.delegated_credentials.project_account_loan import ProjectAccountLoanError
 from connection_hub.delegated_to_kdcube.models import ConnectedAccount
 from kdcube_ai_app.apps.chat.sdk.runtime.dynamic_module_loader import load_dynamic_module_for_path
 
 _name, _entrypoint = load_dynamic_module_for_path(Path(__file__).resolve().parents[1] / "entrypoint.py")
 service = _entrypoint.project_accounts
+ProjectAccountLoanError = service.ProjectAccountLoanError
 LIBRARY, SERVICE = "work:project:library", "services@1-0"
 READ, EDIT = "docs:read", "docs:write"
 ANAS = ConnectedAccount(account_id="acc-1", provider_id="google", external_subject="10042", email="team@library.example",

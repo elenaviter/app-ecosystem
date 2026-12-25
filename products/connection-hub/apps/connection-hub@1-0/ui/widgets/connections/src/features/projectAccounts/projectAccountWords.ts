@@ -1,6 +1,6 @@
 // What a person reads before a project may use their account. A right this page has no words for is shown by its own
 // name: nobody allows something the page kept quiet about.
-import { CONNECTION_HUB_CHANNEL } from '../delegatedAccess/myCardGithub';
+import { CONNECTION_HUB_CHANNEL } from '../delegatedAccess/myCardGithub.ts';
 
 export type AskedAccount = { provider_id: string; name: string; rights: string[] };
 

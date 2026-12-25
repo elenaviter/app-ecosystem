@@ -8,11 +8,18 @@ from types import SimpleNamespace
 import pytest
 
 from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT, CARD_KIND_AUTOMATION, ControlCardBinding
-from connection_hub.delegated_credentials.project_account_loan import call_name
-from connection_hub.delegated_credentials.project_account_use import (
-    LenderRole, ProjectAccountDoor, ProjectAccountRefused, project_of, same_account, switched_on,
-)
 from connection_hub.delegated_to_kdcube.models import ConnectedAccount
+from hub_services import hub_service
+
+_loan = hub_service("project_account_loan")
+call_name = _loan.call_name
+_use = hub_service("project_account_use")
+LenderRole = _use.LenderRole
+ProjectAccountDoor = _use.ProjectAccountDoor
+ProjectAccountRefused = _use.ProjectAccountRefused
+project_of = _use.project_of
+same_account = _use.same_account
+switched_on = _use.switched_on
 
 A, B = "a" * 32, "b" * 32
 READ, EDIT = "docs:read", "docs:write"
@@ -37,12 +44,12 @@ class World:
         self.role = LenderRole(True, "term-1")
         self.card = self.card_of("library")
         self.control = SimpleNamespace(resource_grants={DOOR: (READ, EDIT)}, composition_mode="and", properties={})
-        self.asks = False
+        self.asks, self.choice = False, None
         self.rows, self.broken = [], set()
 
     @staticmethod
-    def card_of(project, *, kind="application", card_kind=CARD_KIND_AGENT, properties=()):
-        return SimpleNamespace(card_kind=card_kind, grantor_subject="ben", properties=dict(properties),
+    def card_of(project, *, kind="application", card_kind=CARD_KIND_AGENT):
+        return SimpleNamespace(card_kind=card_kind, grantor_subject="ben", properties={}, resource_grants={},
                                control_card=ControlCardBinding(control_id="c", issuer_ref=project, issuer_kind=kind))
 
     def answers(self, name):
@@ -66,6 +73,10 @@ class World:
         self.answers("policy")
         return self.asks
 
+    async def chosen(self, card):
+        self.answers("switch")
+        return self.choice
+
     async def composition(self, access_id, client_id):
         self.answers("card")
         return self.card and SimpleNamespace(caller_card=self.card, control_card=self.control)
@@ -83,7 +94,7 @@ class World:
     def use(self, loan=A, claim=READ, offered=None, **changes):
         door = ProjectAccountDoor(loans=self, trace=self, composition=self.composition, lender_role=self.lender_role,
                                   account=self.account, claim_of=lambda provider, right: right,
-                                  asks_each_time=self.asks_each_time, offered=offered)
+                                  chosen=self.chosen, asks_each_time=self.asks_each_time, offered=offered)
         call = {"access_id": "card-ben", "client_id": "agent-ben", "account_id": call_name(loan),
                 "provider_id": "google", "claim": claim, "operation": "object.get", **changes}
         return asyncio.run(door.use(**call))
@@ -134,12 +145,23 @@ def test_a_call_without_an_agent_or_a_record_is_refused(world):
     world.refuses("project_account_of_another_service", provider_id="slack")
 
 
+def test_a_card_its_owner_limited_at_the_service_opens_nothing_there(world):
+    world.card.resource_grants = {"board": ("work",)}   # it doesn't name the service: nothing was limited
+    assert world.use().account_id == "acc-1"
+    world.card.resource_grants = {DOOR: (EDIT,)}   # read at each call, so a limit set after the yes holds at once
+    world.refuses("agent_card_is_limited")
+    world.card.resource_grants = {DOOR: (READ,)}
+    assert world.use().account_id == "acc-1"
+
+
 def test_the_owner_switches_it_off_for_their_agent(world):
-    world.card = world.card_of("library", properties={"project_accounts": "off"})
+    world.choice = False
     world.refuses("project_accounts_off_for_this_agent")
-    assert not switched_on(world.card_of("library", card_kind=CARD_KIND_AUTOMATION))
-    assert switched_on(world.card_of("library", card_kind=CARD_KIND_AUTOMATION, properties={"project_accounts": "on"}))
-    assert not switched_on(world.card_of("library", properties={"project_accounts": "yes"}))
+    world.choice, other = None, world.card_of("library", card_kind=CARD_KIND_AUTOMATION)
+    assert switched_on(world.card, None) and switched_on(other, True)
+    assert not switched_on(other, None) and not switched_on(world.card, False)
+    world.broken = {"switch"}   # a choice that can't be read is not a yes
+    world.refuses("agent_card_unavailable", retryable=True)
     assert project_of(SimpleNamespace()) == ""
 
 
