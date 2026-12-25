@@ -282,9 +282,12 @@ from .services.agent_launch_consent import (
     ROTATE_SHARED, OwnerCardsUnavailable, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
     launch_consent_store, launch_profile_change, launch_profile_within,
 )
-from .services import project_account_tools, project_accounts
+from .services import project_account_tools, project_accounts, project_servers
 from .services.project_account_documents import GoogleDocumentTool
 from .services.project_account_use import project_of, switched_on
+from .services.project_server_loan import PostgresProjectServerLoans
+from .services.project_server_tools import ProjectServerTools
+from .services.project_server_use import ProjectServerDoor, ServerRule
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -326,6 +329,10 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "project_account_loan_end",
     "project_account_question_answer",
     "project_account_switch_choose",
+    "project_server_loan_open",
+    "project_server_loan_lower",
+    "project_server_loan_end",
+    "project_server_question_answer",
     "authenticators_remove",
     "authenticators_upsert",
     "authority_provider_set",
@@ -415,6 +422,10 @@ CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
     "project_account_loans_mine",
     "project_account_loan_uses",
     "project_account_question_read",
+    "project_server_loans_read",
+    "project_server_loans_mine",
+    "project_server_loan_uses",
+    "project_server_question_read",
     "project_account_switch_read",
     # Restricted to the configured services on this server.
     "project_account_use",
@@ -2449,11 +2460,10 @@ def _project_accounts_for_people(entrypoint: Any) -> Any:
         offered=_project_accounts_config(entrypoint).rights, counts_for=_project_accounts_config(entrypoint).counts_for)
 
 
-def _project_account_door(entrypoint: Any) -> Any:
+def _agent_composition(entrypoint: Any) -> Any:
+    """An agent's Card with its Control as they are now, by the ids a call shows."""
     from connection_hub.delegated_credentials.live_grant import resolve_live_grant_composition
-    from connection_hub.invocation_policy.models import POLICY_ONCE
 
-    loans, _questions, trace = _project_account_stores(entrypoint)
     tenant, project = _runtime_tenant_project(entrypoint)
     connections, config = _connections_config(entrypoint), _project_accounts_config(entrypoint)
 
@@ -2462,6 +2472,15 @@ def _project_account_door(entrypoint: Any) -> Any:
         return await resolve_live_grant_composition(
             redis, tenant=tenant, project=project, access_id=access_id, expected_client_id=client_id,
             project_families=_project_resource_families(connections))
+
+    return composition
+
+
+def _project_account_door(entrypoint: Any) -> Any:
+    from connection_hub.invocation_policy.models import POLICY_ONCE
+
+    loans, _questions, trace = _project_account_stores(entrypoint)
+    connections = _connections_config(entrypoint)
 
     async def asks_each_time(found: Any, right: str) -> bool:
         places = {resource for resource, grants in found.control_card.resource_grants.items() if right in grants}
@@ -2476,7 +2495,7 @@ def _project_account_door(entrypoint: Any) -> Any:
         return await _delegated_to_kdcube_store(entrypoint, subject).get_account(account_id)
 
     return project_accounts.ProjectAccountDoor(
-        loans=loans, trace=trace, composition=composition, account=account, asks_each_time=asks_each_time,
+        loans=loans, trace=trace, composition=_agent_composition(entrypoint), account=account, asks_each_time=asks_each_time,
         chosen=lambda card: _project_account_choice(entrypoint, card),
         lender_role=project_accounts.lender_role(_project_account_lender(entrypoint)),
         claim_of=project_accounts.claims_by_right(connections), offered=config.rights, counts_for=config.counts_for)
@@ -2544,6 +2563,81 @@ def _project_account_tools(entrypoint: Any) -> Any:
         door=door, chosen=lambda card: _project_account_choice(entrypoint, card),
         accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject), tools=tools,
         counts_for=config.counts_for)
+
+
+def _project_question_page(entrypoint: Any, parameter: str, question: str) -> str:
+    """The address of this app's page that asks a person this one question."""
+    tenant, project = _runtime_tenant_project(entrypoint)
+    page = (f"{public_base_url_from_hub_props(getattr(entrypoint, 'bundle_props', None) or {})}/api/integrations/bundles/"
+            f"{quote(tenant, safe='')}/{quote(project, safe='')}/{quote(BUNDLE_ID, safe='')}/{ACTION_CONFIRMATION_PAGE}")
+    return _append_query(page, {parameter: question})
+
+
+def _project_servers_config(entrypoint: Any) -> Any:
+    return project_servers.ProjectServersConfig.read(_connections_config(entrypoint))
+
+
+def _project_server_loans(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return PostgresProjectServerLoans(pool=entrypoint.pg_pool, tenant=tenant, project=project,
+                                      application=_project_account_authority(entrypoint)[0] or "none")
+
+
+def _lent_servers(entrypoint: Any) -> Any:
+    """The service for people's own servers, held to public addresses over ``https`` whatever else is set."""
+    return build_remote_mcp_connector_service(
+        storage_root=_storage_root_or_error(entrypoint), bundle_id=BUNDLE_ID,
+        connections=project_servers.strict_connections(_connections_config(entrypoint)))
+
+
+def _project_servers_for_people(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    application = _project_account_authority(entrypoint)[0] or "none"
+    lender, config = _project_account_lender(entrypoint), _project_servers_config(entrypoint)
+    return project_servers.ProjectServers(
+        loans=_project_server_loans(entrypoint), trace=_project_account_stores(entrypoint)[2],
+        questions=project_accounts.PostgresProjectAccountQuestions(
+            pool=entrypoint.pg_pool, tenant=tenant, project=project, application=project_servers.questions_of(application)),
+        servers=_lent_servers(entrypoint), rule=ServerRule(config.own_hosts), counts_for=config.counts_for,
+        lender=lender, tell=lender.tell)
+
+
+def _project_server_tools(entrypoint: Any) -> Any:
+    """The outside servers an agent's project may use, for its list of tools; None while this is off."""
+    from connection_hub.invocation_policy.models import POLICY_ONCE
+    from connection_hub.remote_mcp import connector_id_from_resource
+
+    config = _project_servers_config(entrypoint)
+    if getattr(entrypoint, "pg_pool", None) is None or not config.enabled or not config.own_hosts:
+        return None
+
+    async def asks_each_time(found: Any) -> bool:
+        """Whether the Card or the Control wants a person asked before any outside server is used."""
+        policies = _invocation_policy_service(entrypoint)
+        for card in (found.caller_card, found.control_card):
+            for policy in await policies.list_for_card(owner_subject=card.grantor_subject, access_id=card.access_id):
+                if policy.mode == POLICY_ONCE and connector_id_from_resource(policy.authority.resource):
+                    return True
+        return False
+
+    return ProjectServerTools(door=ProjectServerDoor(
+        loans=_project_server_loans(entrypoint), trace=_project_account_stores(entrypoint)[2],
+        composition=_agent_composition(entrypoint),
+        lender_role=project_accounts.lender_role(_project_account_lender(entrypoint)),
+        chosen=lambda card: _project_account_choice(entrypoint, card), asks_each_time=asks_each_time,
+        servers=_lent_servers(entrypoint), rule=ServerRule(config.own_hosts), counts_for=config.counts_for))
+
+
+async def _end_server_loans(entrypoint: Any, owner: str, connector_id: str) -> Dict[str, Any] | None:
+    """Before its owner removes a server or signs in to it anew: no project uses it any more. A failure is answered."""
+    if getattr(entrypoint, "pg_pool", None) is None:
+        return None
+    try:
+        await _project_server_loans(entrypoint).end_server(lender_subject=owner, connector_id=connector_id, ended_by=owner)
+    except Exception as exc:  # noqa: BLE001 - its kind only
+        LOGGER.warning("[connection-hub.project-servers] projects' use not ended: %s", type(exc).__name__)
+        return {"ok": False, "error": "project_use_not_ended", "status": 503, "retryable": True}
+    return None
 
 
 def _browser_session(entrypoint: Any) -> str:
@@ -4636,7 +4730,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             await launch_consent_store(self, *_runtime_tenant_project(self)).ensure_schema()
             if card_succession_store is not None:
                 await card_succession_store(self, *_runtime_tenant_project(self)).ensure_schema()
-            for store in (*_project_account_stores(self), _project_account_switch(self)):
+            for store in (*_project_account_stores(self), _project_account_switch(self), _project_server_loans(self)):
                 await store.ensure_schema()
         authority_config = _delegated_authority_config(self)
         if authority_config.backend == AUTHORITY_BACKEND_POSTGRESQL:
@@ -5718,11 +5812,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         async def open_question(accounts: Any, owner: str) -> Dict[str, Any]:
             kept = await accounts.open(owner=owner, session=_browser_session(self), wanted=asked.get("loans"),
                                        project_ref=str(asked.get("project_ref") or ""))
-            tenant, project = _runtime_tenant_project(self)
-            page = (f"{public_base_url_from_hub_props(getattr(self, 'bundle_props', None) or {})}/api/integrations/bundles/"
-                    f"{quote(tenant, safe='')}/{quote(project, safe='')}/{quote(BUNDLE_ID, safe='')}/"
-                    f"{ACTION_CONFIRMATION_PAGE}")
-            return {"ok": True, "url": _append_query(page, {project_accounts.PAGE_PARAMETER: kept["question"]})}
+            return {"ok": True, "url": _project_question_page(self, project_accounts.PAGE_PARAMETER, kept["question"])}
 
         return await self._project_accounts(open_question)
 
@@ -5792,8 +5882,10 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             if not project_ref or not any(item.get("grantor_subject") == owner and _project_of_listed(item) == project_ref
                                           for item in listed.get("items") or []):
                 return project_accounts.refused("project_account_no_agent_here")
+            servers = (await _project_servers_for_people(self).for_agents_owner(project_ref=project_ref)
+                       if _project_servers_config(self).enabled else [])
             return {"ok": True, "on": await _project_account_switch(self).of_project(owner=owner, project_ref=project_ref),
-                    "accounts": await accounts.for_agents_owner(project_ref=project_ref)}
+                    "accounts": await accounts.for_agents_owner(project_ref=project_ref), "servers": servers}
 
         return await self._project_accounts(read)
 
@@ -5805,6 +5897,91 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return {"ok": False, "error": "project_accounts_off", "status": 403}
         return await project_accounts.use_account(
             _project_account_door(self), _project_accounts_config(self), _payload(data, **kwargs))
+
+    # Outside MCP servers a project may use (services/project_servers.py), the same way.
+    async def _project_servers(self, act: Any, *, takes_back: bool = False) -> Dict[str, Any]:
+        """``act(operations, owner)`` for a signed-in person, while this is switched on; taking back works always."""
+        if not takes_back and not _project_servers_config(self).enabled:
+            return {"ok": False, "error": "project_servers_off", "status": 403}
+        owner = _protected_lifecycle_actor(self)
+        if not owner:
+            return project_accounts.refused("project_account_requires_person")
+        if self.pg_pool is None:
+            return project_accounts.unavailable("project_servers_unavailable")
+        return await project_accounts.answered(act(_project_servers_for_people(self), owner))
+
+    @api(method="POST", alias="project_server_loan_open", route="operations", csrf=True,
+         **_api_visibility("project_server_loan_open"))
+    async def project_server_loan_open(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                       **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+
+        async def open_question(servers: Any, owner: str) -> Dict[str, Any]:
+            kept = await servers.open(
+                owner=owner, session=_browser_session(self), project_ref=str(asked.get("project_ref") or ""),
+                connector_id=asked.get("connector_id"), tools=asked.get("tools"))
+            return {"ok": True, "url": _project_question_page(self, project_servers.PAGE_PARAMETER, kept["question"])}
+
+        return await self._project_servers(open_question)
+
+    @api(method="POST", alias="project_server_loans_read", route="operations",
+         **_api_visibility("project_server_loans_read"))
+    async def project_server_loans_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.read(
+            owner=owner, project_ref=str(asked.get("project_ref") or "")))
+
+    @api(method="POST", alias="project_server_loans_mine", route="operations",
+         **_api_visibility("project_server_loans_mine"))
+    async def project_server_loans_mine(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.mine(
+            owner=owner))
+
+    @api(method="POST", alias="project_server_loan_uses", route="operations",
+         **_api_visibility("project_server_loan_uses"))
+    async def project_server_loan_uses(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.trace(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")))
+
+    @api(method="POST", alias="project_server_question_read", route="operations",
+         **_api_visibility("project_server_question_read"))
+    async def project_server_question_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.question(
+            owner=owner, session=_browser_session(self), name=str(asked.get("question") or "")))
+
+    @api(method="POST", alias="project_server_question_answer", route="operations", csrf=True,
+         **_api_visibility("project_server_question_answer"))
+    async def project_server_question_answer(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.answer(
+            owner=owner, session=_browser_session(self), name=str(asked.get("question") or ""),
+            allow=asked.get("allow") is True))
+
+    @api(method="POST", alias="project_server_loan_lower", route="operations", csrf=True,
+         **_api_visibility("project_server_loan_lower"))
+    async def project_server_loan_lower(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.lower(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or ""),
+            tools=asked.get("tools")))
+
+    @api(method="POST", alias="project_server_loan_end", route="operations", csrf=True,
+         **_api_visibility("project_server_loan_end"))
+    async def project_server_loan_end(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.end(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")),
+            takes_back=True)
 
     @cron(alias="project-account-trace-prune", cron_expression="17 3 * * *", timezone="UTC", span="system")
     async def prune_project_account_trace(self) -> Dict[str, Any]:
@@ -6850,6 +7027,9 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if not owner:
             return {"ok": False, "error": "remote_mcp_requires_authenticated_user"}
         payload = _payload(data, **kwargs)
+        kept = await _end_server_loans(self, owner, str(payload.get("connector_id") or ""))
+        if kept is not None:
+            return kept
         try:
             connector = await _remote_mcp_service(self).delete(
                 owner_subject=owner,
@@ -7111,6 +7291,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             project=project,
             connections=_connections_config(self),
             project_accounts=_project_account_tools(self),
+            project_servers=_project_server_tools(self),
         )
         return await build_delegated_mcp_gateway_app(
             request=request,
@@ -7150,6 +7331,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             project=project,
             connections=_connections_config(self),
             project_accounts=_project_account_tools(self),
+            project_servers=_project_server_tools(self),
         )
         return await describe_delegated_gateway_access(
             request=request,

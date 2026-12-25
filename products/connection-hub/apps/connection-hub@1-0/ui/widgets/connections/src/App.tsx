@@ -20,6 +20,7 @@ import { clearIdentityError, loadConnectionEdges } from './features/identity/ide
 import { TelegramClaimPage } from './features/identity/TelegramClaimPage';
 import { ActionConfirmationPage, confirmationIdFromLocation } from './features/confirm/ActionConfirmationPage';
 import { ProjectAccountsPage } from './features/projectAccounts/ProjectAccountsPage';
+import { ProjectServersPage } from './features/projectServers/ProjectServersPage';
 import { questionFromLocation } from './features/projectAccounts/projectAccountWords';
 import { AgentLaunchConsentPage } from './features/delegatedAccess/AgentLaunchConsentPage';
 import { TelegramMiniAppLinkPanel } from './features/identity/TelegramMiniAppLinkPanel';
@@ -118,6 +119,7 @@ export default function App() {
   const [confirmationId] = useState(confirmationIdFromLocation);
   // One question of a project's services page: may the team use these accounts of mine? The page shows it alone.
   const [accountsQuestion] = useState(() => questionFromLocation());
+  const [serversQuestion] = useState(() => questionFromLocation(window.location.search, 'project_servers_question'));
   const [launchConsentProject, setLaunchConsentProject] = useState(
     () => new URLSearchParams(window.location.search).get('agent_launch_project') || '',
   );
@@ -567,6 +569,9 @@ export default function App() {
   }
   if (accountsQuestion) {
     return <ProjectAccountsPage question={accountsQuestion} />;
+  }
+  if (serversQuestion) {
+    return <ProjectServersPage question={serversQuestion} />;
   }
   if (isProjectRef(launchConsentProject)) {
     return <AgentLaunchConsentPage key={launchConsentProject} projectRef={launchConsentProject}

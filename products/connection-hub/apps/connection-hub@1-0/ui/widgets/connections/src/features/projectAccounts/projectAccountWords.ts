@@ -40,8 +40,8 @@ export function moreAbout(accounts: AskedAccount[]): string {
     + 'It ends when you remove it, leave the project, or are no longer owner or admin.';
 }
 
-export function questionFromLocation(search: string = window.location.search): string {
-  const value = new URLSearchParams(search).get('project_accounts_question') || '';
+export function questionFromLocation(search: string = window.location.search, parameter = 'project_accounts_question'): string {
+  const value = new URLSearchParams(search).get(parameter) || '';
   return /^[A-Za-z0-9_-]{24,128}$/.test(value) ? value : '';
 }
 

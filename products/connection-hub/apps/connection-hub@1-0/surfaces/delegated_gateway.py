@@ -130,6 +130,8 @@ def _bound_tool(
             "resource_id": tool.route.resource_id,
             "resource_kind": tool.route.resource_kind,
             "operation": tool.route.operation,
+            # a server the project may use goes by the name its owner gave it
+            **({"short_name": tool.title} if tool.route.resource_kind == "project_servers" and tool.title else {}),
         }
     return BoundDelegatedGatewayTool(
         fn=base.fn,
