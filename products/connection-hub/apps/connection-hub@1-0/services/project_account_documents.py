@@ -37,10 +37,11 @@ class GoogleDocumentTool:
     schema: Mapping[str, Any] = {
         "type": "object", "required": ["document"], "additionalProperties": False, "properties": {
             "document": {"type": "string", "description": "The document's address or its id."},
-            "account": {"type": "string", "description": "The account's name for a call, from the list. It may be left "
-                                                         "out when the project has only one."}}}
+            "account": {"type": "string", "description": "The account's name for a call, from the list. Leave it out, and "
+                                                         "each account is tried until one opens the document."}}}
     provider_id = "google"
     right = "docs:read"
+    any_account = True   # a document is the same one through whichever account it opens
 
     def __init__(self, *, door: ProjectAccountDoor, client_of: Callable[[str], Any], claim_of: Callable[[str, str], str],
                  transport: httpx.AsyncBaseTransport | None = None) -> None:

@@ -40,7 +40,7 @@ class World:
                          "acc-9": self.account("acc-9", "ana.private@home.example")}
         self.rows, self.keys, self.marked, self.asked = [], [KEY, SECOND_KEY], [], []
         self.google = lambda request: httpx.Response(200, text="\ufeffOpen on Sundays")
-        self.seconds, self.listed = 25.0, {"library"}
+        self.seconds, self.listed, self.keys_of = 25.0, {"library"}, {}
 
     @staticmethod
     def loan(loan_id, account_id):
@@ -88,7 +88,7 @@ class World:
         assert subject == "ana"   # never the agent's own person
 
         async def ensure_claim(*, provider_id, claim, account_id, force_refresh):
-            key = self.keys[1 if force_refresh else 0]
+            key = self.keys_of.get(account_id, self.keys[1 if force_refresh else 0])
             handle = SimpleNamespace(credential={"access_token": key} if key else {})
             return SimpleNamespace(ok=bool(key), credential=handle)
 
@@ -161,14 +161,57 @@ def test_the_list_names_only_the_projects_accounts(world):
                                    "may": [READ], "state": "active"}]
 
 
-def test_with_several_accounts_none_is_guessed(world):
+def test_the_document_opens_through_the_account_that_can_open_it(world):
+    world.loans[B] = world.loan(B, "acc-2")
+    world.keys_of = {"acc-1": "one", "acc-2": "two"}
+    opens = {"Bearer two"}
+    world.google = lambda request: (httpx.Response(200, text="Open on Sundays")
+                                    if request.headers["Authorization"] in opens else httpx.Response(404, json={}))
+    answer = world.reads()
+    assert (answer["ok"], answer["account"], answer["text"]) == (True, f"pa_{B}", "Open on Sundays")
+    assert world.rows == [(A, "read_google_document", ""), (B, "read_google_document", "")]   # each is a call of its own
+    assert world.reads(account=f"pa_{A}")["reason"] == "document_not_found"   # a named account is the only one tried
+    opens.clear()
+    answer = world.reads()
+    assert answer["reason"] == "document_not_found" and not answer["retryable"]
+    assert f"pa_{A} (team@library.example), pa_{B} (events@library.example)" in answer["message"]
+    world.loans.clear()
+    assert world.reads()["reason"] == "project_account_none"
+
+
+def test_an_account_that_needs_its_person_does_not_hide_the_next(world):
+    world.loans[B] = world.loan(B, "acc-2")
+    world.keys_of = {"acc-1": "", "acc-2": "two"}
+    assert world.reads()["account"] == f"pa_{B}"
+    world.accounts["acc-1"] = replace(world.accounts["acc-1"], status="reauth_required")
+    world.rows.clear()
+    assert world.reads()["account"] == f"pa_{B}"
+    assert world.rows == [(B, "read_google_document", "")]   # one that is signed in comes first
+
+
+def test_a_no_that_is_not_about_the_account_ends_the_call(world):
+    world.loans[B] = world.loan(B, "acc-2")
+    world.google = lambda request: httpx.Response(429, json={})   # Google asks for a pause: not the next account
+    assert world.reads()["reason"] == "document_not_readable_now" and len(world.asked) == 1
+    world.offered = frozenset()   # and the door's no to this agent
+    assert world.reads()["reason"] == "project_account_right_not_offered" and len(world.asked) == 1
+
+
+def test_a_tool_that_does_not_say_so_tries_no_account_by_itself(world, monkeypatch):
+    monkeypatch.setattr(documents.GoogleDocumentTool, "any_account", False)
     world.loans[B] = world.loan(B, "acc-2")
     answer = world.reads()
     assert answer["reason"] == "project_account_choose" and f"pa_{B} (events@library.example)" in answer["message"]
     assert not world.asked and not world.rows
-    assert world.reads(account=f"pa_{B}")["ok"] is True
-    world.loans.clear()
-    assert world.reads()["reason"] == "project_account_none"
+
+
+def test_no_more_than_five_accounts_are_tried(world):
+    for number in range(1, 7):
+        world.loans[str(number) * 32] = world.loan(str(number) * 32, "acc-2")
+    world.google = lambda request: httpx.Response(404, json={})
+    answer = world.reads()
+    assert answer["reason"] == "project_account_choose" and len(world.asked) == 5
+    assert "pa_" + "6" * 32 in answer["message"] and f"pa_{A}" not in answer["message"]
 
 
 def test_listed_then_switched_off_the_call_is_refused(world):

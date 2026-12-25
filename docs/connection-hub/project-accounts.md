@@ -37,8 +37,9 @@ itself. For an owner who never said no to a single agent, nothing more is read, 
 The delegated gateway lists two tools for the Card of an agent in a project, beside the Card's own:
 
 - `list_project_accounts`: the accounts its project may use, each with service, address and rights;
-- `read_google_document` `{document, account}`: the plain text of one document. Without `account` the only one that
-  can read is used; with several the call is refused and names them.
+- `read_google_document` `{document, account}`: the plain text of one document. Without `account` the project's accounts
+  are tried one after another, five at most, until one opens it; the answer names that one. Each try is decided and
+  written down as a call of its own. A no that isn't about the account, such as Google asking for a pause, ends the call.
 
 The list is no permission: every call is decided anew, as below. A document over 1,000,000 bytes is refused before it
 is read in full, a text too long for one answer is cut and says so (`text_cut`), and a call ends after 25 seconds.

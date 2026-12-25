@@ -28,7 +28,12 @@ KIND = "project_accounts"
 RESOURCE = "connection-hub:project-accounts"
 REVISION = "1"
 LIST = "list_project_accounts"
-CALL_SECONDS = 25.0   # for one whole call
+CALL_SECONDS = 25.0   # for one whole call, however many accounts it tries
+MOST_TRIED = 5
+# A no about this one account, not about the agent, the document or the moment: another account may still open it.
+_NEXT = frozenset({
+    "document_not_found", "document_not_allowed", "lender_must_sign_in_again", "lender_must_allow_at_the_provider",
+    "lender_no_longer_admin", "project_account_loan_ended", "project_account_paused", "project_account_unavailable"})
 
 _SAY = {
     "project_account_choose": "The project has several accounts for this. Name one of them.",
@@ -50,7 +55,11 @@ class ToolRefused(Exception):
 
 
 class ProjectAccountTool(Protocol):
-    """One thing a call may do. It takes ``account`` beside the arguments of its own ``schema``."""
+    """One thing a call may do. It takes ``account`` beside the arguments of its own ``schema``.
+
+    ``any_account``: without a name, each account is tried until one opens what was asked for. Only for reading a thing
+    that is the same through whichever account; anything else needs the name.
+    """
 
     name: str
     title: str
@@ -58,6 +67,7 @@ class ProjectAccountTool(Protocol):
     schema: Mapping[str, Any]
     provider_id: str
     right: str
+    any_account: bool
 
     async def run(self, *, access_id: str, client_id: str, account: str, arguments: Mapping[str, Any]) -> dict[str, Any]: ...
 
@@ -136,15 +146,34 @@ class ProjectAccountTools:
         if (not isinstance(account, str) or not needed <= set(arguments) <= known
                 or any(not isinstance(value, str) for value in arguments.values())):
             raise ToolRefused("project_account_call_invalid")
-        if not account:   # which one is meant is never guessed
+        if not account:
             choices = await self._accounts(who, (tool,))
             if not choices:
                 raise ToolRefused("project_account_none", _SAY["project_account_none"])
             if len(choices) > 1:
-                raise ToolRefused("project_account_choose", _SAY["project_account_choose"] + " " + ", ".join(
-                    f"{one['account']} ({one['address']})" for one in choices))
+                if tool.any_account:
+                    return await self._first_that_opens(who, tool, choices, arguments)
+                raise ToolRefused("project_account_choose", _SAY["project_account_choose"] + " " + _named(choices))
             account = choices[0]["account"]
         return {"account": account, **await tool.run(**who, account=account, arguments=arguments)}
+
+    async def _first_that_opens(self, who: Mapping[str, str], tool: ProjectAccountTool, choices: list[dict[str, Any]],
+                                arguments: dict[str, Any]) -> dict[str, Any]:
+        """One account after another, each decided and written down as a call of its own."""
+        choices = sorted(choices, key=lambda one: one["state"] != "active")
+        again = False
+        for one in choices[:MOST_TRIED]:
+            try:
+                return {"account": one["account"], **await tool.run(**who, account=one["account"], arguments=dict(arguments))}
+            except (ProjectAccountRefused, ToolRefused) as refusal:
+                if refusal.reason not in _NEXT:
+                    raise
+                again = again or refusal.retryable
+        if len(choices) > MOST_TRIED:
+            raise ToolRefused("project_account_choose", f"The first {MOST_TRIED} accounts don't open it. Name one of the "
+                                                        "others: " + _named(choices[MOST_TRIED:]))
+        raise ToolRefused("document_not_found", "No account of this project opens it. It can be shared with one of them: "
+                          + _named(choices), retryable=again)
 
     async def _accounts(self, who: Mapping[str, str], tools: Any) -> list[dict[str, Any]]:
         """Only this Card's own project's records: service, address and rights. Nothing else of the person's."""
@@ -161,6 +190,10 @@ class ProjectAccountTools:
                           "may": sorted(set(rights)),
                           "state": "active" if account is not None and account.connected else "sign_in_needed"})
         return shown
+
+
+def _named(choices: Sequence[Mapping[str, Any]]) -> str:
+    return ", ".join(f"{one['account']} ({one['address']})" for one in choices)
 
 
 def _refused(reason: str, *, message: str = "", retryable: bool = False, **details: Any) -> ProviderCallResult:
