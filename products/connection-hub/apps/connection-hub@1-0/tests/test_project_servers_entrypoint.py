@@ -82,3 +82,37 @@ def test_a_server_is_removed_only_after_its_loans_ended(app, monkeypatch):
     broken.append(True)
     assert remove() == {"ok": False, "error": "project_use_not_ended", "status": 503, "retryable": True}
     assert len(order) == 2
+
+
+def test_the_persons_own_list_says_which_server_refused_the_sign_in(app, monkeypatch):
+    def server(name, sign_in):
+        return SimpleNamespace(connector_id=name, endpoint=f"https://{name}.example/mcp", credential_mode="oauth",
+                               credential_ref=sign_in, to_public_dict=lambda: {"connector_id": name})
+    servers = [server("refused", "now"), server("fine", "now"), server("signed-in-anew", "new"), server("not-lent", "now")]
+    loans = [{"connector_id": one.connector_id, "incarnation": module.incarnation_of(one), "sign_in_refused_at": at}
+             for one, at in ((servers[0], None), (servers[0], "since"), (servers[1], None), (server("signed-in-anew", "old"), "since"))]
+    asked = []
+
+    class Loans:
+        async def open_of_lender(self, owner):
+            asked.append(owner)
+            if loans is None:
+                raise ConnectionError("db.example")
+            return loans
+
+    class Servers:
+        async def list(self, *, owner_subject):
+            return servers
+    monkeypatch.setattr(module, "_platform_user_id", lambda *_a, **_k: "ana")
+    monkeypatch.setattr(module, "_project_server_loans", lambda _: Loans())
+    monkeypatch.setattr(module, "_remote_mcp_service", lambda _: Servers())
+
+    def refused():
+        answer = asyncio.run(module.ConnectionHubEntrypoint.remote_mcp_connectors_list(app))
+        assert answer["ok"] and len(answer["items"]) == 4
+        return [one["connector_id"] for one in answer["items"] if one["sign_in_refused"]]
+    assert refused() == ["refused"] and asked == ["ana"]
+    loans = None
+    assert refused() == [], "the list comes all the same"
+    app.connections = {}
+    assert refused() == [] and len(asked) == 2, "nothing is read while lending is off"

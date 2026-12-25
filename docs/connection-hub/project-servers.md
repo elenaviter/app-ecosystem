@@ -59,6 +59,7 @@ When the server no longer takes the sign-in, or it can't be renewed, a call is r
 and isn't marked as worth another try. A server that is only away stays `retryable`. The project's row then says
 `sign_in_needed` with `sign_in_refused` once the server itself answered 401, until it takes the sign-in again or the person
 signs in anew. A 403 may be about one tool, and a failed renewal may be a short outage: neither changes the row.
+The person's own list, `remote_mcp_connectors_list`, says `sign_in_refused` for that server too.
 
 ## Operations
 

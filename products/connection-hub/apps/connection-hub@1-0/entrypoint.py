@@ -285,7 +285,7 @@ from .services.agent_launch_consent import (
 from .services import project_account_tools, project_accounts, project_servers
 from .services.project_account_documents import GoogleDocumentTool
 from .services.project_account_use import project_of, switched_on
-from .services.project_server_loan import PostgresProjectServerLoans
+from .services.project_server_loan import PostgresProjectServerLoans, incarnation_of
 from .services.project_server_tools import ProjectServerTools
 from .services.project_server_use import ProjectServerDoor, ServerRule
 from .services.issuer_authorities import (
@@ -2639,6 +2639,20 @@ async def _end_server_loans(entrypoint: Any, owner: str, connector_id: str) -> D
         LOGGER.warning("[connection-hub.project-servers] projects' use not ended: %s", type(exc).__name__)
         return {"ok": False, "error": "project_use_not_ended", "status": 503, "retryable": True}
     return None
+
+
+async def _sign_ins_refused(entrypoint: Any, owner: str, connectors: Any) -> frozenset[str]:
+    """Which of this person's servers refused the sign-in they have now, as a project's use of them found out."""
+    if getattr(entrypoint, "pg_pool", None) is None or not _project_servers_config(entrypoint).enabled:
+        return frozenset()
+    now = {one.connector_id: incarnation_of(one) for one in connectors}
+    try:
+        loans = await _project_server_loans(entrypoint).open_of_lender(owner)
+    except Exception as exc:  # noqa: BLE001 - the person's list doesn't wait for this
+        LOGGER.warning("[connection-hub.project-servers] a sign-in's state can't be read: %s", type(exc).__name__)
+        return frozenset()
+    return frozenset(loan["connector_id"] for loan in loans if loan["sign_in_refused_at"] is not None
+                     and now.get(loan["connector_id"]) == loan["incarnation"])
 
 
 def _browser_session(entrypoint: Any) -> str:
@@ -6740,9 +6754,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return {"ok": False, "error": "remote_mcp_requires_authenticated_user"}
         try:
             connectors = await _remote_mcp_service(self).list(owner_subject=owner)
+            refused = await _sign_ins_refused(self, owner, connectors)
             return {
                 "ok": True,
-                "items": [connector.to_public_dict() for connector in connectors],
+                "items": [
+                    {**connector.to_public_dict(), "sign_in_refused": connector.connector_id in refused}
+                    for connector in connectors
+                ],
             }
         except Exception as exc:
             return _remote_mcp_failure(exc)
