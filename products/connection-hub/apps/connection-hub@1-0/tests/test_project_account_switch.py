@@ -85,6 +85,21 @@ def test_only_a_no_goes_over(run):
     run(test)
 
 
+def test_a_word_about_all_in_one_project_does_not_follow_the_agent_into_another(run):
+    async def test(switch):
+        assert not await switch.said_no(owner="ben")
+        await switch.choose_for_project(owner="ben", project_ref="library", on=False)
+        assert not await switch.said_no(owner="ben")   # nothing to carry over
+        await replaces(switch, "one", "two")
+        assert await switch.chosen(of("two")) is False   # the project's word reaches it by itself
+        assert await switch.chosen(of("two", project="choir")) is None
+        await switch.choose(owner="ben", client_id="agent-one", on=False)
+        assert await switch.said_no(owner="ben") and not await switch.said_no(owner="ana")
+        await switch.choose(owner="ben", client_id="agent-one", on=True)
+        assert not await switch.said_no(owner="ben")
+    run(test)
+
+
 def test_when_the_earlier_card_is_gone_any_no_to_one_agent_counts(run):
     async def test(switch):
         await replaces(switch, "gone", "two", card=False)
@@ -101,15 +116,15 @@ def test_when_the_earlier_card_is_gone_any_no_to_one_agent_counts(run):
 def test_what_the_owner_says_in_the_same_moment_is_the_later_word(run):
     async def test(switch):
         await switch.choose(owner="ben", client_id="agent-one", on=False)
-        word = switch._words
+        last_no = switch._last_no
 
-        async def then_the_owner_speaks(owner, cards):
-            found = await word(owner, cards)
+        async def then_the_owner_speaks(*asked):
+            found = await last_no(*asked)
             await switch.choose_for_project(owner="ben", project_ref="library", on=True)
             return found
-        switch._words = then_the_owner_speaks
+        switch._last_no = then_the_owner_speaks
         await replaces(switch, "one", "two")
-        switch._words = word
+        switch._last_no = last_no
         assert await switch.chosen(of("two")) is True   # said after the no that was carried over
     run(test)
 
