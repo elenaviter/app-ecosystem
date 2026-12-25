@@ -520,6 +520,8 @@ export interface DelegatedAccessListResult {
   grant_options?: DelegatedAccessGrantOption[];
   resources?: DelegatedAccessResourceOption[];
   items?: DelegatedAccessRecord[];
+  /** Projects can use accounts of their owners and admins here, so an agent's Card shows its switch for it. */
+  project_accounts?: boolean;
   error?: string;
   message?: string;
 }

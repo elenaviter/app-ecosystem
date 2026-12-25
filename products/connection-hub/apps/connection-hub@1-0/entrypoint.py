@@ -4361,6 +4361,8 @@ async def _delegated_access_listing(
     service = await _automation_access_service(entrypoint, request)
     timer.lap("service")
     response = await service.list_access(user)
+    if response.get("ok") is True and project_accounts is not None and _project_accounts_config(entrypoint).enabled:
+        response["project_accounts"] = True   # an agent's Card shows its switch for the project's accounts
     if response.get("ok") is not True or policies_omitted:
         return response
     owner = str(response.get("platform_user_id") or "").strip()

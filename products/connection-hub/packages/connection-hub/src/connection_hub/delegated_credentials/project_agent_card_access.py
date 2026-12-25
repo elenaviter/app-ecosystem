@@ -20,6 +20,7 @@ from typing import Any, Mapping, Protocol
 
 from dataclasses import replace as replace_fields
 from connection_hub.delegated_credentials.named_service_policy import clean_text
+from connection_hub.delegated_credentials.project_account_use import PROJECT_ACCOUNTS_PROPERTY
 
 AGENT_CARD_READ = "read"
 AGENT_CARD_WRITE = "write"
@@ -303,6 +304,14 @@ class ProjectAgentCardAccess:
         if isinstance(decision, dict):
             return decision
         host = self._host
+        if changes.get("properties") is not None and _subject(user) != decision.grantor_subject:
+            # Whether an agent uses the project's accounts is its owner's word alone. Nobody else's save changes it,
+            # not by leaving it out either.
+            stored = await host._load_record(clean_text(access_id), grantor_subject=decision.grantor_subject)
+            before = dict(getattr(stored, "properties", None) or {}).get(PROJECT_ACCOUNTS_PROPERTY)
+            if dict(changes["properties"]).get(PROJECT_ACCOUNTS_PROPERTY) != before:
+                return {"ok": False, "error": "project_accounts_owner_only", "status": 403,
+                        "message": "Only the agent's owner sets whether it uses the project's accounts."}
         if (callable(getattr(host, "_forward_agent_card_edit", None))
                 and host._managed_direct_write_refused() is not None):
             # W638: while Card transactions are on, a bound agent Card is edited

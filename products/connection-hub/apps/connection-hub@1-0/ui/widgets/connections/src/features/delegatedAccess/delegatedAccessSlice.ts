@@ -46,6 +46,7 @@ import { applyReadIfReading, withKnownPolicies, withReadPolicies, type PolicyRea
 
 export interface DelegatedAccessState {
   platformUserId: string;
+  projectAccounts: boolean;
   items: DelegatedAccessRecord[];
   /** One credentialless Card opened by an exact deep link. It is deliberately
    *  separate from `items`, because that normal caller-card list does not
@@ -80,6 +81,7 @@ export interface DelegatedAccessState {
 
 const initialState: DelegatedAccessState = {
   platformUserId: '',
+  projectAccounts: false,
   items: [],
   focusedCard: undefined,
   grantOptions: [],
@@ -673,6 +675,7 @@ const delegatedAccessSlice = createSlice({
         state.loading = false;
         state.catalogLoaded = true;
         state.platformUserId = action.payload.platform_user_id || '';
+        state.projectAccounts = action.payload.project_accounts === true;
         const listed = withKnownPolicies(state.items, action.payload.items || []);
         state.items = listed.items;
         state.policyReads = listed.reads;
