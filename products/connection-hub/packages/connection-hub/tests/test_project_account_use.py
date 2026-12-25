@@ -36,13 +36,13 @@ class World:
         self.accounts = {"acc-1": account(), "acc-2": account(account_id="acc-2")}
         self.role = LenderRole(True, "term-1")
         self.card = self.card_of("library")
-        self.control = SimpleNamespace(resource_grants={DOOR: (READ, EDIT)})
+        self.control = SimpleNamespace(resource_grants={DOOR: (READ, EDIT)}, composition_mode="and", properties={})
         self.asks = False
         self.rows, self.broken = [], set()
 
     @staticmethod
     def card_of(project, *, kind="application", card_kind=CARD_KIND_AGENT, properties=()):
-        return SimpleNamespace(card_kind=card_kind, properties=dict(properties),
+        return SimpleNamespace(card_kind=card_kind, grantor_subject="ben", properties=dict(properties),
                                control_card=ControlCardBinding(control_id="c", issuer_ref=project, issuer_kind=kind))
 
     def answers(self, name):
@@ -70,9 +70,9 @@ class World:
         self.answers("card")
         return self.card and SimpleNamespace(caller_card=self.card, control_card=self.control)
 
-    async def lender_role(self, project_ref, subject):
+    async def lender_role(self, project_ref, subject, caller):
         self.answers("role")
-        assert (project_ref, subject) == ("library", "ana")
+        assert (project_ref, subject, caller) == ("library", "ana", "ben")
         return self.role
 
     async def account(self, subject, provider_id, account_id):
@@ -80,10 +80,10 @@ class World:
         assert subject == "ana"   # never the agent's owner
         return self.accounts.get(account_id)
 
-    def use(self, loan=A, claim=READ, **changes):
+    def use(self, loan=A, claim=READ, offered=None, **changes):
         door = ProjectAccountDoor(loans=self, trace=self, composition=self.composition, lender_role=self.lender_role,
                                   account=self.account, claim_of=lambda provider, right: right,
-                                  asks_each_time=self.asks_each_time)
+                                  asks_each_time=self.asks_each_time, offered=offered)
         call = {"access_id": "card-ben", "client_id": "agent-ben", "account_id": call_name(loan),
                 "provider_id": "google", "claim": claim, "operation": "object.get", **changes}
         return asyncio.run(door.use(**call))
@@ -201,3 +201,25 @@ def test_every_decision_leaves_a_row_with_its_refusal(world):
     world.use()
     world.refuses("lender_must_allow", claim=EDIT)
     assert world.rows == [(A, READ, ""), (A, EDIT, "lender_must_allow")]
+
+
+def test_a_pause_refuses_with_its_day_and_ends_nothing(world):
+    world.role = LenderRole(True, "term-1", "2027-01-03")
+    with pytest.raises(ProjectAccountRefused) as caught:
+        world.use()
+    assert (caught.value.reason, caught.value.paused_until) == ("project_account_paused", "2027-01-03")
+    assert world.rows == [(A, READ, "project_account_paused")] and world.loans[A]["ended_at"] is None
+    world.role = LenderRole(True, "term-1")
+    assert world.use().account_id == "acc-1"
+
+
+@pytest.mark.parametrize("control", [{"composition_mode": "or"},
+                                     {"properties": {"service_composition_modes": {"named_services": "or"}}}])
+def test_a_control_that_widens_a_card_opens_no_account(world, control):
+    vars(world.control).update(control)
+    world.refuses("project_account_not_with_either_one")
+
+
+def test_only_the_rights_that_are_offered_are_used(world):
+    assert world.use(offered=frozenset({READ})).claim == READ
+    world.refuses("project_account_right_not_offered", loan=B, claim=EDIT, offered=frozenset({READ}))

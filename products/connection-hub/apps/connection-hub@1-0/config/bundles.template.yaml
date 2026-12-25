@@ -186,11 +186,14 @@ bundles:
       # agents use an account of their own. The application is asked at each
       # call, signed with the secret of `credential_release` above. `services`
       # names the applications on this server that may ask whose account a call
-      # opens. Off by default.
+      # opens. A new right is offered by adding it to `rights`. Off by default.
       project_accounts:
         enabled: false
         services:
         - "kdcube-services@1-0"
+        # What may be allowed and used so far, by the names of the catalog.
+        rights:
+        - "docs:read"
       # Deprecated (W374): the legacy block. It is still read, exactly as
       # before, but only when the descriptor has no `authorities` block; the
       # two are never mixed. New descriptors use `authorities` above.

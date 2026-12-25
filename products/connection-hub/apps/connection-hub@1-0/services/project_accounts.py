@@ -49,14 +49,18 @@ def unavailable(code: str) -> dict[str, Any]:
 class ProjectAccountsConfig:
     enabled: bool
     services: frozenset[str]
+    rights: frozenset[str] = frozenset()   # what may be allowed and used so far
 
     @classmethod
     def read(cls, connections: Mapping[str, Any]) -> ProjectAccountsConfig:
         raw = connections.get("project_accounts")
         raw = raw if isinstance(raw, Mapping) else {}
-        services = raw.get("services")
-        return cls(raw.get("enabled") is True, frozenset(
-            name for name in (services if isinstance(services, (list, tuple)) else ()) if isinstance(name, str) and name))
+
+        def names(key: str) -> frozenset[str]:
+            listed = raw.get(key)
+            return frozenset(name for name in (listed if isinstance(listed, (list, tuple)) else ())
+                             if isinstance(name, str) and name)
+        return cls(raw.get("enabled") is True, names("services"), names("rights"))
 
 
 def claims_by_right(connections: Mapping[str, Any]) -> Callable[[str, str], str]:
@@ -104,13 +108,13 @@ class LenderQuestion:
         self._application, self._secret, self._caller = application, secret, caller
         self._tenant, self._project = tenant, project
 
-    async def __call__(self, project_ref: str, subject: str, *, for_page: bool = False) -> dict[str, Any]:
+    async def __call__(self, project_ref: str, subject: str, *, caller: str = "", for_page: bool = False) -> dict[str, Any]:
         secret = (await self._secret()).strip()
         if not self._application or len(secret.encode()) < MIN_SERVICE_SECRET_BYTES:
             raise RuntimeError("account_lender_question_not_configured")
         question = sign_account_lender_question(
             secret=secret, application=self._application, tenant=self._tenant, project=self._project,
-            project_ref=project_ref, subject=subject, for_page=for_page)
+            project_ref=project_ref, subject=subject, caller=caller, for_page=for_page)
         answer = await self._caller(bundle_id=self._application, operation=ACCOUNT_LENDER_OPERATION, data=question,
                                     route="public", http_method="POST")
         return read_account_lender_answer(question, normalize_bundle_operation_result(ACCOUNT_LENDER_OPERATION, answer))
@@ -121,9 +125,9 @@ class ProjectAccounts:
 
     def __init__(self, *, loans: PostgresProjectAccountLoans, questions: PostgresProjectAccountQuestions,
                  trace: PostgresProjectAccountTrace, lender: Callable[..., Awaitable[dict[str, Any]]],
-                 accounts_of: Callable[[str], Any], claim_of: Callable[[str, str], str]) -> None:
+                 accounts_of: Callable[[str], Any], claim_of: Callable[[str, str], str], offered: frozenset[str]) -> None:
         self._loans, self._questions, self._trace, self._lender = loans, questions, trace, lender
-        self._accounts_of, self._claim_of = accounts_of, claim_of
+        self._accounts_of, self._claim_of, self._offered = accounts_of, claim_of, offered
 
     async def _role(self, project_ref: str, owner: str, *, for_page: bool = False) -> dict[str, Any]:
         """The person's role now; a refusal when they are no owner or admin."""
@@ -139,8 +143,8 @@ class ProjectAccounts:
     async def read(self, *, owner: str, project_ref: str) -> dict[str, Any]:
         """The project's accounts with their levels, for its owners and admins."""
         await self._role(project_ref, owner)
-        return {"ok": True, "loans": [await self._shown(loan, owner) for loan in
-                                      await self._loans.open_in_project(project_ref)]}
+        return {"ok": True, "rights_offered": sorted(self._offered), "loans": [
+            await self._shown(loan, owner) for loan in await self._loans.open_in_project(project_ref)]}
 
     async def mine(self, *, owner: str) -> dict[str, Any]:
         """In which projects the person's own accounts are used."""
@@ -234,6 +238,8 @@ class ProjectAccounts:
         if not account.connected or not account.incarnation:
             raise ProjectAccountRefused("lender_must_sign_in_again")
         for right in rights:
+            if right not in self._offered:
+                raise ProjectAccountRefused("project_account_right_not_offered")
             claim = self._claim_of(account.provider_id, right)
             if not claim:
                 raise ProjectAccountRefused("project_account_right_unknown")
@@ -264,7 +270,9 @@ async def answered(work: Awaitable[dict[str, Any]]) -> dict[str, Any]:
     try:
         return await work
     except ProjectAccountRefused as exc:
-        return unavailable(exc.reason) if exc.retryable else refused(exc.reason)
+        if exc.retryable:
+            return unavailable(exc.reason)
+        return refused(exc.reason, **({"paused_until": exc.paused_until} if exc.paused_until else {}))
     except ProjectAccountLoanError as exc:
         return refused(str(exc))
     except Exception as exc:  # noqa: BLE001 - the cause may hold an address, so only its kind is logged
@@ -272,10 +280,10 @@ async def answered(work: Awaitable[dict[str, Any]]) -> dict[str, Any]:
         return unavailable("project_accounts_unavailable")
 
 
-def lender_role(ask: Callable[..., Awaitable[dict[str, Any]]]) -> Callable[[str, str], Awaitable[LenderRole]]:
-    async def role(project_ref: str, subject: str) -> LenderRole:
-        answer = await ask(project_ref, subject)
-        return LenderRole(answer["admin"], answer["term"])
+def lender_role(ask: Callable[..., Awaitable[dict[str, Any]]]) -> Callable[[str, str, str], Awaitable[LenderRole]]:
+    async def role(project_ref: str, subject: str, caller: str) -> LenderRole:
+        answer = await ask(project_ref, subject, caller=caller)
+        return LenderRole(answer["admin"], answer["term"], answer["paused_until"])
     return role
 
 

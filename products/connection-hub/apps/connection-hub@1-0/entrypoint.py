@@ -2437,7 +2437,8 @@ def _project_accounts_for_people(entrypoint: Any) -> Any:
     return project_accounts.ProjectAccounts(
         loans=loans, questions=questions, trace=trace, lender=_project_account_lender(entrypoint),
         accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject),
-        claim_of=project_accounts.claims_by_right(_connections_config(entrypoint)))
+        claim_of=project_accounts.claims_by_right(_connections_config(entrypoint)),
+        offered=_project_accounts_config(entrypoint).rights)
 
 
 def _project_account_door(entrypoint: Any) -> Any:
@@ -2469,7 +2470,7 @@ def _project_account_door(entrypoint: Any) -> Any:
     return project_accounts.ProjectAccountDoor(
         loans=loans, trace=trace, composition=composition, account=account, asks_each_time=asks_each_time,
         lender_role=project_accounts.lender_role(_project_account_lender(entrypoint)),
-        claim_of=project_accounts.claims_by_right(connections))
+        claim_of=project_accounts.claims_by_right(connections), offered=_project_accounts_config(entrypoint).rights)
 
 
 def _browser_session(entrypoint: Any) -> str:

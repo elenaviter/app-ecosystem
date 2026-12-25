@@ -26,7 +26,7 @@ from connection_hub.project_peer_proof import PEER_PROOF_SERVICE_ID
 
 ACCOUNT_LENDER_OPERATION = "project_account_lender_read"
 _PROTOCOL = "account-lender.v1"
-_FIELDS = ("request_id", "tenant", "project", "project_ref", "subject", "for_page")
+_FIELDS = ("request_id", "tenant", "project", "project_ref", "subject", "caller", "for_page")
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
 
@@ -36,7 +36,8 @@ class AccountLenderAnswerInvalid(ValueError):
 
 def _valid(request: Any) -> bool:
     return (isinstance(request, Mapping) and set(request) == set(_FIELDS) and type(request["for_page"]) is bool
-            and all(isinstance(request[name], str) and 0 < len(request[name]) <= 512 for name in _FIELDS[:-1])
+            and all(isinstance(request[name], str) and len(request[name]) <= 512 for name in _FIELDS[:-1])
+            and all(request[name] for name in _FIELDS[:-2])   # only ``caller`` may be empty
             and _REQUEST_ID.fullmatch(request["request_id"]) is not None)
 
 
@@ -50,11 +51,12 @@ def _signed(application: str, request: Mapping[str, Any]) -> tuple[str, Admissio
 
 def sign_account_lender_question(
     *, secret: str | bytes, application: str, tenant: str, project: str, project_ref: str, subject: str,
-    for_page: bool = False, now: int | None = None,
+    caller: str = "", for_page: bool = False, now: int | None = None,
 ) -> dict[str, Any]:
-    """The body to send."""
+    """The body to send. ``subject`` lends the account, ``caller`` is the person whose agent uses it now."""
     request = {"request_id": secrets.token_urlsafe(24), "tenant": tenant, "project": project,
-               "project_ref": project_ref, "subject": subject, "for_page": for_page}
+               "project_ref": project_ref, "subject": subject, "caller": caller,
+               "for_page": for_page}
     if not _valid(request):
         raise ValueError("account_lender_question_invalid")
     token, signed = _signed(application, request)
@@ -84,15 +86,20 @@ def verify_account_lender_question(
 
 
 def read_account_lender_answer(question: Mapping[str, Any], answer: Any) -> dict[str, Any]:
-    """``{admin, term, project_title}`` from an answer to exactly this question."""
+    """``{admin, term, project_title, paused_until}`` from an answer to exactly this question.
+
+    ``paused_until``: the application lets the lender or the caller rest until then; empty when it doesn't.
+    """
     if (not isinstance(answer, Mapping) or answer.get("ok") is not True or type(answer.get("admin")) is not bool
             or not isinstance(answer.get("request"), Mapping) or dict(answer["request"]) != dict(question["request"])):
         raise AccountLenderAnswerInvalid("account_lender_answer_invalid")
-    term, title = answer.get("term"), answer.get("project_title")
+    term, title, paused = answer.get("term"), answer.get("project_title"), answer.get("paused_until")
+    if paused is not None and (not isinstance(paused, str) or len(paused) > 64):
+        raise AccountLenderAnswerInvalid("account_lender_answer_invalid")
     if answer["admin"] and (not isinstance(term, str) or not 0 < len(term) <= 512):
         raise AccountLenderAnswerInvalid("account_lender_answer_invalid")
     return {"admin": answer["admin"], "term": term if answer["admin"] else "",
-            "project_title": title if isinstance(title, str) else ""}
+            "project_title": title if isinstance(title, str) else "", "paused_until": paused or ""}
 
 
 __all__ = [

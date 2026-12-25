@@ -83,7 +83,8 @@ class World:
         self.asked = []
         self.people = service.ProjectAccounts(
             loans=self.loans, questions=self.questions, trace=self, lender=self.lender, accounts_of=self.accounts_of,
-            claim_of=lambda provider, right: right if right in (READ, EDIT) else "")
+            claim_of=lambda provider, right: right if right in (READ, EDIT) else "",
+            offered=frozenset({READ, EDIT, "docs:other"}))
 
     async def lender(self, project_ref, subject, *, for_page=False):
         self.asked.append((project_ref, subject))
@@ -140,6 +141,7 @@ def test_only_an_owner_or_admin_and_only_an_account_of_their_own(world):
     assert world.ask(owner="ben")["error"] == "project_account_not_yours"
     assert world.ask(rights=(EDIT,))["error"] == "lender_must_allow_at_the_provider"
     assert world.ask(rights=("docs:other",))["error"] == "project_account_right_unknown"
+    assert world.ask(rights=("mail:send",))["error"] == "project_account_right_not_offered"
     assert world.ask(rights=())["error"] == "project_account_rights_required"
     assert world.questions.kept == {}
     world.accounts["ana"]["acc-1"] = replace(ANAS, status="reconnect_required")
@@ -167,6 +169,7 @@ def test_the_list_names_accounts_for_admins_and_keeps_the_account_id_for_its_per
     loan_id = world.lent()
     [mine] = world.do("read", project_ref=LIBRARY)["loans"]
     [theirs] = world.do("read", "ben", project_ref=LIBRARY)["loans"]
+    assert world.do("read", project_ref=LIBRARY)["rights_offered"] == ["docs:other", READ, EDIT]
     assert (mine["mine"], mine["account_id"], mine["state"]) == (True, "acc-1", "active")
     assert theirs["mine"] is False and "account_id" not in theirs
     assert theirs["call_name"] == f"pa_{loan_id}"
@@ -221,6 +224,12 @@ def test_only_a_configured_service_asks_whose_account_a_call_opens(monkeypatch, 
     monkeypatch.setattr(service, "current_peer_caller_bundle_id", lambda: SERVICE)
     assert ask(calls)["lender_subject"] == "ana"
     assert ask({**calls, "client_id": ""})["error"] == "project_account_call_invalid"
+
+    async def rests(**_):
+        raise service.ProjectAccountRefused("project_account_paused", paused_until="2027-01-03")
+
+    paused = asyncio.run(service.use_account(SimpleNamespace(use=rests), config, calls))
+    assert (paused["ok"], paused["error"], paused["paused_until"]) == (False, "project_account_paused", "2027-01-03")
 
 
 def test_it_is_off_until_it_is_switched_on():

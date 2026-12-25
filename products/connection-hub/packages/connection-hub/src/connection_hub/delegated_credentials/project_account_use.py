@@ -6,7 +6,8 @@
 The call names a record (``project_account_loan``) and presents the agent's Card. All of this must hold now: the Card
 is valid and belongs to a project of this application, its owner has not switched the project's accounts off, the
 record is open for exactly that project and has the right, the project's Control has it too, the application says the
-lender is an owner or admin in the same term as at their yes, and the account is the one that was chosen. No
+lender is an owner or admin in the same term as at their yes and pauses neither them nor the person whose agent calls,
+and the account is the one that was chosen. A Control that widens a Card ("either one") opens no account. No
 answer from any of them is a no. A refusal never leads to another account.
 
 The answer tells the service on this server whose account to open. It holds no key.
@@ -21,6 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT
+from connection_hub.delegated_credentials.controls.effective import control_has_union
 from connection_hub.delegated_credentials.project_account_loan import (
     END_ACCOUNT, END_ROLE, PostgresProjectAccountLoans, ProjectAccountLoanError, covers, loan_id_of,
 )
@@ -37,10 +39,11 @@ SYSTEM = "connection-hub"
 class ProjectAccountRefused(Exception):
     """The call is refused. ``retryable`` when an answer was missing, not when it was no."""
 
-    def __init__(self, reason: str, *, retryable: bool = False) -> None:
+    def __init__(self, reason: str, *, retryable: bool = False, paused_until: str = "") -> None:
         super().__init__(reason)
         self.reason = reason
         self.retryable = retryable
+        self.paused_until = paused_until
 
 
 @dataclass(frozen=True)
@@ -49,6 +52,7 @@ class LenderRole:
 
     admin: bool
     term: str = ""
+    paused_until: str = ""   # the application lets the lender or the caller rest until then
 
 
 @dataclass(frozen=True)
@@ -143,20 +147,21 @@ class ProjectAccountDoor:
     """Decides one call. What it needs to know it asks through the functions it was given.
 
     ``composition(access_id, client_id)`` answers the Card with its Control as they are now, or None.
-    ``lender_role(project_ref, subject)`` asks the application. ``account(subject, provider_id, account_id)`` reads the
+    ``lender_role(project_ref, subject, caller)`` asks the application; ``caller`` is the person whose Card it is. ``account(subject, provider_id, account_id)`` reads the
     lender's connected account. ``claim_of(provider_id, right)`` is the provider's own right for one of ours, or "".
     ``asks_each_time(composition, right)`` says whether the Card or the Control wants a person asked for each call.
+    ``offered`` names the rights that may be used at all; None for every one.
     """
 
     def __init__(
         self, *, loans: PostgresProjectAccountLoans, trace: PostgresProjectAccountTrace,
-        composition: Callable[[str, str], Awaitable[Any]], lender_role: Callable[[str, str], Awaitable[LenderRole]],
+        composition: Callable[[str, str], Awaitable[Any]], lender_role: Callable[[str, str, str], Awaitable[LenderRole]],
         account: Callable[[str, str, str], Awaitable[Any]], claim_of: Callable[[str, str], str],
-        asks_each_time: Callable[[Any, str], Awaitable[bool]],
+        asks_each_time: Callable[[Any, str], Awaitable[bool]], offered: frozenset[str] | None = None,
     ) -> None:
         self._loans, self._trace = loans, trace
         self._composition, self._lender_role, self._account = composition, lender_role, account
-        self._claim_of, self._asks_each_time = claim_of, asks_each_time
+        self._claim_of, self._asks_each_time, self._offered = claim_of, asks_each_time, offered
 
     async def use(self, *, access_id: str, client_id: str, account_id: str, provider_id: str, claim: str,
                   operation: str) -> ProjectAccountUse:
@@ -202,11 +207,15 @@ class ProjectAccountDoor:
             if not covers(loan, [right]):
                 raise ProjectAccountRefused("lender_must_allow" if right not in loan["rights_allowed"]
                                             else "project_account_right_not_given")
+            if self._offered is not None and right not in self._offered:
+                raise ProjectAccountRefused("project_account_right_not_offered")
+            if control_has_union(found.control_card):
+                raise ProjectAccountRefused("project_account_not_with_either_one")
             if not any(right in grants for grants in found.control_card.resource_grants.values()):
                 raise ProjectAccountRefused("project_does_not_allow_this")
             if await _answer(self._asks_each_time(found, right), "agent_card_unavailable"):
                 raise ProjectAccountRefused("project_account_asks_each_time")
-            await self._lender_still_may(loan)
+            await self._lender_still_may(loan, str(found.caller_card.grantor_subject or ""))
             await self._account_still_there(loan, claim)
         except ProjectAccountRefused as refusal:
             return right, refusal
@@ -220,13 +229,18 @@ class ProjectAccountDoor:
                     return right
         return ""
 
-    async def _lender_still_may(self, loan: Mapping[str, Any]) -> None:
-        role = await _answer(self._lender_role(loan["project_ref"], loan["lender_subject"]), "lender_role_unavailable")
+    async def _lender_still_may(self, loan: Mapping[str, Any], caller: str) -> None:
+        if not caller:
+            raise ProjectAccountRefused("agent_card_not_valid")
+        role = await _answer(self._lender_role(loan["project_ref"], loan["lender_subject"], caller),
+                             "lender_role_unavailable")
         if role.admin and not role.term:
             raise ProjectAccountRefused("lender_role_unavailable", retryable=True)
         if not role.admin or role.term != loan["lender_term"]:
             await self._end(loan, END_ROLE)
             raise ProjectAccountRefused("lender_no_longer_admin")
+        if role.paused_until:   # it rests and works again by itself
+            raise ProjectAccountRefused("project_account_paused", paused_until=role.paused_until)
 
     async def _account_still_there(self, loan: Mapping[str, Any], claim: str) -> None:
         account = await _answer(self._account(loan["lender_subject"], loan["provider_id"], loan["account_id"]),

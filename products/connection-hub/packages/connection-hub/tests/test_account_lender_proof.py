@@ -27,7 +27,7 @@ def test_only_the_question_that_was_signed_is_answered():
     assert not verified(body, secret="x" * 40).allowed
     assert not verified(body, application="shop").allowed
     assert not verified(body, now=NOW + 3600).allowed
-    for name, other in (("subject", "ben"), ("project_ref", "project:choir"), ("for_page", True), ("tenant", "u")):
+    for name, other in (("subject", "ben"), ("project_ref", "project:choir"), ("for_page", True), ("tenant", "u"), ("caller", "ben")):
         changed = copy.deepcopy(body)
         changed["request"][name] = other
         assert not verified(changed).allowed
@@ -38,10 +38,12 @@ def test_only_the_question_that_was_signed_is_answered():
 def test_only_an_answer_to_this_question_counts():
     body = question()
     answer = {"ok": True, "admin": True, "term": "m1.4", "request": body["request"]}
-    assert read_account_lender_answer(body, answer) == {"admin": True, "term": "m1.4", "project_title": ""}
+    assert read_account_lender_answer(body, answer) == {"admin": True, "term": "m1.4", "project_title": "",
+                                                        "paused_until": ""}
+    assert read_account_lender_answer(body, {**answer, "paused_until": "2027-01-03"})["paused_until"] == "2027-01-03"
     no = read_account_lender_answer(body, {**answer, "admin": False, "term": None})
     assert (no["admin"], no["term"]) == (False, "")
-    for bad in (None, {}, {**answer, "ok": False}, {**answer, "admin": "yes"}, {**answer, "term": ""},
+    for bad in (None, {}, {**answer, "ok": False}, {**answer, "admin": "yes"}, {**answer, "term": ""}, {**answer, "paused_until": True},
                 {**answer, "request": question()["request"]}, {**answer, "request": None}):
         with pytest.raises(AccountLenderAnswerInvalid):
             read_account_lender_answer(body, bad)
