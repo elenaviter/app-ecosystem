@@ -77,8 +77,56 @@ async def test_unrelated_application_control_keeps_ordinary_and_behavior():
         caller, grantor_subject=CREATOR,
         control_card=dataclasses.replace(caller.control_card, issuer_ref=reference),
     )
-    assert project_family_gate(caller, (p,)) is None
-    assert CONNECTOR_A in (await resolve(caller, [p])).resource_grants
+    named = dataclasses.replace(policy(), project_reference_prefix="work:project:")
+    assert project_family_gate(caller, (p,), project_families=named) is None
+    assert CONNECTOR_A in (await resolve(caller, [p], families=named)).resource_grants
+
+    # The deployment didn't say whose references are projects: the stricter reading, and no right appears.
+    for unnamed in (None, policy()):
+        assert project_family_gate(caller, (p,), project_families=unnamed) is False
+        assert CONNECTOR_A not in (await resolve(caller, [p], families=unnamed)).resource_grants
+
+
+async def test_a_mistyped_prefix_takes_no_switch_that_is_off_out_of_force():
+    mistyped = dataclasses.replace(policy(), project_reference_prefix="work:projct:")
+
+    def holding(switch):
+        return dataclasses.replace(project_control(switch, selection=(CONNECTOR_A,)),
+                                   resource_grants={CONNECTOR_A: ("external_mcp:use",)})
+
+    p = holding("off")
+    assert project_family_gate(agent(p), (p,), project_families=mistyped) is False
+    assert CONNECTOR_A not in (await resolve(agent(p), [p], families=mistyped)).resource_grants
+    # On: the project's own rule isn't found, and a connector its Control doesn't hold stays out.
+    p = project_control("on")
+    assert CONNECTOR_A not in (await resolve(agent(p), [p], families=mistyped)).resource_grants
+    # A person's own "off" under a project that is on.
+    my, c, p, _ = person_chain("on", "off")
+    assert project_family_gate(my, (c, p), project_families=mistyped) is False
+
+
+@pytest.mark.parametrize("a2a", [None, "on", "off"])
+@pytest.mark.parametrize("prefix", ["urn:host:project:", "work:projct:"])
+async def test_an_off_on_one_switch_never_opens_the_other(prefix, a2a):
+    """A Control the prefix doesn't match: External MCP is on, the connector isn't listed, whatever A2A says."""
+    from connection_hub.delegated_credentials.controls.external_mcp_switch import A2A_FAMILY_PROPERTY
+
+    families = dataclasses.replace(policy(), project_reference_prefix=prefix)
+    p = project_control("on")
+    if a2a is not None:
+        p = dataclasses.replace(p, properties={**p.properties, A2A_FAMILY_PROPERTY: a2a})
+    assert project_family_gate(agent(p), (p,), project_families=families) is (False if a2a == "off" else None)
+    assert CONNECTOR_A not in (await resolve(agent(p), [p], families=families)).resource_grants
+
+
+@pytest.mark.parametrize("prefix", ["", "work:project:"])
+async def test_a_project_s_own_switch_decides_with_and_without_the_named_form(prefix):
+    families = dataclasses.replace(policy(), project_reference_prefix=prefix)
+    for switch, admitted in (("on", True), ("off", False), (None, False)):
+        p = project_control(switch)
+        caller = agent(p)
+        assert project_family_gate(caller, (p,), project_families=families) is admitted
+        assert (CONNECTOR_A in (await resolve(caller, [p], families=families)).resource_grants) is admitted
 
 
 async def test_switch_only_screen_save_is_a_real_signed_forward():

@@ -106,6 +106,452 @@ def test_the_three_operations_are_csrf_protected_posts():
         assert alias in module.CSRF_PROTECTED_OPERATION_ALIASES
 
 
+def _serve_catalog(monkeypatch, version="c1"):
+    """The serving readers a running chat-proc gives the carrier: here one catalog, unchanged since her consent."""
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials import serving
+
+    class Catalog:
+        async def resolve_active(self):
+            return SimpleNamespace(version=version, connections=None)
+
+    async def build(*, redis, tenant, project):
+        return serving.DelegatedServingResolvers(catalog=Catalog(), cards=None)
+
+    monkeypatch.setattr(serving, "build_delegated_serving_resolvers", build)
+
+
+def test_board_peer_approves_the_exact_device_with_recorded_consent(monkeypatch):
+    from starlette.responses import JSONResponse
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+
+    module = _entrypoint_module()
+    instance = module.ConnectionHubEntrypoint.__new__(module.ConnectionHubEntrypoint)
+    instance.bundle_props = {
+        "project_membership": {"provider": {"bundle_id": "problem-board@1-0", "operation": "project_membership_resolve"}},
+        "connections": {"delegated_credentials": {"oauth": {"issuer": "https://hub.example/oauth"}}},
+    }
+    instance.runtime_identity = lambda: {"tenant": "tenant", "project": "host"}
+    calls = []
+
+    async def bind_config(_entrypoint, request):
+        assert dict(request.headers) == {}
+        assert request.cookies == {}
+        assert str(request.url) == "https://hub.example/oauth"
+
+    async def permission(_entrypoint, data, *, tenant_project, owner_cards, include_approval_profile):
+        assert tenant_project == ("tenant", "host")
+        assert include_approval_profile and data["action"] == "approve"
+        assert await owner_cards("owner", "work:project:one", "problem_board", ["project.link_worker"])
+        return {
+            "ok": True, "grant_version": "v1",
+            "approval_profile": {"resource": "problem_board", "catalog_version": "c1", "permissions": ["work:relay"]},
+        }
+
+    async def owner_cards(_entrypoint, request, owner, project, resource, grants):
+        assert request.cookies == {}
+        return (owner, project, resource, grants) == ("owner", "work:project:one", "problem_board", ["project.link_worker"])
+
+    async def device(request, **decision):
+        assert dict(request.headers) == {}
+        calls.append(decision)
+        return JSONResponse({"ok": True, "approval": {"actor_principal": "card:earlier", "grant_version": "v0"}})
+
+    monkeypatch.setattr(module, "_bind_delegated_client_request_config", bind_config)
+    monkeypatch.setattr(module, "agent_launch_permission", permission)
+    monkeypatch.setattr(module.ConnectionHubEntrypoint, "_launch_owner_cards", owner_cards)
+    monkeypatch.setattr(routes, "approve_board_launch_device", device)
+    _serve_catalog(monkeypatch)
+    target = {
+        "project_ref": "work:project:one", "machine": "machine-a", "runtime": "codex",
+        "runtime_session_id": "session-one", "run_request_id": "run-one",
+        "account_fingerprint": "selected-account", "user_code": "ABCD-EFGH",
+    }
+    payload = {
+        **target, "owner_subject": "owner", "resource": "problem_board", "delegated": True,
+        "actor_principal": "card:coordinator",
+    }
+
+    with bind_peer_caller_bundle_id("another-bundle"):
+        refused = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert refused["status"] == 403
+    assert calls == []
+
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        approved = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert approved == {"ok": True, "approval": {"actor_principal": "card:earlier", "grant_version": "v0"}}
+    assert calls == [{
+        **target, "owner": {"user_id": "owner", "permissions": ["work:relay"]},
+        "board_bundle": "problem-board@1-0", "resource": "problem_board", "catalog_version": "c1",
+        "actor_principal": "card:coordinator", "grant_version": "v1",
+    }]
+
+
+def test_taking_over_from_another_agent_asks_for_its_own_permission_and_names_both_cards(monkeypatch):
+    """The request names the Card that proves who asks and the one that is the ceiling; nothing else passes."""
+    from starlette.responses import JSONResponse
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+
+    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c1")
+    owner = type(instance).project_agent_launch_approve.__globals__
+    instance.pg_pool, asked, given = object(), [], []
+    names = {"proof_access_id": "card-new", "predecessor_access_id": "card-old"}
+
+    async def permission(_entrypoint, data, **_):
+        asked.append(data["action"])
+        return {"ok": True, "grant_version": "v1",
+                "approval_profile": {"resource": payload["resource"], "catalog_version": "c1", "permissions": []}}
+
+    async def succeeding(request, **decision):
+        given.append(decision)
+        return JSONResponse({"ok": True})
+
+    monkeypatch.setitem(owner, "agent_launch_permission", permission)
+    monkeypatch.setitem(owner, "card_succession_store", lambda _entrypoint, *scope: scope)
+    monkeypatch.setattr(routes, "approve_succeeding_device", succeeding, raising=False)
+
+    host = instance.bundle_props["project_membership"]["provider"]["bundle_id"]
+
+    def approve(**changes):
+        with bind_peer_caller_bundle_id(host):
+            return asyncio.run(instance.project_agent_launch_approve(data={**payload, "succeeds": names, **changes}))
+
+    assert approve() == {"ok": True} and asked == ["rotate_shared"]
+    [decision] = given
+    assert {key: decision[key] for key in names} == names and decision["claims"] == ("tenant", "host")
+    assert decision["project_ref"] == payload["project_ref"] and decision["machine"] == payload["machine"]
+
+    for changes in ({"succeeds": {}}, {"succeeds": {**names, "ceiling": "none"}}, {"delegated": False},
+                    {"succeeds": {**names, "predecessor_access_id": ""}}):
+        assert approve(**changes)["error"] == "agent_launch_consent_request_invalid"
+    monkeypatch.setitem(owner, "card_succession_store", None)
+    assert approve()["error"] == "agent_launch_approval_unavailable"
+    assert len(given) == 1
+
+
+def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch):
+    """W2437: the board calls the Hub in-process, with no HTTP request.
+
+    The Hub builds a carrier request, and the SDK's ``approve_board_launch_device``
+    reads the device store through ``request.app.state``. A carrier without
+    ``scope["app"]`` raised ``KeyError('app')`` there, which the board reported as
+    ``connection_hub_unavailable``. Here the real SDK function and the real
+    ``get_grant_store`` run with the PostgreSQL authority (dev-main's and aipb.io's):
+    the Hub's request binding puts the resolved grant store on ``request.state``
+    (``_bind_delegated_client_request_config``), so the SDK takes that bound store and
+    never refuses with ``postgresql_store_not_bound``. Only the device store at the
+    end is a fake: a recorded approval replays.
+    """
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import device
+
+    module = _entrypoint_module()
+    instance = module.ConnectionHubEntrypoint.__new__(module.ConnectionHubEntrypoint)
+    instance.bundle_props = {
+        "project_membership": {"provider": {"bundle_id": "problem-board@1-0", "operation": "project_membership_resolve"}},
+        "connections": {"delegated_credentials": {"oauth": {"issuer": "https://hub.example/oauth"}}},
+    }
+    instance.runtime_identity = lambda: {"tenant": "tenant", "project": "host"}
+    seen = []
+
+    bound = SimpleNamespace(redis=object())
+
+    async def bind_config(_entrypoint, request):
+        # What the real binding sets for this request, with Redis present.
+        request.state.oauth_authority_backend = "postgresql"
+        request.state.oauth_grant_store = bound
+
+    async def permission(_entrypoint, data, *, tenant_project, owner_cards, include_approval_profile):
+        return {
+            "ok": True, "grant_version": "v1",
+            "approval_profile": {"resource": "problem_board", "catalog_version": "c1", "permissions": ["work:relay"]},
+        }
+
+    async def owner_cards(_entrypoint, request, owner, project, resource, grants):
+        return True
+
+    class Store:
+        async def approval_receipt(self, receipt):
+            seen.append(receipt)
+            return {"actor_principal": "card:coordinator", "grant_version": "v1"}
+
+    monkeypatch.setattr(module, "_bind_delegated_client_request_config", bind_config)
+    monkeypatch.setattr(module, "agent_launch_permission", permission)
+    monkeypatch.setattr(module.ConnectionHubEntrypoint, "_launch_owner_cards", owner_cards)
+    monkeypatch.setattr(device, "oauth_tenant_project", lambda request: ("tenant", "host"))
+    def device_store(redis, tenant, project):
+        assert redis is bound.redis and (tenant, project) == ("tenant", "host")
+        return Store()
+
+    monkeypatch.setattr(device, "DeviceGrantStore", device_store)
+    _serve_catalog(monkeypatch)
+    payload = {
+        "project_ref": "work:project:one", "machine": "machine-a", "runtime": "codex",
+        "runtime_session_id": "session-one", "run_request_id": "run-one",
+        "account_fingerprint": "selected-account", "user_code": "ABCD-EFGH",
+        "owner_subject": "owner", "resource": "problem_board", "delegated": True,
+        "actor_principal": "card:coordinator",
+    }
+
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert answer["ok"] is True and answer["state"] == "approved" and answer["replayed"] is True
+    assert answer["approval"] == {"actor_principal": "card:coordinator", "grant_version": "v1"}
+    assert len(seen) == 1
+
+
+def _in_process_launch_setup(monkeypatch, *, catalog_version, catalogs=None, permission_answer=None):
+    """The in-process approve with the real SDK path up to the device-code read."""
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials import serving
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import device
+
+    module = _entrypoint_module()
+    instance = module.ConnectionHubEntrypoint.__new__(module.ConnectionHubEntrypoint)
+    instance.bundle_props = {
+        "project_membership": {"provider": {"bundle_id": "problem-board@1-0", "operation": "project_membership_resolve"}},
+        "connections": {"delegated_credentials": {"oauth": {"issuer": "https://hub.example/oauth"}}},
+    }
+    instance.runtime_identity = lambda: {"tenant": "tenant", "project": "host"}
+    bound = SimpleNamespace(redis=object())
+    built = []
+
+    async def bind_config(_entrypoint, request):
+        request.state.oauth_authority_backend = "postgresql"
+        request.state.oauth_grant_store = bound
+
+    async def permission(_entrypoint, data, *, tenant_project, owner_cards, include_approval_profile):
+        return permission_answer or {
+            "ok": True, "grant_version": "v1",
+            "approval_profile": {"resource": "problem_board", "catalog_version": "c1", "permissions": ["work:relay"]},
+        }
+
+    async def owner_cards(_entrypoint, request, owner, project, resource, grants):
+        return True
+
+    class Store:
+        async def approval_receipt(self, receipt):
+            return None
+
+        async def read_user_code(self, user_code, *, attempt_key):
+            return SimpleNamespace(status="not_found", request=None)
+
+    documents = dict(catalogs or {})
+
+    class Catalog:
+        async def resolve_active(self):
+            return SimpleNamespace(version=catalog_version, connections=documents.get(catalog_version))
+
+        async def resolve_version(self, version):
+            return SimpleNamespace(version=version, connections=documents[version]) if version in documents else None
+
+    async def build(*, redis, tenant, project):
+        built.append((tenant, project))
+        return serving.DelegatedServingResolvers(catalog=Catalog(), cards=None)
+
+    monkeypatch.setattr(module, "_bind_delegated_client_request_config", bind_config)
+    monkeypatch.setattr(module, "agent_launch_permission", permission)
+    monkeypatch.setattr(module.ConnectionHubEntrypoint, "_launch_owner_cards", owner_cards)
+    monkeypatch.setattr(device, "oauth_tenant_project", lambda request: ("tenant", "host"))
+    monkeypatch.setattr(device, "DeviceGrantStore", lambda redis, tenant, project: Store())
+    monkeypatch.setattr(serving, "build_delegated_serving_resolvers", build)
+    payload = {
+        "project_ref": "work:project:one", "machine": "machine-a", "runtime": "codex",
+        "runtime_session_id": "session-one", "run_request_id": "run-one",
+        "account_fingerprint": "selected-account", "user_code": "ABCD-EFGH",
+        "owner_subject": "owner", "resource": "problem_board", "delegated": True,
+        "actor_principal": "card:coordinator",
+    }
+    return instance, payload, built
+
+
+def test_delegated_approve_in_process_reads_the_active_catalog(monkeypatch):
+    """W2437: the carrier gets the delegated serving readers chat-proc keeps on its own app.
+
+    Without them the active catalog read as "" and every approve was refused with
+    ``consent_catalog_changed``. With them the consent's catalog matches, and the
+    approve goes on to the device-code read (here: no such code).
+    """
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+
+    instance, payload, built = _in_process_launch_setup(monkeypatch, catalog_version="c1")
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        first = asyncio.run(instance.project_agent_launch_approve(data=payload))
+        second = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert first == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
+    assert second == first
+    assert built == [("tenant", "host")]
+
+
+def _board_catalog(*, description="Resume or stop a member agent", operations=("worker.publish", "project.agent.control")):
+    return {"delegated_credentials": {"oauth": {
+        "enabled": True,
+        "capabilities": [{"grant": "work:relay", "label": "Relay"}, {"grant": "work:coordinate", "label": "Coordinate"}],
+        "resources": [{
+            "resource": "problem_board", "label": "Problem Board", "grants": ["work:relay", "work:coordinate"],
+            "tools": {
+                "worker.publish": {"label": "Publish", "grants": ["work:relay"]},
+                "project.agent.control": {"label": "Control", "description": description, "grants": ["work:relay"]},
+                "assignment.assign": {"label": "Assign", "grants": ["work:coordinate"]},
+            },
+            "authorization_profiles": {"worker": {"scope": "work:profile:worker", "label": "Worker",
+                                                  "operations": list(operations)}},
+        }],
+    }}}
+
+
+def test_a_reworded_catalog_keeps_her_launch_consent(monkeypatch):
+    """W2478: her consent names catalog c1; c2 only rewords a description, so the approve goes on under c2."""
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(description="Resume, stop or start it fresh")}
+    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c2", catalogs=catalogs)
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert answer == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
+
+
+def _approve_seen(monkeypatch, *, catalogs, knows_within=True, permission_answer=None, succeeds=None):
+    """One delegated approve; what the platform's approval was called with, or ``None`` when it was not called."""
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+    from starlette.responses import JSONResponse
+
+    instance, payload, _built = _in_process_launch_setup(
+        monkeypatch, catalog_version="c2", catalogs=catalogs, permission_answer=permission_answer)
+    seen = []
+    if succeeds:
+        payload = {**payload, "succeeds": succeeds}
+        instance.pg_pool = object()
+        monkeypatch.setitem(type(instance).project_agent_launch_approve.__globals__, "card_succession_store",
+                            lambda *_: "claims")
+
+    async def approve_succeeding(request, *, claims, proof_access_id, predecessor_access_id, **launch):
+        assert (claims, proof_access_id, predecessor_access_id) == ("claims", *succeeds.values())
+        return await routes.approve_board_launch_device(request, **launch)
+
+    async def approve(request, *, catalog_version, within=None, **fields):
+        seen.append({"catalog_version": catalog_version, "within": within, "owner": fields["owner"]})
+        return JSONResponse({"ok": True, "state": "approved"})
+
+    async def approve_before(request, *, catalog_version, **fields):
+        seen.append({"catalog_version": catalog_version, "owner": fields["owner"]})
+        return JSONResponse({"ok": True, "state": "approved"})
+
+    monkeypatch.setattr(routes, "approve_board_launch_device", approve if knows_within else approve_before)
+    monkeypatch.setattr(routes, "approve_succeeding_device", approve_succeeding, raising=False)
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    return answer, seen
+
+
+_WIDER = ("worker.publish", "project.agent.control", "assignment.assign")
+
+
+def test_a_new_right_stops_no_start_and_is_not_given(monkeypatch):
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=_WIDER)}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs)
+    assert answer == {"ok": True, "state": "approved"}
+    assert seen == [{
+        "catalog_version": "c2", "owner": {"user_id": "owner", "permissions": ["work:relay"]},
+        "within": {"resource_operations": {"problem_board": ["project.agent.control", "worker.publish"]},
+                   "resource_grants": {"problem_board": ["work:relay"]}, "named_service_operations": {}},
+    }]
+
+
+def test_a_new_right_stops_no_succession_and_is_not_given(monkeypatch):
+    """The agent that takes over is held to both: what was approved, and the Card it takes over from."""
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=_WIDER)}
+    answer, seen = _approve_seen(
+        monkeypatch, catalogs=catalogs, succeeds={"proof_access_id": "card-new", "predecessor_access_id": "card-old"})
+    assert answer == {"ok": True, "state": "approved"}
+    assert seen[0]["within"]["resource_operations"] == {"problem_board": ["project.agent.control", "worker.publish"]}
+
+
+def test_a_removed_right_stops_no_start(monkeypatch):
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=("worker.publish",))}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs)
+    assert answer["ok"] is True
+    assert seen[0]["within"]["resource_operations"] == {"problem_board": ["worker.publish"]}
+
+
+def test_a_reworded_right_stops_no_start_and_sets_no_limit(monkeypatch):
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(description="Reworded")}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs)
+    assert answer["ok"] is True and seen[0]["within"] is None and seen[0]["catalog_version"] == "c2"
+
+
+def test_a_platform_that_cannot_keep_the_limit_is_not_asked(monkeypatch):
+    """This app can be reloaded before the platform under it: it then refuses, and never gives the wider profile."""
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=_WIDER)}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs, knows_within=False)
+    assert (answer["error"], answer["status"], seen) == ("consent_catalog_changed", 409, [])
+    assert answer["change"]["operations"] == {"added": ["assignment.assign"], "removed": []}
+    assert (answer["saved_catalog_version"], answer["active_catalog_version"]) == ("c1", "c2")
+
+
+def test_a_saved_version_that_is_gone_or_nothing_left_refuses(monkeypatch):
+    answer, seen = _approve_seen(monkeypatch, catalogs={"c2": _board_catalog()})
+    assert (answer["error"], answer["change"], seen) == ("consent_catalog_changed", {"reason": "baseline_missing"}, [])
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=("assignment.assign",))}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs)
+    assert (answer["error"], seen) == ("consent_catalog_changed", [])
+
+
+def test_a_consent_withdrawn_before_the_decision_refuses_whatever_the_catalog(monkeypatch):
+    catalogs = {"c1": _board_catalog(), "c2": _board_catalog(operations=_WIDER)}
+    withdrawn = {"ok": False, "error": "agent_launch_consent_required", "status": 403}
+    answer, seen = _approve_seen(monkeypatch, catalogs=catalogs, permission_answer=withdrawn)
+    assert (answer, seen) == (withdrawn, [])
+
+
+def test_the_carrier_carries_the_serving_process_app(monkeypatch):
+    """W2437: the carrier's ``request.app`` is the app of the process it runs in.
+
+    What chat-proc installed on its app (here the serving readers) is what the
+    approve reads, so nothing is built for the carrier.
+    """
+    import sys
+    from starlette.datastructures import State
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials import serving
+
+    class Catalog:
+        async def resolve_active(self):
+            return SimpleNamespace(version="c1")
+
+    state = State()
+    setattr(state, serving.SERVING_RESOLVERS_ATTR, serving.DelegatedServingResolvers(catalog=Catalog(), cards=None))
+    app = SimpleNamespace(state=state)
+    monkeypatch.setitem(sys.modules, "kdcube_ai_app.apps.chat.proc.web_app", SimpleNamespace(app=app))
+
+    instance, payload, built = _in_process_launch_setup(monkeypatch, catalog_version="c9")
+    seen = []
+    original = instance._launch_peer_request
+
+    def carrier(request):
+        made = original(request)
+        seen.append(made.app)
+        return made
+
+    instance._launch_peer_request = carrier
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert seen == [app]
+    assert answer == {"ok": False, "error": "oauth_device_decision_unavailable", "status": 409}
+    assert built == []
+
+
+def test_delegated_approve_in_process_refuses_a_changed_catalog(monkeypatch):
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+
+    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c2")
+    with bind_peer_caller_bundle_id("problem-board@1-0"):
+        answer = asyncio.run(instance.project_agent_launch_approve(data=payload))
+    assert (answer["ok"], answer["error"], answer["status"]) == (False, "consent_catalog_changed", 409)
+    assert answer["change"] == {"reason": "baseline_missing"}
+
+
 def test_the_operations_pass_the_person_and_the_body_to_the_project_path(monkeypatch):
     module = _entrypoint_module()
     calls = []

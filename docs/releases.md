@@ -5,97 +5,22 @@ record, verification gate, and publication path. A release always identifies a
 committed repository snapshot. A version bump in a working tree is not a
 release.
 
-## Release the pb set
+## The Project Board client's dependencies
 
-The Project Board client installs from PyPI as four packages at one version:
-`app-foundation`, `service-foundation`, `connection-hub` and `project-board`.
-`scripts/release-pb` releases them together. `connection-hub-cli` is not part
-of the set: it has its own version and is published on its own when it is
-releasable. A set release moves only the CLI's first-party dependency floors
-in its `pyproject.toml`, so the CLI built from that snapshot needs the set it
-was gated with. Its own version, its README (which describes the published
-CLI) and the product record's `cli_package` stay. A CLI release whose
-dependency metadata differs from a published CLI gets a new version.
+The Project Board client (`project-board` on PyPI) is released from its own
+repository. Three of the packages it installs are released here:
+`app-foundation`, `service-foundation` and `connection-hub`. Publish them
+with `publish-python-package.yml`, one at a time, or with `package=pb-set`
+for the three in dependency order, where the first failure cancels the rest.
 
-1. **Write the release notes.** *The maintainer who cuts the release.* One short file saying
-   what changed since the last release. It becomes the description in each
-   release record.
-2. **Prepare.** *The maintainer, in the release's own worktree made from
-   `origin/main`.*
+**A `connection-hub` or `app-foundation` release moves the client with it.**
+In the same window, the client's floors on `connection-hub[client]` and
+`app-foundation[data-bus]` are raised in its repository, and its tests and
+clean-wheel smoke run against the new wheels before it publishes. The client
+never floats onto a Connection Hub version it was not tested with.
 
-   ```bash
-   git -C <clone> worktree add <workspace>/wt/release-<version> origin/main
-   cd <workspace>/wt/release-<version>
-   pb worker workspace --path "$PWD" --item <item>   # an agent registers the tree
-   scripts/release-pb prepare <YYYY.MM.DD.HHMM> --notes <file> --scratch <run> \
-     --project-ref <project> --github-login <owner's login>
-   ```
-
-   The script refuses a clone's main checkout, because it switches the
-   branch and changes files, and other work reads that checkout.
-   `--scratch` names a folder for the environments and distributions, such
-   as a `pb worker scratch --new` run. The script makes its own subfolder
-   there and removes only that subfolder at the end (`--keep-scratch` leaves
-   it). It also removes only the ignored build outputs that the run itself
-   made in the set's packages.
-
-   It sets the version in every file of the set and checks that no file
-   still names the old one. The managed procedure package
-   (`project_board/procedures/`) is left alone: its own revision ledger
-   versions it, and a version named there is the release a behaviour came
-   with. The gate runs with `PB_REQUIRE_REVISION_RECORDED=1`, so procedure
-   content that is not recorded under its revision fails the release instead
-   of skipping. It builds and `twine check`s every distribution.
-   Then it runs each package's gate the way the publish workflow does: a fresh
-   environment, `pip install -e "<path>[test]"` with the set's own packages
-   from the wheels just built, no source overlay, the tests, the import
-   version, and a wheel smoke. It then commits on `release/<version>`, pushes
-   it, and opens the release pull request. It checks that GitHub shows that
-   branch, `main` and the gated commit. You should see one line per package
-   ending in "passed", a `sha256` line per distribution, then the pull
-   request's address. Add `--dry-run` to run all of it, commit nothing, and
-   put back the files it changed. A dry run makes no GitHub call and needs no
-   `--project-ref`.
-
-   **GitHub goes through the governed route only.** Every GitHub call is
-   `pb worker gh` or `pb worker push --owner-key-only` for the named
-   `--project-ref`. On Claude Code, also pass
-   `--runtime-kind claude-code --runtime-session-id <id>`. There is no
-   ambient `gh` login and no deploy key: in `--owner-key-only` mode a failed
-   push is never retried through the deploy key, even when the clone has the
-   `deploykey` remote. Before each push the script fails closed:
-   - the remote must be HTTPS, which only the owner key's credential helper
-     answers;
-   - `pb worker gh -- api user` must answer as `--github-login`.
-3. **Review and merge the release pull request.** *The maintainer.* It
-   changes versions and release notes only.
-4. **Publish.** *The maintainer, with the release owner's approval.*
-
-   ```bash
-   scripts/release-pb publish <YYYY.MM.DD.HHMM> --scratch <run> \
-     --project-ref <project> --github-login <owner's login>
-   ```
-
-   It tags the merge commit that brought the version in, pushes the tag
-   through the same fail-closed route, and dispatches
-   `publish-python-package.yml` once with `package=pb-set`. It waits only on
-   the run whose tag, commit and dispatch time match. The workflow
-   publishes the four packages one after another in dependency order. Before
-   its tests, each runs its own install as a dry run until it resolves the
-   ones before it three times in a row: a file the index already serves can
-   still be missing from the next request (W1016). The first failure
-   cancels the rest, so project-board is never published against a
-   foundation that failed. The command waits for the run and then verifies.
-5. **Verify.** *Done by `publish`; run it again at any time.*
-
-   ```bash
-   scripts/release-pb verify <YYYY.MM.DD.HHMM> --scratch <run>
-   ```
-
-   It checks each version on PyPI and installs `project-board==<version>` in
-   a clean environment. It checks `pb --version` and that the install resolved
-   the whole set at that version. Then it prints the line hosts run:
-   `pb source use-release --expect-version <version>`.
+`connection-hub-cli` has its own version and is published on its own when it
+is releasable.
 
 If a run fails, correct it with a new version: PyPI versions are immutable,
 and a failed run has published only the packages before the failure.
@@ -117,7 +42,6 @@ any other piece.
 | `harness-foundation` | `packages/harness-foundation` | `pyproject.toml` and `harness_foundation.__version__` | `packages/harness-foundation/release.yaml` when released | `publish-python-package.yml` |
 | `capabilities-foundation` | `packages/capabilities-foundation` | `pyproject.toml` and `capabilities_foundation.__version__` | `packages/capabilities-foundation/release.yaml` | `publish-python-package.yml` |
 | `economics-foundation` | `packages/economics-foundation` | `pyproject.toml` and `economics_foundation.__version__` | `packages/economics-foundation/release.yaml` | `publish-python-package.yml` |
-| `project-board` | `products/project-board/packages/project-board` | `pyproject.toml` and `project_board.__version__` | `products/project-board/packages/project-board/release.yaml` | `publish-python-package.yml` |
 
 ## Version and tag contract
 
@@ -153,9 +77,6 @@ For each piece selected for release:
    `products/connection-hub/packages/connection-hub/tests`;
    `connection-hub-cli` runs
    `products/connection-hub/packages/connection-hub-cli/tests`;
-   `project-board` runs
-   `products/project-board/packages/project-board/tests` and a clean-wheel
-   command, procedure-data, source-selection, and relay-bootstrap smoke;
    planning-marker foundations run install, import, and version smoke checks.
 4. Build the wheel and source distribution with `python -m build`.
 5. Run `python -m twine check` on every artifact.

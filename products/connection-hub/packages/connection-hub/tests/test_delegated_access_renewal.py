@@ -219,11 +219,11 @@ async def test_prolonging_a_connected_app_extends_its_refresh_token_and_the_card
     assert prolonged["mode"] == "prolong"
     assert "access_token" not in prolonged, "prolonging never hands out a token"
     now = int(time.time())
-    assert now + 3600 - 5 <= prolonged["access"]["expires_at"] <= now + 3600 + 5
+    assert now + 86400 - 5 <= prolonged["access"]["expires_at"] <= now + 86400 + 5, "what a renewal would write"
     assert prolonged["access"]["card_revision"] == old_revision + 1
     assert prolonged["access"]["provenance"]["prolongations"] == 1
-    assert store.extended_refresh == [("rt-1", 3600)]
-    assert store.extended_grants == [("at-1", 3600)]
+    assert store.extended_refresh == [("rt-1", 86400)]
+    assert store.extended_grants == [("at-1", 86400)]
     # The client's handles are untouched: it keeps what it has.
     handles = harness.persistence.cards[access_id][1]
     assert (handles.refresh_token, handles.access_token) == ("rt-1", "at-1")
@@ -251,7 +251,7 @@ async def test_prolong_and_revoke_address_durable_oauth_by_card_id(tmp_path):
     )
 
     assert prolonged["ok"] is True, prolonged
-    assert store.extended_cards == [(access_id, 3600)]
+    assert store.extended_cards == [(access_id, 86400)]
     assert store.extended_refresh == []
     assert store.extended_grants == []
 
@@ -569,7 +569,7 @@ async def test_a_coordinated_prolong_of_a_live_credential_stages_only_its_lifeti
     assert expected_revision == before.card_revision and record.card_revision == before.card_revision + 1
     assert effects == [{"kind": "credential_lifetime", "key": "card",
                         "payload": {"access_id": access_id, "expires_at": record.expires_at,
-                                    "base_card_revision": before.card_revision}}]
+                                    "base_card_revision": before.card_revision, "moves_with_use": True}}]
     # Under the coordinator nothing is extended directly; the effect applies at FINISH(committed).
     assert (store.extended_refresh, store.extended_grants, store.extended_cards) == ([], [], [])
 

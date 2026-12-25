@@ -125,6 +125,7 @@ async def test_oauth_issuance_persistence_keeps_its_own_predecessor_record(tmp_p
     host = object.__new__(AutomationAccessService)
     host._caller_writers = None
     host._card_coordinator = None
+    host._store = SimpleNamespace()  # no key store here: a renewal then has no chosen end to show
 
     async def persist(card, _handles, *, subject_hash, expected_revision):
         await service.commit(card, subject_hash=subject_hash, expected_revision=expected_revision,
@@ -140,13 +141,13 @@ async def test_oauth_issuance_persistence_keeps_its_own_predecessor_record(tmp_p
     for index in range(2 if mixed else 1):
         base = await store.read_current(subject_hash=SUBJECT_HASH, access_id=before.access_id)
         renewed = replace(current, card_revision=current.card_revision + 1,
-                          expires_at=current.expires_at + 1, last_issued_at=123 + index)
+                          expires_at=current.expires_at + 24 * 3600, last_issued_at=123 + index)
         record = record_from_card(renewed)
 
         async def build(**_kwargs):
             # Candidate construction is isolated; record_oauth_grant,
             # _persist_record and the real Card service writer are not.
-            return record, current.card_revision, False, {}
+            return record, current.card_revision, record_from_card(current), {}
 
         monkeypatch.setattr(host, "_oauth_grant_record", build)
         assert await host.record_oauth_grant(grantor_subject=current.grantor_subject,

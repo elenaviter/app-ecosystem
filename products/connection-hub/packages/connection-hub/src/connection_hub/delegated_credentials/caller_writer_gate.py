@@ -38,6 +38,11 @@ from typing import Any, Awaitable, Callable, Mapping, Protocol
 from .issuer_gate import change_digest
 from .named_service_policy import configured_named_service_operations
 
+# The provenance key every project agent lifecycle step stamps on its Card
+# (agent_lifecycle_plan.AUDIT_KEY): its presence means a project has linked,
+# unlinked or profiled this Card before.
+PROJECT_AGENT_LIFECYCLE_AUDIT_KEY = "project_agent_lifecycle_plan_audit"
+
 # W580/B (CodeApp, 11:33): EVERY writer of a bound Card names its action and
 # is decided by the binding's policy; expiry is governed too. The per-action
 # shape rules below are generic: they bound what an action may change, and
@@ -101,6 +106,18 @@ def binding_change_refusal(action: str, before: Mapping[str, Any] | None, candid
 def candidate_shape_refusal(action: str, before: Mapping[str, Any] | None, candidate: Mapping[str, Any]) -> str | None:
     """What this action may change, checked before the policy is asked; None when the shape holds."""
 
+    # W1060: a further project's agent Card is stamped with its scope once, by the
+    # attach that links it; afterwards the scope never changes or clears. Only a new,
+    # unbound Card may be stamped: never one a project has bound before, so an agent's
+    # own first-project Card can never become scoped (and so never be ended as one).
+    before_scope = str((before or {}).get("scope_ref") or "")
+    after_scope = str(candidate.get("scope_ref") or "")
+    if before_scope != after_scope:
+        if not (action == "attach" and before is not None and not before_scope):
+            return "caller_writer_scope_ref_changed"
+        if (before.get("control_card") is not None
+                or PROJECT_AGENT_LIFECYCLE_AUDIT_KEY in (before.get("provenance") or {})):
+            return "caller_writer_scope_ref_card_not_new"
     binding = binding_change_refusal(action, before, candidate)
     if binding is not None:
         return binding

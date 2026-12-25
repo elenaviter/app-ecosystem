@@ -16,7 +16,9 @@ test('Card identity shows owner and host-reported provider account separately', 
   assert.match(identity, /kdcube_agent_provider/);
   assert.match(identity, /Not reported/);
   assert.match(identity, /No provider account was reported by this machine/);
-  assert.match(identity, /Reported by host · identification metadata/);
+  // W1150 part 2: the raw identifiers and where they came from wait in Details.
+  assert.match(identity, /<details className="card-id-details provider-account-details">/);
+  assert.match(identity, /Reported by the machine\./);
 
   const panel = source('src/features/delegatedAccess/DelegatedAccessPanel.tsx');
   assert.match(

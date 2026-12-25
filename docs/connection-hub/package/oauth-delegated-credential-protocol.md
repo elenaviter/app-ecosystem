@@ -268,8 +268,18 @@ one atomic consumer receives the approved authority
   | the common issuer mints the normal Card-bound token set
 ```
 
+Before the person has the link, a sign-in only finds the server, registers its
+client and asks for the link. When a gateway answers one of these with 429, 502,
+503 or 504, the CLI asks again, after the time the answer names or after 2 to 10
+seconds, for at most a minute over all of them, and says that it waits. After that
+it ends with `oauth_server_away`: nothing was changed, and the same command can be
+run again.
+
 The CLI waits for the advertised interval and applies RFC 8628 `slow_down`
-increments. Approval, denial, expiry, client mismatch, Card mismatch, Card
+increments. When the server gives no answer of its own (the connection fails, or a
+gateway answers 502, 503 or 504 while it restarts), the CLI keeps asking, at most
+30 seconds apart, until the request expires, so an approval given meanwhile still
+arrives. Approval, denial, expiry, client mismatch, Card mismatch, Card
 revision conflict, and replay are distinct outcomes. A consumed or expired
 device code never mints a token. The browser URL contains only the public user
 code; the private device code and issued tokens stay out of URLs, device
@@ -305,10 +315,13 @@ for new Cards. The owner-started one-time code is the planned replacement for
 both paths.
 
 The card editor is the OAuth decision screen. For a device login it labels the
-request and displays the same public user code as the requesting terminal, so
-the person can compare them before approval. **Save card and connect** creates
-an authorization code for the PKCE flow or approves the bound device request;
-**Cancel** denies that flow's request. Its opaque draft id is a one-use,
+request, and its first lines say to approve only what the person started, or
+asked their agents to, and show the public user code, to compare with the code
+where the request was started if it is shown there. A computer joining a board
+as its person's own gets a short page with the same lines. **Save card and
+connect** (**Approve** on the short page) creates an authorization code for the
+PKCE flow or approves the bound device request; **Cancel** (**Deny** for a
+device login) denies that flow's request. Its opaque draft id is a one-use,
 user-bound Redis record with a 15-minute expiry. It contains protocol
 coordinates and fingerprints, never an access token or provider credential.
 
@@ -881,9 +894,14 @@ itself.
 
 A deployment with nothing in front of it receives no forwarded header at all,
 so the origin comes from the request itself. One derivation serves every
-surface that builds an external link, and it reads provenance in this order:
-the first RFC 7239 `Forwarded` element, then `X-Forwarded-Proto` and
-`X-Forwarded-Host`, then the request's own scheme and `Host`.
+surface that builds an external link. The host is always the request's own
+`Host` header: `Forwarded` and `X-Forwarded-Host` are never read, because any
+client can send them, and a deployment's proxy sets `Host` to the host the
+viewer used, so a forwarded host could only ever be the client's choice. A
+proxy that leaves `Host` as its upstream name configures the public origin
+instead (`connections.remote_mcp.oauth.public_base_url`,
+`connections.delegated_to_kdcube.oauth.public_base_url`). The scheme is
+`X-Forwarded-Proto`, then the request's own scheme.
 Only `http` and `https` survive origin construction; any other scheme is
 normalized before a callback or recovery link is emitted. Bracketed IPv6
 loopback authorities remain local.

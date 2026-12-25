@@ -921,7 +921,7 @@ async def test_unbound_card_passes_through_and_control_mode_changes_apply_next_c
         project="project",
         access_id=caller.access_id,
     )
-    assert unchanged == caller
+    assert unchanged == caller.checked()
 
     control_and = _regular_control(
         operations=("object.action.upload_file",),
@@ -946,8 +946,8 @@ async def test_unbound_card_passes_through_and_control_mode_changes_apply_next_c
         access_id=caller.access_id,
     )
     assert narrowed_composition is not None
-    assert narrowed_composition.caller_card == bound
-    assert narrowed_composition.control_card == control_and
+    assert narrowed_composition.caller_card == bound.checked()
+    assert narrowed_composition.control_card == control_and.checked()
     narrowed = narrowed_composition.effective_card
     assert narrowed is not None
     assert narrowed.resource_operations[RESOURCE] == ()
@@ -1268,7 +1268,7 @@ async def test_live_resolution_composes_a_project_held_control() -> None:
         access_id=card.access_id,
     )
 
-    assert composition is not None and composition.control_card == control
+    assert composition is not None and composition.control_card == control.checked()
     assert composition.effective_card.resource_operations == {RESOURCE: ("object.action.post_message",)}
 
 
@@ -1301,7 +1301,7 @@ async def test_w260_a_live_call_composes_with_the_holders_control_card_and_only_
     composition = await resolve_live_grant_composition(
         redis, tenant="tenant", project="project", access_id=caller.access_id,
     )
-    assert composition is not None and composition.control_card == control
+    assert composition is not None and composition.control_card == control.checked()
     # AND: the agent's post_message is not on the Control Card, so it is gone.
     assert composition.effective_card.resource_operations[LIVE_RESOURCE] == ()
 

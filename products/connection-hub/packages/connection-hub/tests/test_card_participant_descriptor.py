@@ -150,3 +150,76 @@ async def test_the_descriptor_built_operation_prepares_and_finishes_through_prob
     assert (await tx.state(world.store, transaction_id=TX))["state"] == "committed"
     request = _request("read_pending", scope="work:project:other")
     assert _verified(await operation.answer(request), request)["code"] == "transaction_unknown"
+
+
+async def _counted(tmp_path):
+    """The descriptor-built operation over an authority that keeps (transaction, phase) of every question it gets."""
+    world, _before, _after = await _world(tmp_path)
+    asked, pb = [], _PB(world)
+
+    async def call(*, bundle_id, operation, data):
+        asked.append((data["data"]["transaction_id"], data["data"]["phase"]))
+        return await pb(bundle_id=bundle_id, operation=operation, data=data)
+
+    built = await build_participant_callers(_connections(), resolve_secret=_resolve, call=call,
+                                            card_store=world.store, card_service=world.service)
+
+    class _Persistence:
+        card_store, card_service = world.store, world.service
+
+    class _NoLocal:
+        async def read(self, transaction_id):
+            return None
+
+    card_transaction_coordinator(persistence=_Persistence(), decisions=_NoLocal(), grant_store=None, policies=None,
+                                 authorities=built.authorities)
+    world.service.bind_effect_applier(_Applier())
+    return world, built, asked, CardTransactionParticipantOperation(
+        callers=built.callers, card_store=world.store, nonces=world.nonces, enabled=True, clock=lambda: NOW)
+
+
+@pytest.mark.asyncio
+async def test_a_final_decision_is_asked_for_once_in_each_operation(tmp_path):
+    world, _built, asked, operation = await _counted(tmp_path)
+    request = _request("prepare")
+    assert _verified(await operation.answer(request), request)["kind"] == "receipt"
+    world.decision = "committed"
+    for _ in range(2):  # a repeated finish is a new operation: it asks again
+        asked.clear()
+        request = _request("finish", decision="committed")
+        assert _verified(await operation.answer(request), request)["kind"] == "receipt"
+        assert asked == [(TX, "decision")]
+
+
+@pytest.mark.asyncio
+async def test_an_undecided_transaction_is_asked_for_at_every_read(tmp_path):
+    from connection_hub.delegated_credentials.cards.authority_intent_source import one_operation
+
+    world, built, asked, _operation = await _counted(tmp_path)
+    reader = built.authorities[PEER](PROJECT)
+    with one_operation():
+        first = await reader.read(TX)
+        again = await built.authorities[PEER](PROJECT).read(TX)
+        assert (first.state, again.state) == ("preparing", "preparing")
+        # The decision is asked for each time; only the intent, which never changes, is not.
+        assert asked == [(TX, "decision"), (TX, "stage"), (TX, "decision")]
+        world.decision = "aborted"  # decided between two reads: the next one sees it
+        assert (await reader.read(TX)).state == "aborted"
+        assert await built.authorities[PEER]("work:project:other").read(TX) is None  # never across scopes
+    asked.clear()
+    assert (await reader.read(TX)).state == "aborted"  # nothing is kept after the operation
+    assert asked == [(TX, "decision")]
+
+
+@pytest.mark.asyncio
+async def test_an_authority_that_fails_is_never_answered_from_memory_while_undecided(tmp_path):
+    from connection_hub.delegated_credentials.cards.authority_intent_source import one_operation
+    from service_foundation.coordination.durable_decision_log import DecisionRefused
+
+    world, built, _asked, _operation = await _counted(tmp_path)
+    reader = built.authorities[PEER](PROJECT)
+    with one_operation():
+        assert (await reader.read(TX)).state == "preparing"
+        world.fetch_for = lambda scope: None  # the authority is gone
+        with pytest.raises(DecisionRefused):
+            await reader.read(TX)

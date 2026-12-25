@@ -116,7 +116,9 @@ The accepted native backends are:
 | Linux desktop | Secret Service | `keyring.backends.SecretService.Keyring` |
 
 Windows values use a bounded, versioned chunk representation with digest
-verification and transactional generation replacement. Its 288 KiB UTF-8
+verification and transactional generation replacement; so do values the macOS
+security-tool store can't write on one `security -i` line, such as an OAuth
+profile's token set. Its 288 KiB UTF-8
 bound covers every token record accepted by this CLI, including worst-case
 JSON escaping. Linux bridge mode requires a graphical session D-Bus, an
 available Secret Service provider, and an unlocked default collection.

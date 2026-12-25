@@ -43,7 +43,6 @@ from connection_hub.delegated_credentials.project_identity_lifecycle import (
 )
 
 LOGGER = logging.getLogger(__name__)
-PROJECT_PREFIX = "work:project:"
 # A durable "nothing left" marker beside the Card store (operator rule: no work that grows with the
 # population on every load). Written only when a run left nothing outstanding; a later load reads this
 # one file and no Card. Any refusal, error or skip leaves it unwritten, so the next load retries.
@@ -86,9 +85,9 @@ def _write_marker(store: Any, counts: dict[str, int]) -> None:
 
 
 def _is_root_p(card: Any) -> bool:
-    """An active root project Control at its canonical id (derived from the project and its holder)."""
+    """An active root Control at its canonical id. It counts only for the person Controls that name its ``issuer_ref``."""
     if not (card.state == CARD_STATE_ACTIVE and card.issuer_kind == PROJECT_CONTROL_ISSUER_KIND
-            and str(card.issuer_ref).startswith(PROJECT_PREFIX) and card.control_card is None):
+            and card.control_card is None):
         return False
     try:
         return card.access_id == control_card_id_for_issuer(PROJECT_CONTROL_ISSUER_KIND, card.issuer_ref,

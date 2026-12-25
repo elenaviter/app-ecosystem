@@ -1,0 +1,129 @@
+{
+ "mcp": [
+  {
+   "header": "30",
+   "value": 30
+  },
+  {
+   "header": " 30 ",
+   "value": 30
+  },
+  {
+   "header": "123456789",
+   "value": null
+  },
+  {
+   "header": "1234567890",
+   "value": null
+  },
+  {
+   "header": "604800",
+   "value": 604800
+  },
+  {
+   "header": "604801",
+   "value": null
+  },
+  {
+   "header": "2.5",
+   "value": null
+  },
+  {
+   "header": "-1",
+   "value": null
+  },
+  {
+   "header": "",
+   "value": null
+  },
+  {
+   "header": "x",
+   "value": null
+  },
+  {
+   "header": "Thu, 01 Jan 1970 00:00:00 GMT",
+   "value": 0
+  },
+  {
+   "header": "٣",
+   "value": null
+  }
+ ],
+ "oauth": [
+  {
+   "body": "",
+   "header": "30",
+   "value": 30
+  },
+  {
+   "body": "",
+   "header": " 30 ",
+   "value": 30
+  },
+  {
+   "body": "",
+   "header": "2.5",
+   "value": 2
+  },
+  {
+   "body": "",
+   "header": "-4",
+   "value": 0
+  },
+  {
+   "body": "",
+   "header": "100000",
+   "value": 86400
+  },
+  {
+   "body": "",
+   "header": "",
+   "value": null
+  },
+  {
+   "body": "",
+   "header": "soon",
+   "value": null
+  },
+  {
+   "body": "",
+   "header": "inf",
+   "value": 86400
+  },
+  {
+   "body": "",
+   "header": "nan",
+   "value": 86400
+  },
+  {
+   "body": "",
+   "header": "Thu, 01 Jan 1970 00:00:00 GMT",
+   "value": 0
+  },
+  {
+   "body": "{\"retry_after\": 3600}",
+   "header": "",
+   "value": 3600
+  },
+  {
+   "body": "{\"retry_after\": \"3600\"}",
+   "header": "",
+   "value": null
+  },
+  {
+   "body": "{\"retry_after\": true}",
+   "header": "",
+   "value": null
+  },
+  {
+   "body": "not json",
+   "header": "",
+   "value": null
+  },
+  {
+   "body": "{\"retry_after\": 1.9}",
+   "header": "",
+   "value": 1
+  }
+ ]
+}

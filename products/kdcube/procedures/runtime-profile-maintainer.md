@@ -1,16 +1,14 @@
 ---
 id: kdcube.procedures.runtime-profile-maintainer
 title: "KDCube Maintainer Runtime Profile"
-summary: "The commands for a runtime of kind kdcube that this team maintains: which action makes a change live by the tree it is in (platform refresh with package selectors, bundle reload, descriptor apply, app deploy worktree), the order when a change moves board operations, and how each action's receipt proves it loaded the commit its ref names."
+summary: "The commands for a runtime of kind kdcube that this team maintains: which action makes a change live by the tree it is in (platform refresh with package selectors, bundle reload, descriptor apply, app deploy worktree), how a board operation goes live, how each action's receipt proves it loaded the commit its ref names, and the disk a refresh needs before it and reclaims after it."
 status: current
 tags: [procedure, kdcube, maintainer, runtime, runtime-profile, refresh, reload, deploy]
-keywords: [runtime profile, kind kdcube, releases, kdcube info, bundle status --live, pb source status, MATCH MISMATCH UNKNOWN, relative gitdir, no git evidence, kdcube refresh, --build, maintainer-local-python-package, bundle reload, bundle config apply, bundles.yaml, bundles.template.yaml, sync_board_descriptor, descriptor sync, deploy worktree, activation block, --local-path, widget dist, eviction count, board operations, receipt names the commit]
+keywords: [disk, VM disk, free space, pre-refresh gate, superseded images, builder prune, max-used-space, build cache, runtime profile, kind kdcube, releases, kdcube info, bundle status --live, pb source status, MATCH MISMATCH UNKNOWN, relative gitdir, no git evidence, kdcube refresh, --build, maintainer-local-python-package, bundle reload, bundle config apply, bundles.yaml, bundles.template.yaml, sync_board_descriptor, descriptor sync, deploy worktree, activation block, app behind its package, Connection Hub app worktree, --local-path, widget dist, eviction count, board operations, receipt names the commit]
 see_also:
   - ./maintainer-rebuild.md
   - ./platform-suite.md
-  - ../../project-board/docs/projects-runtimes-and-refs.md
-  - ../../project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md
-  - ../../project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/coordinator.md
+  - ./upgrade-shared-descriptor-control.md
 ---
 
 # KDCube Maintainer Runtime Profile
@@ -21,8 +19,8 @@ This is the profile for a runtime of kind `kdcube` that this team maintains:
 a KDCube deployment whose platform, SDK and apps the team changes, refreshes
 and reloads. The generic Project Board worker procedure carries no runtime's
 commands; they are here. The concepts (runtime, ref, profile, repository
-alias) are in
-[projects, runtimes and refs](repo:app-ecosystem/products/project-board/docs/projects-runtimes-and-refs.md).
+alias) are in the Project Board client's documentation, "Projects, runtimes
+and refs".
 
 A worker reaches this page through its project: `pb worker context` returns
 `runtimes`, and a runtime of this kind names this document as its
@@ -33,11 +31,11 @@ such runtime never needs this page.
 **Every action releases, in each repository it loads, the commit its ref
 names** (`releases`: a platform refresh loads `kdcube` and the `app-ecosystem`
 packages it stages, an app reload its app's repository, a client switch
-`app-ecosystem`). Before it, the coordinator integrates the
+`applications` for the client and `app-ecosystem` for the packages it depends
+on). Before it, the coordinator integrates the
 commits to go live onto each ref, pushes it and fetches it on the runtime's
-machine (worker procedure,
-[coordinator](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/coordinator.md),
-Reload, refresh, restart, step 1). The action then loads that commit: the
+machine (worker procedure, coordinator reference, Reload, refresh, restart,
+step 1). The action then loads that commit: the
 exports a refresh stages are clean exports of it, and an app's deploy worktree
 is checked out at it. **Its receipt names each of those commits**, and a receipt
 that names another commit is a failed action, reported as failed with both commits.
@@ -58,13 +56,12 @@ flags supported by that installed version.
 | Platform or SDK Python (`kdcube_ai_app/...`), including server-rendered OAuth consent pages | `kdcube refresh --path "$REPO" --build`, with `$REPO` a clean **git worktree** checked out at the commit the ref names (a plain export is refused: `init --path requires a local git repo`) | bare `refresh --build`, which rebuilds the old staged copy; restarting containers |
 | Every `app-ecosystem` distribution the images import (read the list from the runtime's requirements files, `requirements-chat*.txt`, and what they declare, never from memory) | the same refresh, with every such distribution staged in the SAME build through `--maintainer-local-python-package DIST=SOURCE`, SOURCE a clean export of the commit the ref names, as [the maintainer rebuild procedure](repo:app-ecosystem/products/kdcube/procedures/maintainer-rebuild.md) shows | rebuilding without the selector, which keeps the published version |
 | Widget `src/` | the app deploy below for the widget's bundle; the pipeline builds `dist/`, and the reload returns before that build finishes | editing `src/` alone, building widgets by hand, or reading the reload receipt as the widget being live |
-| Descriptor content (`bundles.yaml`) | `bundle config apply` or `bundle reload <bundle-id>` | `refresh`, which preserves `$WORKDIR/config` |
-| An app under `apps/` | the app's **deploy worktree**, a git worktree used for nothing but deploying, is the app's only path, and the app's entry in the staged `config/bundles.yaml` carries **no `activation` block** (neither `commit` nor `require_commit`): `git -C <deploy-worktree> checkout --detach <approved-sha>`, then `kdcube bundle reload <bundle-id>`, whose receipt must read `Loaded: mounted tree at head <approved-sha>, clean`. Web requests, the Data Bus workers and a restart all load that folder, so a restart keeps the commit. The deploy worktrees and commits are on the project facts page. Setting or moving an app's folder is `kdcube bundle <bundle-id> --tenant <t> --project <p> --local-path <container-path>`, then a reload | a reload of an app whose path is a working checkout, which stages whatever that checkout holds at that instant; `activation.commit` in the descriptor, which a restart and the Data Bus workers ignore, so it is not the guarantee until W333 lands, and which a commitless reload still applies in the web proc (`Loaded: snapshot of ...`), splitting it from the Data Bus workers; `--local-path`, which keeps an existing `activation` block |
-| A change that adds, removes or renames a board operation, on either side: an operation id in `project_board/contract/worker_operation_contract.py` (App Ecosystem) or a handler in `services/operation_dispatch.py` (applications) | both halves change together, in this order: (1) check the approved board commit out in its deploy worktree **without reloading**; (2) the platform rebuild that stages the matching `project-board` package (the `app-ecosystem` row above), whose restart loads the new board against the new contract; (3) verify the board's receipt and that it answers. At import the board reconciles its handler table with the contract (`reconcile_operation_handlers` in `services/operation_dispatch.py`, W368): an operation the contract names with no handler makes the board **refuse to start**, and a handler the contract does not name is **withheld**, not served, and logged as waiting for a platform rebuild. So a contract that is newer than the board is an outage, and a board that is newer than the contract serves without its new operations until the rebuild. Find the case with the checks below before the window is planned | a platform rebuild before the board commit is checked out (its restart re-imports the old board against a contract that names operations it has no handler for, and the board refuses to start); a board reload alone treated as the whole change (it loads, but the new operations stay withheld until the platform rebuild). Before W368 a board reload alone failed to load with `Project Board operation policy and handler table differ` (2026-09-26, W326, down 03:32–03:36Z) |
+| Descriptor content (`bundles.yaml`) | `bundle config apply` or `bundle reload <bundle-id>`. A prop change on a live app is a widget-wide readiness change: the deployed widget manifest records a fingerprint of all the app's props, and serving answers `widget_artifact_stale` (`application_properties_mismatch`) for every user until the app is prepared again with the new props, so make it with `bundle config apply --descriptors-location <dir> --reload`, inside a window | `refresh`, which preserves `$WORKDIR/config`; a prop edit without the reload that prepares the app; a per-user or per-agent switch kept in a deployment prop (it belongs in app state or user props) |
+| An app under `apps/` | the app's **deploy worktree**, a git worktree used for nothing but deploying, is the app's only path: `git -C <deploy-worktree> checkout --detach <approved-sha>`, then `kdcube bundle reload <bundle-id>`, whose receipt must read `Loaded: mounted tree at head <approved-sha>, clean`. An app whose entry names a commit (`activation.commit`) keeps answering during the reload and follows [its own steps](#an-app-at-a-commit-a-reload-without-a-gap). In both ways web requests, the Data Bus workers and a restart load the same commit. The deploy worktrees and commits are on the project facts page. Setting or moving an app's folder is `kdcube bundle <bundle-id> --tenant <t> --project <p> --local-path <container-path>`, then a reload | a reload of an app whose path is a working checkout, which stages whatever that checkout holds at that instant; moving the deploy worktree alone when the entry names a commit, because the named commit loads and not the folder; `--local-path`, which keeps an existing `activation` block |
+| A change that adds, removes or renames a board operation | the app deploy above, by itself: the board's folder holds both halves, the declaration in `config/operations.json` and the handler in `services/operation_dispatch.py` (applications), so one reload brings both. Compare the halves at the commit to deploy first ([below](#does-this-change-move-board-operations)) | a platform refresh, which carries nothing of the board; a new `pb` client before the board that knows the operation |
 
 The Project Board host's own actions (relay restart, client source, procedure
-install) are in the worker procedure's
-[runtime actions](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md);
+install) are in the worker procedure's runtime actions (in the Project Board client's procedures, `problem-board-worker/references/runtime-actions.md`);
 a bundle reload never restarts the relay, and a relay restart never moves a
 bundle.
 
@@ -75,34 +72,41 @@ while every test still passes.
 
 ## Does This Change Move Board Operations?
 
-Run both checks before planning a window, each with the commit the runtime
-runs now and the commit to deploy.
+A board operation has two halves, and the board's folder holds both: its
+declaration in `config/operations.json` and its handler in
+`services/operation_dispatch.py`. One board reload brings both, without a
+platform refresh. When it loads, the board compares them
+(`reconcile_operation_handlers`):
 
-In the App Ecosystem checkout (the operation contract):
+- **A declared operation without a handler:** the board **refuses to start**.
+- **A handler without a declaration:** the board starts, doesn't serve that
+  operation, and names it in the log.
+
+So compare the halves at the commit to deploy before planning the window. In
+the applications checkout, in bash or zsh:
 
 ```bash
-git diff --unified=0 <running-commit> <target-commit> -- \
-  products/project-board/packages/project-board/src/project_board/contract/worker_operation_contract.py \
-  | grep -E '^[-+][[:space:]]*"[a-z][a-z0-9_.]*": \{'
+BOARD='playground/domain-solution/apps/problem-board@1-0'
+declared() {
+  git show "$1:$BOARD/config/operations.json" |
+    python3 -c 'import json, sys; print("\n".join(sorted(json.load(sys.stdin)["operations"])))'
+}
+handled() {
+  git show "$1:$BOARD/services/operation_dispatch.py" |
+    grep -oE '^ +"[a-z][a-z0-9_.]*": _' | cut -d'"' -f2 | LC_ALL=C sort
+}
+
+diff <(declared <target-commit>) <(handled <target-commit>) && echo "both halves agree"
+diff <(declared <running-commit>) <(declared <target-commit>)
 ```
 
-In the applications checkout (the board's handler table):
+The first comparison must print `both halves agree`. A line with `<` is an
+operation without a handler: fix the change before any window. A line with `>`
+is a handler that would not be served. The second comparison names what the
+reload adds (`>`) and removes (`<`), for the window's packet.
 
-```bash
-git diff --unified=0 <running-commit> <target-commit> -- \
-  playground/domain-solution/apps/problem-board@1-0/services/operation_dispatch.py \
-  | grep -E '^[-+][[:space:]]*"[a-z][a-z0-9_.]*": _'
-```
-
-Any output names an operation id that is new, removed or renamed on that side.
-The window is then the ordered change in the table above: board commit checked
-out without a reload, then the platform rebuild with the `project-board`
-package staged, then the receipt. Output on the contract side only (an
-operation the contract names that no board handler serves) means the board
-refuses to start against that contract: fix the change before any window.
-Output on the board side only means the new handlers load but are withheld,
-and not served, until a contract that names them ships. No output on either
-side means a board reload may go on its own.
+The `pb` client keeps its own copy of the declarations and learns a new
+operation with its release. The board goes first.
 
 ## Before the action (coordinator step 4)
 
@@ -113,6 +117,41 @@ descriptor is behind it deploys and cannot run. For the board, that diff is the
 sync tool's dry run (Execute, below). Identical blocks sit under
 different bundle ids in that file, so edit the live descriptor by locating the
 bundle id, never by the first match of a block.
+
+### Enough disk for the build: the pre-refresh gate
+
+A refresh with `--build` needs room in **Docker's own disk**, which on Docker
+Desktop is the VM's fixed-size disk, not the host's free space. Read it from
+inside any running container of the stack:
+
+```bash
+docker exec <compose project>-chat-proc-1 df -kP / | awk 'NR==2 {printf "%.1f GB free\n", $4*1024/1e9}'
+```
+
+GB here is decimal (10^9 bytes), as in the dev-main watch; `df -h` prints
+GiB, so its `13G` is 14 GB. **Start a refresh only with at least 14 GB free
+there**; otherwise reclaim first (the two steps in "After a refresh: reclaim
+and record", below), then read it again. The figure is measured: a refresh
+that staged the App Ecosystem packages took Docker's disk from 14.0 GB free
+down to 3.3 GB on 2026-12-06, a peak of about 10.7 GB, and the gate keeps the
+bottom of such a build above 3 GB. During the build, watch the same reading,
+and stop and roll back if it falls under 3 GB.
+
+**The host's own disk too: refuse a window below 10 GiB free.** Before any
+runtime window (refresh, reload or deploy), read the host's data volume:
+
+```bash
+python3 -c 'import os, shutil; print(round(shutil.disk_usage(os.path.expanduser("~/.kdcube")).free / 2**30, 1), "GiB free")'
+```
+
+It reads the volume the runtime writes, on macOS and on Linux alike. Below
+10 GiB (2^30 bytes) do not start: free space first, and only your own
+rebuildable files (clean pushed worktrees, scratch builds, caches; steps 4
+and 5 of "After a refresh: reclaim and record"), then read it again. On 13 Dec 2026 dev-main's data volume filled (311 MiB free): Docker's
+VM hit I/O errors and stopped answering, Git commits and agents' commands
+failed, and relays dropped (W288). The dev-main watch raises `disk_low` in
+`ACTIVE` below 20 GiB and again at 10 and 5 GiB, but it never acts on disk;
+this gate is where a window stops.
 
 ### A deploy worktree the container can read
 
@@ -142,6 +181,32 @@ long as the checkout's `.git` is mounted beside it at the same relative place:
 host. A worktree that fails either is fixed before the window, not after its
 receipt comes back without evidence.
 
+### A runtime that sees only some source folders
+
+A runtime can mount only the folders its apps load from, instead of the whole
+`paths.host_bundles_path`: an extra compose file, named in `COMPOSE_FILE` of
+`config/.env`, puts an empty folder at `/bundles` and each needed folder inside
+it. On a Mac, Docker holds a file open for every file it has shown a container,
+so a smaller share keeps that number down.
+
+**An app from another folder needs its mount first.** Before its entry in
+`bundles.yaml` points there, add one line for the folder to that compose file,
+and one for the checkout that holds the git data of its deploy worktree. Then
+stop and start the runtime. Without the first the app does not load; without
+the second it loads, and its next reload cannot name a commit.
+
+- **Does this runtime do it?** `docker inspect <chat-proc> --format '{{range
+  .Mounts}}{{.Source}} -> {{.Destination}}{{"\n"}}{{end}}'` shows more than one
+  mount under `/bundles`.
+- **The compose file lies in the runtime's `config/`,** named by its full path.
+  A refresh stages the platform's source anew, so a file inside `repo/` would be
+  gone, and the runtime would not start. `config/` stays, and a refresh keeps
+  the lines it doesn't know in `config/.env`, `COMPOSE_FILE` among them.
+- **`host_bundles_path` stays the whole folder.** The platform also finds a
+  folder's path on the host by it, for code that runs in a container of its own.
+- **Commits kept for a reload without a gap** are not touched: they lie in the
+  runtime's managed bundles folder, which has its own mount.
+
 ### The host `kdcube` CLI is current
 
 The attestations below are printed by the host's `kdcube` CLI, not by the
@@ -162,11 +227,10 @@ Attestation" line. Advance the CLI first when either fails.
 Execute the action the table names for the tree, at the commit the ref names:
 
 - **An app:** first read its entry in the staged `config/bundles.yaml`
-  (located by bundle id) and remove any `activation` block, `commit` or
-  `require_commit`, because a commitless reload still applies it in the web
-  proc while the Data Bus workers load the deploy worktree, and `--local-path`
-  keeps it; then `git -C <deploy-worktree> checkout --detach <sha>` and
-  `kdcube bundle reload <bundle-id>`.
+  (located by bundle id). Without an `activation` block:
+  `git -C <deploy-worktree> checkout --detach <sha>` and
+  `kdcube bundle reload <bundle-id>`. With one, follow
+  [An app at a commit](#an-app-at-a-commit-a-reload-without-a-gap).
 - **The board's descriptor entry**, in every window that reloads
   `problem-board@1-0`: after the deploy worktree checkout and any
   `kdcube refresh`, and before `kdcube bundle reload problem-board@1-0`, run
@@ -207,15 +271,34 @@ Execute the action the table names for the tree, at the commit the ref names:
 - **The platform:** `kdcube refresh --path <clean git worktree of the KDCube
   commit the ref names> --build`, with the package selectors above, each
   selector's SOURCE a clean export of the App Ecosystem commit the ref names.
+  The runtime's `config/install-meta.json` `repo_root` must name that worktree,
+  because `kdcube info` attests the running images against it. From the host
+  CLI release that contains kdcube #520 on, the refresh records it once the
+  images are built; with an older host CLI, set it by hand after the refresh.
+  Either way the worktree stays in place, since later commands read it.
+  **What is down, and when:** from the host CLI release that contains
+  kdcube #556 on, the refresh builds every image while the running stack
+  keeps serving, and stops it only for the swap. The board is then down from
+  the stop to a healthy `chat-proc`, not for the whole build, and a failed
+  build leaves the running stack untouched. Record that swap interval (the
+  CLI's `Docker compose stopped.` line to `chat-proc` healthy) in the receipt.
+  With an older host CLI the stack is stopped before the build, so the
+  window's notice names the whole build as down time. The build now runs next
+  to the running stack: the pre-refresh disk gate above is unchanged, but
+  memory is shared with the running services.
 - **The Project Board client** on the same host: select only the approved
-  App Ecosystem commit, under the host agreement in the worker procedure's
-  [client source selection](repo:app-ecosystem/products/project-board/packages/project-board/src/project_board/procedures/problem-board-worker/references/runtime-actions.md#client-source-selection):
+  commits, the client's package from applications and the packages it depends
+  on from App Ecosystem, under the host agreement in the worker procedure's
+  client source selection (runtime actions):
 
   ```bash
   pb source use-code \
     --repository <app-ecosystem-repository> \
     --ref <released-ref> \
-    --expect <approved-app-ecosystem-sha>
+    --expect <approved-app-ecosystem-sha> \
+    --applications-repository <applications-repository> \
+    --applications-ref <released-applications-ref> \
+    --expect-applications <approved-applications-sha>
   ```
 
   Use the full approved commit. This selects the command and relay together,
@@ -227,23 +310,104 @@ Execute the action the table names for the tree, at the commit the ref names:
 Why the deploy worktree: it is the app's only path, read by web requests, the
 Data Bus workers and a restart alike, and nobody edits it, so the commit
 checked out there is what every process loads and a restart keeps it. The
-working checkouts are never an app's path. The descriptor's
-`activation.commit` is not the guarantee: a restart and the Data Bus workers
-ignore it (W333), and the 2026-09-25 23:23Z window removed it.
+working checkouts are never an app's path.
+
+### An app at a commit: a reload without a gap
+
+An app loaded from its folder stops answering while its new version is
+prepared, because the folder's files change in place. An app whose entry
+names a commit is exported at that commit into a folder of its own, so its
+present version answers until the new one is ready.
+
+**Before you use it:** the running platform contains kdcube #697 (the present
+version goes on answering), kdcube #702 (it also does when only settings
+change, as the board's sync tool changes them before the reload) and kdcube
+#706 (old exports are removed). For the board, the deploy worktree's `sync_board_descriptor.py` keeps `activation`
+(W556); earlier versions refuse the entry.
+
+1. Fetch the commit and check out the deploy worktree at it, as always. The
+   export reads the worktree's repository, and the board's sync tool reads its
+   template from the worktree. For the board, run the sync tool now.
+2. Name the full commit in the app's entry, and change nothing else in it:
+
+   ```yaml
+   path: "/bundles/..."          # the deploy worktree, as before
+   activation:
+     commit: "<approved-sha>"
+   ```
+
+   Write the file beside the old one and exchange it in one step, since the
+   running processes read it at any moment.
+3. `kdcube bundle reload <bundle-id>`.
+
+**The receipt** reads `Loaded: snapshot of` with the commit's first 12
+characters and the origin `descriptor`, and `Durable: yes`. `Loaded: mounted tree` means the entry names
+no commit. The reload answers at once; the switch comes when the new version is
+ready. The server's log then says `Application switched to its new version`,
+once in each server process.
+
+**The way back:** the same three steps with the previous commit, the board's
+sync tool included, so that it doesn't run with the newer template. The two
+newest exports are kept.
+
+**What to know**
+
+- **The first reload that adds the block has the usual gap.** The version
+  before it was loaded from the folder. So has every restart, and so has a
+  reload at the commit that already runs, because nothing else can answer.
+- **A platform refresh loads the named commit.** When a window refreshes the
+  platform and moves the app, change `activation.commit` before the refresh,
+  together with the worktree. The worktree alone moves nothing.
+- **The present version stops at once, as before,** when the app has its own
+  Python environment, runs a sidecar, or imports a module of its own by a plain
+  name. The board and Connection Hub do none of these.
+- **An export holds the app's folder only.** Code that reads files elsewhere in
+  the repository doesn't find them there.
+
+Seen on a real server on 24 December 2026, not yet on dev-main: the board took
+56 s to prepare and Connection Hub 7 s, and no call to either failed in that
+time (W556).
 
 **When one window refreshes the platform and moves an app**, check the app's
-deploy worktree out at its approved commit **before** `kdcube refresh
---build`, then refresh. The refresh restarts the process, and the process
-loads the app from its path at startup. A bundle reload afterwards evicts the
+deploy worktree out at its approved commit, and name that commit in the entry's
+`activation.commit` where it has one, **before** `kdcube refresh --build`, then
+refresh. The refresh restarts the process, and the process loads the app at
+startup: the named commit, or without one the worktree. A bundle reload afterwards evicts the
 bundle but not submodules already cached, so the process can run new code
 against old modules. That happened on 2026-09-25: the board failed with
 `ImportError: card_delegable_grants` from 11:23 to 11:27Z, until a restart
 (W304 U3).
 
+**When a refresh stages App Ecosystem at a commit, the apps from that commit
+move with it.** Connection Hub is both a package the images import and an app
+(`connection-hub@1-0`) loaded from its own deploy worktree, and the two are
+moved by different actions. A refresh that stages the package at a commit or
+tag leaves the app's deploy worktree where it was, so the app keeps running an
+older commit against the newer package, and every app-side change between the
+two is missing from the runtime. The receipt does not show it: the package
+attestation and the app's `--live` MATCH are both true, each for its own
+commit. So:
+
+1. **The window's packet names both heads:** the App Ecosystem commit the
+   refresh stages (for a tag, the commit it names:
+   `git -C <checkout> rev-parse <tag>^{commit}`) and
+   `git -C <hub deploy worktree> rev-parse HEAD`.
+2. **If they differ, the same window moves the app to the staged commit:**
+   `git -C <hub deploy worktree> checkout --detach <staged commit>`, and the
+   entry's `activation.commit` where it has one,
+   **before** the refresh, as above, so the refresh's restart loads it. Not a
+   reload afterwards, which can keep cached submodules.
+3. **The receipt proves it:** `kdcube bundle status connection-hub@1-0 --live`
+   reads Source Attestation MATCH at the staged commit, the same commit as the
+   staged package. A MATCH at another commit is a failed activation.
+
+The same holds for any other app whose package the refresh stages from the
+same repository: the packet lists each, with both heads.
+
 Then **check the receipt against the approved candidate**: for an app the
-reload's line reads `Loaded: mounted tree at head <sha>, clean`, a
-`Loaded: snapshot of` line is a failed activation because a pin is still in
-effect, a `Loaded: mounted tree` line with `(no git evidence: ...)` is a failed
+reload's line reads `Loaded: mounted tree at head <sha>, clean`, or, for an
+entry that names a commit, `Loaded: snapshot of` with its first 12 characters; the other of the two is
+a failed activation, a `Loaded: mounted tree` line with `(no git evidence: ...)` is a failed
 proof because it names no commit (fix the worktree's gitdir, above, and reload
 again), and `git -C <deploy-worktree> rev-parse HEAD` is the commit on disk;
 the commits the refresh exported each equal the announced commit. Compare both
@@ -287,7 +451,8 @@ from the image's own base instead:
    each from a clean export of the release commit. `--path` must be a **git
    worktree**: a plain export is refused before anything runs
    (`init --path requires a local git repo`).
-5. When the same window moves an app, check its deploy worktree out before the
+5. When the same window moves an app, check its deploy worktree out, and name
+   the commit in the entry's `activation.commit` where it has one, before the
    refresh (above).
 
 **After the refresh**, relay channels fail with `oauth_challenge_not_advertised`
@@ -354,6 +519,63 @@ named, and the commit range; the attestation results (`MATCH` per bundle, the
 source per service, the client commits); and the eviction count or the
 restarted containers.
 
+## After a refresh: reclaim and record
+
+Every refresh with `--build` leaves its superseded images and new build cache
+behind, and on a fixed-size VM disk they add up to a failed build within a few
+refreshes. So after the checks above pass, as part of the window:
+
+1. **Remove the images the refresh superseded,** by ID. Before the refresh,
+   record the ID of each image KDCube builds outside Compose (the code
+   execution image, `py-code-exec`):
+   `docker image inspect --format '{{.Id}}' py-code-exec:latest`. After it,
+   when the tag names a new ID, remove the recorded one if nothing uses it:
+   `docker ps -a -q --filter ancestor=<old id>` prints nothing, then
+   `docker image rm <old id>`, never `--force`. Compose-built images that
+   became dangling are pruned by the CLI's own after-build maintenance (its
+   prune is scoped to KDCube's compose projects). From the host CLI release
+   that labels its images (`tech.kdcube.built-by=kdcube-cli`) and removes the
+   superseded image itself, check that it did, and stop recording IDs by
+   hand. Never remove an image another project's container uses, and never
+   run `docker system prune` or `docker image prune -a`.
+2. **Bound the build cache:** `docker builder prune -f --max-used-space 8GB`.
+   Step 1 frees almost nothing on its own: an image's layers stay on disk
+   while the build cache still holds them (on 2026-12-06 two removed 3 GB
+   images freed 0 bytes, and this prune then freed about 10 GB). BuildKit's cache
+   carries no labels, so this prune touches every team's cache on the host:
+   tell the other teams that use the host first, and run it only when
+   `docker buildx history ls` shows no `Running` build. Read Docker's build
+   history for that, not a process-name match: the `docker-buildx` plugin
+   also runs for Docker Desktop's views and for `docker buildx du`. Volumes,
+   containers and named images are never part of it.
+3. **Record the VM's free space in the receipt,** with the reading from the
+   pre-refresh gate, before and after this step: the next window's installer
+   then knows whether it can start without reclaiming first.
+4. **Free the host's disk only from what you made and can rebuild,** and
+   **never remove a git tree a runtime names as its platform source.** Before
+   removing any git tree on the host, check that no runtime's
+   `install-meta.json` names it as `repo_root`:
+   `grep -h '"repo_root"' ~/.kdcube/kdcube-runtime/*/config/install-meta.json`.
+   On 13 Dec 2026 a disk tidy on dev-main removed a review tree that the
+   runtime named there, and it had to be restored as a standalone clone
+   (W288). The dev-main watch's `disk_low` incident points here.
+5. **Bound the shared Go build cache at 2 GB.** Go trims its build cache
+   only after five days unused and has no size cap, and the Go client's
+   checks build on the host many times a day. On 14 Dec 2026 dev-main's disk
+   filled, and `go clean -cache` freed about 15 GiB; on 17 Dec it grew about
+   4 GiB in 20 minutes, partly from review `go test` runs. On dev-main the
+   watch does this step: it trims the cache with `go clean -cache` when it is
+   over 2 GB, at most every 10 minutes, only outside a window and while no Go
+   build runs, and records each trim in `go_cache_trims.jsonl` (the watch's
+   README; Quickstart works asked for it to live there, W365). By hand, where
+   no watch runs: read its size with `du -sh "$(go env GOCACHE)"`; over 2 GB,
+   and only when no Go build is running (`pgrep -fl 'go (build|test|vet|run|install)'`
+   lists nothing but a long-lived `go run`, such as a viewer), run `go clean -cache`. It removes only rebuildable
+   compiler output, never the module cache (`go clean -modcache` is not part
+   of this step). After your own Go build or test on a shared host, run
+   `go clean -cache` too. The dev-main watch names the cache's size in its
+   `disk_low` alerts.
+
 ## Who clears a refresh
 
 `kdcube refresh --build` rebuilds the operator's stack, so it is theirs to
@@ -363,6 +585,37 @@ coordinator's list.
 
 ## Incidents this profile carries
 
+- **2026-12-20, the Connection Hub app behind its package.** Two platform
+  refreshes staged the Connection Hub package from App Ecosystem tag
+  `2026.12.20.1945` and left the app's deploy worktree at an older commit. Both
+  receipts were green: the package attestation and the app's `--live` MATCH
+  were each true for their own commit. Two app-side changes merged that day
+  stayed missing until a separate reload moved the worktree. A refresh that
+  stages App Ecosystem now names the app's worktree head in its packet and
+  moves it in the same window (Execute, above).
+- **2026-12-03 23:53Z, both host-vault certificates expired.** The vault's
+  server certificate and the deployment's client certificate had the same
+  90-day life and lapsed together; after the next restart the secrets backend
+  was unavailable and the board went down. Recovery now:
+  1. **Check:** `kdcube info --workdir <workdir>` ("Host Vault Certificates"),
+     `kdcube secrets backend host-vault renew --dry-run`, or the broker's
+     `/health` detail (`server_certificate_expired`,
+     `client_certificate_expired`).
+  2. **Renew:** `kdcube secrets backend host-vault renew --yes --workdir
+     <workdir>`. It renews both certificates from the same CA, keeps the old
+     files, restarts the vault it started itself, and keeps the old client
+     certificate valid until the new one is installed.
+  3. **Restart:** `kdcube stop` then `kdcube start` (a runtime window on a
+     shared host), so the secrets container presents the new client
+     certificate.
+  4. **Verify:** `kdcube info` and `/health` show both certificates `ok`.
+
+  Early warning: `kdcube start`, `refresh` and `init` warn within 30 days;
+  `pb status` names the certificates ("kdcube host-vault certificates"); the
+  dev-main watch records `vault_cert_expiring`. The command and its options
+  are owned by the host-vault README (kdcube
+  `app/ai-app/docs/service/secrets/host-vault-README.md`, "Renew the
+  certificates").
 - **2026-09-22 23:52Z, a rebuild without announcement.** The coordinator
   merged KDCube #261 and ran `kdcube refresh --build` straight after, because
   the operator was waiting; three workers were mid-flight and two lost their
@@ -390,4 +643,5 @@ coordinator's list.
   operator before a reload when they are testing, and treat "the board is
   restarting" as its own state in the UI.
 - **2026-09-26 03:32-03:36Z, W326:** a board reload alone met the image's old
-  operation contract (Does This Change Move Board Operations?, above).
+  operation contract. Since 10 December 2026 the board brings its own (Does
+  This Change Move Board Operations?, above), so a reload no longer depends on the image for it.

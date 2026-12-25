@@ -203,8 +203,8 @@ async def test_activation_after_stage_makes_the_original_credentials_usable_once
             count = await connection.fetchval(
                 f"SELECT count(*) FROM {authority.schema}.connection_hub_oauth_credential_families")
         assert count == 1  # the replay inserted nothing more
-        # The token asked for an hour; the Card ends in two minutes, and the cap wins.
-        assert family["expires"] == family["cap"] == plan["expires_at"]
+        # The token asked for an hour; the Card ends in two minutes, and that is the first end. Use moves it on.
+        assert (family["expires"], family["cap"]) == (plan["expires_at"], None)
         assert (family["registry_access_id"], family["subject"], family["client_id"], family["card_revision"]) \
             == (ACCESS_ID, GRANTOR, CLIENT, 2)
         assert (binding["card_revision"], binding["expires"]) == (2, plan["expires_at"])

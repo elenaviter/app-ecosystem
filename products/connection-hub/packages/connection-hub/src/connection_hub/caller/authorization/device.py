@@ -14,6 +14,7 @@ from connection_hub.caller.authorization.models import (
     OAuthTokenSet,
     validate_web_url,
 )
+from connection_hub.caller.authorization.sign_in_wait import SignInWait, patiently
 from connection_hub.caller.errors import AuthorizationError
 
 
@@ -114,6 +115,21 @@ class DeviceAuthorizationGrant:
     token: OAuthTokenSet
 
 
+# While the server is away the client asks less and less often, up to this wait (RFC 8628, section 3.5).
+MAX_AWAY_WAIT_SECONDS = 30.0
+# A person who needs longer than a minute isn't asked after every few seconds: servers count these calls by the hour too.
+PATIENT_AFTER_SECONDS = 60.0
+PATIENT_INTERVAL_SECONDS = 10
+
+
+def _server_away(details: Mapping[str, Any]) -> bool:
+    """Whether a poll got no answer from the token endpoint itself: the connection failed, or a gateway answered for a
+    server that restarts or asks for fewer calls (429). It decides nothing about the request, which the server still
+    holds, so the client goes on asking, less and less often, until the request expires."""
+    status = details.get("status")
+    return status in (429, 502, 503, 504) if status else bool(details.get("failure_kind"))
+
+
 class DeviceAuthorizationFlow:
     def __init__(
         self,
@@ -142,6 +158,7 @@ class DeviceAuthorizationFlow:
         continuity_refresh_token: str = "",
         presenter: Presenter,
         timeout_seconds: float | None = None,
+        wait_for_server: SignInWait | None = None,
     ) -> DeviceAuthorizationGrant:
         server = discovered.authorization_server
         if (
@@ -152,14 +169,14 @@ class DeviceAuthorizationFlow:
                 "oauth_device_authorization_unsupported",
                 "The authorization server does not support device login.",
             )
-        registration = await self._client.register_device_client(
+        registration = await patiently(wait_for_server, lambda: self._client.register_device_client(
             metadata=server,
             client_name=client_name,
             client_metadata=client_metadata,
             provisioned_client_id=provisioned_client_id,
             client_metadata_url=client_metadata_url,
-        )
-        prompt = await self._client.request_device_authorization(
+        ))
+        prompt = await patiently(wait_for_server, lambda: self._client.request_device_authorization(
             metadata=server,
             client=registration,
             resource=resource,
@@ -167,10 +184,17 @@ class DeviceAuthorizationFlow:
             requested_access_id=requested_access_id,
             expected_card_revision=expected_card_revision,
             continuity_refresh_token=continuity_refresh_token,
-        )
+        ))
         presenter(prompt)
         interval = prompt.interval
-        deadline = self._monotonic() + prompt.expires_in
+        started = self._monotonic()
+
+        def pace() -> float:
+            patient = self._monotonic() - started >= PATIENT_AFTER_SECONDS
+            return float(max(interval, PATIENT_INTERVAL_SECONDS) if patient else interval)
+
+        wait = pace()
+        deadline = started + prompt.expires_in
         if timeout_seconds is not None:
             deadline = min(deadline, self._monotonic() + max(1.0, timeout_seconds))
         while True:
@@ -180,7 +204,7 @@ class DeviceAuthorizationFlow:
                     "oauth_device_expired",
                     "The device authorization request expired before approval.",
                 )
-            await self._sleep(min(float(interval), remaining))
+            await self._sleep(min(wait, remaining))
             if self._monotonic() >= deadline:
                 raise AuthorizationError(
                     "oauth_device_expired",
@@ -194,11 +218,19 @@ class DeviceAuthorizationFlow:
                     scope=scope,
                 )
             except AuthorizationError as exc:
-                oauth_error = str(getattr(exc, "details", {}).get("oauth_error") or "")
+                details = getattr(exc, "details", {})
+                oauth_error = str(details.get("oauth_error") or "")
+                if not oauth_error and _server_away(details):
+                    asked = details.get("retry_after_seconds") if details.get("status") == 429 else None
+                    # A 429 that names its wait is asked again exactly then, never sooner than the usual pace.
+                    wait = max(pace(), float(asked)) if asked else min(wait * 2, max(pace(), MAX_AWAY_WAIT_SECONDS))
+                    continue
                 if oauth_error == "authorization_pending":
+                    wait = pace()
                     continue
                 if oauth_error == "slow_down":
                     interval += 5
+                    wait = pace()
                     continue
                 code = {
                     "access_denied": "oauth_device_access_denied",

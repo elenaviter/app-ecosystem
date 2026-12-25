@@ -4,6 +4,7 @@ import platform
 from typing import NoReturn, Protocol
 
 from app_foundation.secrets import (
+    MacOSSecurityToolBackend,
     NativeSecretError,
     NativeSecretValueStore,
     accepted_native_backend,
@@ -117,13 +118,14 @@ class NativeCredentialStore:
     def __init__(
         self,
         *,
-        backend: KeyringBackend | None = None,
+        backend: KeyringBackend | MacOSSecurityToolBackend | None = None,
         platform_name: str | None = None,
         enforce_native_backend: bool = True,
+        service: str = KEYRING_SERVICE,
     ) -> None:
         try:
             self._values = NativeSecretValueStore(
-                service=KEYRING_SERVICE,
+                service=service,
                 backend=backend,
                 platform_name=platform_name,
                 enforce_native_backend=enforce_native_backend,
@@ -140,7 +142,7 @@ class NativeCredentialStore:
         return self._values.store_name
 
     @property
-    def native_backend(self) -> KeyringBackend:
+    def native_backend(self) -> KeyringBackend | MacOSSecurityToolBackend:
         return self._values.native_backend
 
     def recovery_hint(self) -> str:

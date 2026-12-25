@@ -115,3 +115,38 @@ def test_draft_freezes_payload_and_binds_coordinates_before_hash():
     assert first.digest != second.digest
     assert participant_projection(first, "card")["candidate_digest"] == "a" * 64
     assert "replay_scope" not in first.as_mapping()
+
+
+class _Text(str):
+    pass
+
+
+@pytest.mark.parametrize("wrap", [lambda bad: bad, lambda bad: [bad], lambda bad: (1, (bad,)),
+                                  lambda bad: {"a": bad}, lambda bad: {"a": [{"b": ["ok", bad]}]}])
+@pytest.mark.parametrize("bad, reason", [
+    (1.0, "unsupported_json_value"), (float("inf"), "unsupported_json_value"), (b"x", "unsupported_json_value"),
+    ({1, 2}, "unsupported_json_value"), (_Text("x"), "unsupported_json_value"), ({1: "x"}, "non_string_key"),
+    ({_Text("k"): 1}, "non_string_key"), ("\ud800", "invalid_unicode"), ({"\udfff": 1}, "invalid_unicode"),
+])
+def test_a_wrong_value_is_refused_at_every_depth(wrap, bad, reason):
+    with pytest.raises(WireRefused, match=f"^{reason}$"):
+        canonical_json_bytes(wrap(bad))
+
+
+@pytest.mark.parametrize("data, reason", [
+    (b'{"a":1,"a":1}', "duplicate_json_key"), (b'{"b":1,"a":2}', "non_canonical_json"),
+    (b'{"a": 1}', "non_canonical_json"), (b'[1.0]', "non_integer_number"), (b'[NaN]', "non_json_number"),
+    (b'["\\ud800"]', "invalid_unicode"), (b'["\\u0041"]', "non_canonical_json"), (b'\xff', "invalid_json"),
+    (b'[', "invalid_json"), ("[]", "wire_bytes_required"),
+])
+def test_bytes_that_are_not_canonical_are_refused(data, reason):
+    with pytest.raises(WireRefused, match=f"^{reason}$"):
+        parse_canonical_json_bytes(data)
+
+
+def test_a_changed_mapping_never_changes_the_intent():
+    intent = vector()
+    read = intent.as_mapping()
+    read["payload"]["project_ref"] = "another"
+    assert intent.as_mapping()["payload"]["project_ref"] == "project-a"
+    assert canonical_json_bytes(intent.as_mapping()) == intent.canonical_bytes

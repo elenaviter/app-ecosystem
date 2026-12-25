@@ -20,6 +20,14 @@ from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
     NamedServiceSelection,
 )
+from connection_hub.delegated_credentials.catalog.check_view import (
+    INDEX_FIELD,
+    CheckCatalog,
+    check_view_fields,
+    parse_index,
+    parse_row,
+    row_field,
+)
 from connection_hub.delegated_credentials.catalog.models import CatalogDocument
 from connection_hub.delegated_credentials.controls.effective import (
     intersect_card_authority_selection,
@@ -41,6 +49,7 @@ from connection_hub.delegated_credentials.project_authorization import (
     PROJECT_PERSON_CONTROL_UPDATE,
     PROJECT_PERSON_MY_CARD_SEED,
     ProjectAuthorizationDecision,
+    ViewerAuthority,
 )
 from connection_hub.delegated_credentials.project_person_access import (
     PROJECT_PERSON_CONTROL_MIGRATION_PROVENANCE,
@@ -146,6 +155,13 @@ class _Host:
                 }
             }
         )
+
+    async def _catalog_for_check(self, resources):
+        """Their rows, in the stored form."""
+        fields = check_view_fields(await self._active_catalog(), redis_run_id="run")
+        index = parse_index(fields[INDEX_FIELD], current_run_id="run")
+        return CheckCatalog(index, {
+            n: parse_row(index, n, fields[row_field(n)]) for n in index.positions_for(resources)})
 
     @staticmethod
     def _version_of(active):
@@ -1506,7 +1522,7 @@ async def test_a_restarting_board_is_said_so_on_the_view_and_never_as_a_refusal(
         actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read",
     )
     assert view["ok"] is True
-    assert view["viewer"] == {"can_edit": None, "reason": "project_board_restarting", "retryable": True}
+    assert view["viewer"] == {"can_edit": None, "reason": "project_host_restarting", "retryable": True}
 
 
 @pytest.mark.asyncio
@@ -1522,7 +1538,7 @@ async def test_a_restarting_board_refuses_reads_and_saves_as_retryable_not_forbi
         request_id="request-update", label="Wider",
     )
     expected = {
-        "ok": False, "error": "project_board_restarting",
+        "ok": False, "error": "project_host_restarting",
         "reason": "project_membership_provider_not_ready", "retryable": True, "status": 503,
     }
     assert read == expected
@@ -1625,6 +1641,22 @@ async def test_each_batched_decision_equals_its_single_decision() -> None:
         # This fake host mints a new catalog version on each read; the batch reads it once for all.
         assert {**decision, "active_catalog_version": ""} == {**single, "active_catalog_version": ""}
     assert len({decision["active_catalog_version"] for decision in batch["decisions"]}) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_batch_reads_the_rows_of_every_request_at_once(monkeypatch) -> None:
+    service, _ = await _authorized_service()
+    read, asked = _Host._catalog_for_check, []
+
+    async def seen(self, resources):
+        asked.append(set(resources))
+        return await read(self, resources)
+
+    monkeypatch.setattr(_Host, "_catalog_for_check", seen)
+    entries = [{"operation": OPERATION, "request_resource": f"https://door.example/{n}"} for n in range(3)]
+    await service.project_operations_authorize(
+        {"user_id": TARGET}, project_ref=PROJECT_REF, resource=RESOURCE, operations=entries)
+    assert asked == [{RESOURCE, *(entry["request_resource"] for entry in entries)}]
 
 
 @pytest.mark.asyncio
@@ -1752,3 +1784,28 @@ async def test_a_missing_card_returns_its_not_found_without_waiting_for_the_edit
         actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read"), timeout=2)
     assert answer["ok"] is False and "viewer" not in answer
     assert port.edit_answered is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actor", [ADMIN, TARGET])
+async def test_the_viewer_is_asked_for_only_after_the_host_allowed_the_request(actor):
+    """The viewer's authority reads the whole catalog; a refused read never uses it."""
+    host, asked = _Host(), []
+    await _create(_lifecycle(host, _Port()))
+
+    async def viewer():
+        asked.append(len(port.requests))
+        return ViewerAuthority(grants=("role:viewer",))
+
+    port = _Port(deny_actor=TARGET)
+    lifecycle = _lifecycle(host, port)
+    answer = await lifecycle.get(viewer=viewer, actor_subject=actor, project_ref=PROJECT_REF, target_subject=TARGET,
+                                 request_id="request-read")
+    if actor == TARGET:
+        assert (answer["ok"], answer["status"], asked) == (False, 403, [])
+        return
+    assert answer["ok"] is True and len(asked) == 1 and asked[0] >= 1
+    _request, decision = await lifecycle._authorize(
+        viewer=viewer, actor_subject=actor, project_ref=PROJECT_REF, target_subject=TARGET,
+        operation=PROJECT_PERSON_CONTROL_READ, request_id="request-again")
+    assert decision.delegable_grants == ("role:viewer", "work:admin", "work:review")

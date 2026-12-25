@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import inspect
 import json
 import logging
+import math
+import random
 import re
 import time
 import uuid
@@ -32,11 +35,15 @@ class HandshakeAttempt:
     the previous handshake of this episode (``code`` and ``message`` as
     ``_refusal_payload`` shapes them), or None when that handshake failed
     before the server answered, or when this is the episode's first.
+    ``renewal`` is True when the client itself replaced the transport to renew
+    a session about to lapse (W1140): the source should present a credential
+    newer than the one the session was admitted with.
     """
 
     connection_generation: int
     attempt: int
     previous_refusal: dict[str, Any] | None = None
+    renewal: bool = False
 
 
 CredentialSource = Callable[
@@ -63,6 +70,12 @@ def _normalize_lifecycle_labels(
             raise ValueError(f"Data Bus lifecycle label {key!r} must not be empty")
         labels.append((key, normalized))
     return tuple(labels)
+
+
+ROOM_JOIN_EVENT = "data_bus.room.join"
+ROOM_SEND_EVENT = "data_bus.room.send"
+ROOM_MESSAGE_EVENT = "data_bus.room.message"
+ROOM_CLOSED_EVENT = "data_bus.room.closed"
 
 
 def _mapping(value: Any) -> dict[str, Any]:
@@ -137,6 +150,31 @@ def _failure_facts(error: BaseException) -> str:
         current = current.__cause__ or current.__context__
     return f"error_errno={errno_value} error_status={status}"
 
+def _retry_after_seconds(value: Any) -> float | None:
+    """The wait a refusal names, in seconds, or ``None``.
+
+    The ingress names it ``retry_after`` (its gateway's circuit breaker, its
+    rate and publish limits); a caller paces its next attempt by it instead of
+    guessing a backoff. Only a plain non-negative number counts, never a
+    boolean, capped at an hour.
+    """
+
+    if not isinstance(value, Mapping):
+        return None
+    for key in ("retry_after_seconds", "retry_after"):
+        raw = value.get(key)
+        if isinstance(raw, bool):
+            continue
+        if isinstance(raw, str):
+            try:
+                raw = float(raw.strip())
+            except ValueError:
+                continue
+        if isinstance(raw, (int, float)) and math.isfinite(raw) and raw >= 0:
+            return float(min(raw, 3600.0))
+    return None
+
+
 def _refusal_payload(value: Any) -> dict[str, Any]:
     """The server's refusal as a flat mapping: message, and a code when it sent one.
 
@@ -158,6 +196,11 @@ def _refusal_payload(value: Any) -> dict[str, Any]:
             for key in ("reason", "status"):
                 if source.get(key) not in (None, ""):
                     payload[key] = source[key]
+        wait = _retry_after_seconds(value)
+        if wait is None:
+            wait = _retry_after_seconds(nested)
+        if wait is not None:
+            payload["retry_after_seconds"] = wait
     elif value not in (None, ""):
         payload["message"] = str(value)[:512]
     return payload
@@ -317,7 +360,39 @@ def _is_socketio_timeout(error: BaseException) -> bool:
 
 _NAMESPACE_ADMISSION_TIMEOUT_SECONDS = 30.0
 _RECONNECT_DELAY_SECONDS = 1.0
-_RECONNECT_DELAY_MAX_SECONDS = 10.0
+# Past a web proxy's connection limit a new socket gets no answer at all, and
+# every relay that lost it retries. The cap grows to a minute, and each wait is
+# a random time between the first delay and the cap (full jitter), so relays that
+# failed together don't come back together and add to the overload.
+_RECONNECT_DELAY_MAX_SECONDS = 60.0
+
+
+def _reconnect_failure_code(error: BaseException) -> str:
+    """The code a failed reconnect is logged with.
+
+    ``data_bus_connect_unanswered`` only when nothing answered: no structured
+    refusal and no HTTP status anywhere in the chain (a proxy past its
+    connection limit). An answered failure keeps its own code: a structured
+    refusal's code, or ``data_bus_connect_failed`` with the status in the
+    failure facts.
+    """
+
+    if isinstance(error, DataBusClientError):
+        return error.code or "data_bus_connect_failed"
+    if "error_status=-" not in _failure_facts(error):
+        return "data_bus_connect_failed"
+    return "data_bus_connect_unanswered"
+
+
+def _jittered_reconnect_delay(
+    cap: float,
+    floor: float,
+    uniform: Callable[[float, float], float] | None = None,
+) -> float:
+    """One reconnect wait: random in [floor, cap], never below floor."""
+
+    high = max(floor, cap)
+    return max(floor, (uniform or random.uniform)(floor, high))
 # An ingress acknowledgement that times out on a socket that delivered nothing
 # since the request was sent marks the transport as silent, and the client
 # replaces it at once instead of waiting for Engine.IO to notice. A timer that
@@ -332,6 +407,20 @@ _TRANSPORT_RECOVERY_WINDOW_SECONDS = 60.0
 # this many transports retiring at once, a new one is released at once.
 _RETIRE_TRANSPORT_GRACE_SECONDS = 5.0
 _MAX_RETIRING_TRANSPORTS = 4
+# W1140: a session whose credential names when the gateway stops honouring it
+# (``session_expires_at``) is renewed this long before, plus a spread of up to
+# a quarter of it so sockets admitted together do not all renew at once (every
+# relay restart reconnects every socket in the same second). Renewals are at
+# least this far apart, so a source that cannot give a newer credential is
+# asked again a bounded number of times before the session lapses.
+_SESSION_RENEWAL_MARGIN_SECONDS = 120.0
+# The ingress capability, and its request, for renewing a delegated Card's
+# credential on the live socket (W294): no drop, the rooms and input stay.
+CREDENTIAL_RENEW_CAPABILITY = "data_bus.credential_renew.v1"
+CREDENTIAL_RENEW_EVENT = "data_bus.credential.renew"
+# Refusals after which the same in-place renewal may be asked again.
+_RENEW_IN_PLACE_RETRYABLE = frozenset({"renew_authority_unavailable", "renew_in_progress"})
+_SESSION_RENEWAL_MIN_SECONDS = 30.0
 
 
 class FederatedDataBusClient:
@@ -367,6 +456,7 @@ class FederatedDataBusClient:
         lifecycle_labels: Mapping[str, str | int | bool] | None = None,
         refusal_classifier: Callable[[BaseException], bool] | None = None,
         on_terminal_refusal: Callable[[Mapping[str, Any]], None] | None = None,
+        session_renewal_margin_seconds: float = _SESSION_RENEWAL_MARGIN_SECONDS,
     ) -> None:
         self.platform_url = str(platform_url or "").rstrip("/")
         if not self.platform_url:
@@ -407,11 +497,26 @@ class FederatedDataBusClient:
             maxsize=max(1, int(event_queue_size))
         )
         self._event_hooks: dict[str, Callable[[dict[str, Any]], None]] = {}
+        # Rooms (the platform's Data Bus README, "Rooms Between A Card Socket And A Page Socket"): what arrives for
+        # a room this socket joined, by hook key; each hook gets ("message" | "closed", the event's data).
+        self._room_hooks: dict[str, Callable[[str, dict[str, Any]], Any]] = {}
         self._connected = asyncio.Event()
         self._close_lock = asyncio.Lock()
         self._closed = False
         self._reconnect_task: asyncio.Task[None] | None = None
         self._reconnect_delay_seconds = _RECONNECT_DELAY_SECONDS
+        # W1140: the gateway refuses a socket once the bearer it was admitted
+        # with lapses, even for an active Card. The client renews the session
+        # before that, through the same replacement a silent transport gets.
+        self.session_renewal_margin_seconds = max(0.0, float(session_renewal_margin_seconds))
+        self._session_renewal_min_seconds = _SESSION_RENEWAL_MIN_SECONDS
+        self._renewal_task: asyncio.Task[None] | None = None
+        # True from a renewal's drop until the next connect: the reconnect
+        # handshakes of that episode tell the source it is a renewal.
+        self._renewing = False
+        # The newer credential a renewal obtained before it dropped the
+        # transport; the renewal's first handshake presents it.
+        self._renewal_credential: DataBusCredential | None = None
         # W573: the owner may say which connect failures are permanent. Such
         # a refusal ends this client's own reconnect in a named terminal state
         # instead of being retried on the capped delay forever; the client
@@ -477,6 +582,8 @@ class FederatedDataBusClient:
         token = object()
         self.socket = socket
         self._active_socket_token = token
+        # What this transport's ingress said it supports, from its session_info.
+        self._server_capabilities: frozenset[str] = frozenset()
 
         async def on_connect() -> None:
             await self._on_connect(socket, token)
@@ -494,6 +601,25 @@ class FederatedDataBusClient:
         socket.on("connect_error", on_connect_error)
         socket.on("disconnect", on_disconnect)
         socket.on("chat_service", on_service_event)
+
+        async def on_room_message(payload: Any) -> None:
+            self._on_room_event(socket, token, "message", payload)
+
+        async def on_room_closed(payload: Any) -> None:
+            self._on_room_event(socket, token, "closed", payload)
+
+        socket.on(ROOM_MESSAGE_EVENT, on_room_message)
+        socket.on(ROOM_CLOSED_EVENT, on_room_closed)
+
+        async def on_session_info(payload: Any) -> None:
+            if self._socket_is_active(socket, token) and isinstance(payload, Mapping):
+                capabilities = payload.get("capabilities")
+                if isinstance(capabilities, (list, tuple)):
+                    self._server_capabilities = frozenset(
+                        str(item) for item in capabilities if isinstance(item, str)
+                    )
+
+        socket.on("session_info", on_session_info)
         return token
 
     def _socket_is_active(self, socket: Any, token: object) -> bool:
@@ -601,7 +727,13 @@ class FederatedDataBusClient:
             silent_seconds,
             self._lifecycle_log_suffix(),
         )
-        await self._on_disconnect(socket, token, "silent transport")
+        await self._drop_and_retire(socket, token, "silent transport")
+        return True
+
+    async def _drop_and_retire(self, socket: Any, token: object, reason: str) -> None:
+        """Drop the active transport the way Engine.IO would, then close it beside the reconnect."""
+
+        await self._on_disconnect(socket, token, reason)
         graceful = len(self._retiring_transports) < _MAX_RETIRING_TRANSPORTS
         retiring = asyncio.ensure_future(
             self._retire_transport(socket, graceful=graceful)
@@ -610,7 +742,243 @@ class FederatedDataBusClient:
         retiring.add_done_callback(
             lambda task: self._retiring_transports.pop(task, None)
         )
-        return True
+
+    def _session_expiry(self) -> int:
+        """When the gateway stops honouring this session's credential (epoch seconds), or 0."""
+
+        try:
+            return int(getattr(self.credential, "session_expires_at", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _cancel_session_renewal(self) -> None:
+        task = self._renewal_task
+        self._renewal_task = None
+        if task is not None and task is not asyncio.current_task() and not task.done():
+            task.cancel()
+
+    def _schedule_session_renewal(self, socket: Any, token: object) -> None:
+        """Plan the renewal of the session just admitted, when its credential says it lapses (W1140).
+
+        The gateway stores the admitted bearer's expiry and refuses every
+        publish after it, naming it ``delegated_card_expired`` although the
+        Card is active. A relay restart reconnects every socket at once, so
+        without this every channel lost its socket one bearer lifetime later.
+        Only a client that owns its reconnect renews: the renewal asks the
+        credential source for a newer credential first, then makes a planned
+        transport drop, and the reconnect handshake presents that credential.
+        """
+
+        self._cancel_session_renewal()
+        expiry = self._session_expiry()
+        if not expiry or not self._owns_reconnect or self._closed:
+            return
+        remaining = expiry - float(self._clock())
+        margin = self.session_renewal_margin_seconds
+        floor = self._session_renewal_min_seconds
+        delay = remaining - margin - random.uniform(0.0, margin / 4.0)
+        if delay < floor:
+            if remaining <= floor:
+                logger.warning(
+                    "Data Bus socket lifecycle event=session_renewal_skipped "
+                    "connection_generation=%d socket_id=%s remaining_seconds=%.0f%s",
+                    self._connection_generation,
+                    self._socket_id or "unassigned",
+                    remaining,
+                    self._lifecycle_log_suffix(),
+                )
+                return
+            delay = floor
+        logger.info(
+            "Data Bus socket lifecycle event=session_renewal_scheduled "
+            "connection_generation=%d socket_id=%s in_seconds=%.0f remaining_seconds=%.0f%s",
+            self._connection_generation,
+            self._socket_id or "unassigned",
+            delay,
+            remaining,
+            self._lifecycle_log_suffix(),
+        )
+        self._renewal_task = asyncio.create_task(
+            self._renew_session(socket, token, delay)
+        )
+
+    async def _renew_session(self, socket: Any, token: object, delay: float) -> None:
+        await asyncio.sleep(delay)
+        while True:
+            if self._closed or not self._socket_is_active(socket, token) or not self.connected:
+                return
+            # The newer credential first, while the old session still carries
+            # traffic: the transport is dropped only once it is in hand, so a
+            # slow token endpoint never leaves the channel without a socket.
+            fresh = await self._renewal_credential_now()
+            if self._closed or not self._socket_is_active(socket, token) or not self.connected:
+                return
+            remaining = self._session_expiry() - float(self._clock())
+            if fresh is not None:
+                break
+            floor = self._session_renewal_min_seconds
+            if remaining - floor <= floor:
+                logger.warning(
+                    "Data Bus socket lifecycle event=session_renewal_skipped "
+                    "connection_generation=%d socket_id=%s remaining_seconds=%.0f "
+                    "reason=no_newer_credential%s",
+                    self._connection_generation,
+                    self._socket_id or "unassigned",
+                    remaining,
+                    self._lifecycle_log_suffix(),
+                )
+                return
+            logger.info(
+                "Data Bus socket lifecycle event=session_renewal_retry "
+                "connection_generation=%d socket_id=%s in_seconds=%.0f remaining_seconds=%.0f%s",
+                self._connection_generation,
+                self._socket_id or "unassigned",
+                floor,
+                remaining,
+                self._lifecycle_log_suffix(),
+            )
+            await asyncio.sleep(floor)
+        logger.info(
+            "Data Bus socket lifecycle event=session_renewal connection_generation=%d "
+            "socket_id=%s remaining_seconds=%.0f%s",
+            self._connection_generation,
+            self._socket_id or "unassigned",
+            remaining,
+            self._lifecycle_log_suffix(),
+        )
+        if await self._renew_in_place(socket, token, fresh):
+            return
+        if self._closed or not self._socket_is_active(socket, token):
+            return
+        self._renewal_credential = fresh
+        self._renewing = True
+        await self._drop_and_retire(socket, token, "session renewal")
+
+    async def _renew_in_place(self, socket: Any, token: object, fresh: DataBusCredential) -> bool:
+        """Renew a delegated Card's credential on the live socket, when ingress supports it (W294).
+
+        The socket, its rooms and the input in flight stay. True when ingress
+        applied it; False to renew by a new transport instead (no capability,
+        not a delegated Card, a refusal, or no answer in time). A refusal
+        leaves the old credential in force on the server, so falling back
+        loses nothing that the drop would not.
+        """
+
+        if (CREDENTIAL_RENEW_CAPABILITY not in self._server_capabilities
+                or not isinstance(fresh, DelegatedCardCredential)):
+            return False
+        payload = fresh.auth_payload()
+        request = {
+            "delegated_bearer_token": payload.get("delegated_bearer_token"),
+            "delegated_resource": payload.get("delegated_resource"),
+        }
+        for attempt in (1, 2):
+            started = time.monotonic()
+            try:
+                ack = await socket.call(
+                    CREDENTIAL_RENEW_EVENT, request, timeout=self.ingress_timeout_seconds
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - no answer: renew by a new transport
+                logger.warning(
+                    "Data Bus socket lifecycle event=session_renewal_in_place_unavailable "
+                    "connection_generation=%d error=%s seconds=%.3f%s",
+                    self._connection_generation, type(exc).__name__,
+                    time.monotonic() - started, self._lifecycle_log_suffix(),
+                )
+                return False
+            if not self._socket_is_active(socket, token) or self._closed:
+                return True  # the transport was replaced meanwhile; nothing to fall back to here
+            if isinstance(ack, Mapping) and ack.get("ok") is True:
+                expires_at = ack.get("expires_at")
+                if (type(expires_at) is int and expires_at > 0
+                        and not int(getattr(fresh, "session_expires_at", 0) or 0)):
+                    fresh = dataclasses.replace(fresh, session_expires_at=expires_at)
+                self._adopt_credential(fresh)
+                logger.info(
+                    "Data Bus socket lifecycle event=session_renewed_in_place "
+                    "connection_generation=%d socket_id=%s seconds=%.3f%s",
+                    self._connection_generation, self._socket_id or "unassigned",
+                    time.monotonic() - started, self._lifecycle_log_suffix(),
+                )
+                self._schedule_session_renewal(socket, token)
+                return True
+            code = str(ack.get("code") or "") if isinstance(ack, Mapping) else "invalid_ack"
+            logger.warning(
+                "Data Bus socket lifecycle event=session_renewal_in_place_refused "
+                "connection_generation=%d code=%s attempt=%d%s",
+                self._connection_generation, code[:64], attempt, self._lifecycle_log_suffix(),
+            )
+            if code not in _RENEW_IN_PLACE_RETRYABLE or attempt == 2:
+                return False
+            await asyncio.sleep(min(1.0, self._session_renewal_min_seconds))
+        return False
+
+    async def _renewal_credential_now(self) -> DataBusCredential | None:
+        """A credential newer than the current one, from the source, or None (W1140).
+
+        Newer means it lapses later, or, when neither names a time, carries a
+        different secret. A source that fails, returns something else, or
+        returns the credential the session already holds gives None, and the
+        renewal waits and asks again. Without a source the renewal reconnects
+        with the credential it has, as before.
+        """
+
+        source = self._credential_source
+        if source is None:
+            return self.credential
+        attempt = HandshakeAttempt(
+            connection_generation=self._connection_generation,
+            attempt=0,
+            renewal=True,
+        )
+        started = time.monotonic()
+        try:
+            resolved = source(attempt)
+            if inspect.isawaitable(resolved):
+                resolved = await resolved
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the session keeps its socket and asks again
+            logger.warning(
+                "Data Bus socket lifecycle event=session_renewal_credential_unavailable "
+                "connection_generation=%d error=%s source_seconds=%.3f%s",
+                self._connection_generation,
+                type(exc).__name__,
+                time.monotonic() - started,
+                self._lifecycle_log_suffix(),
+            )
+            return None
+        if not isinstance(resolved, DataBusCredential):
+            logger.warning(
+                "Data Bus socket lifecycle event=session_renewal_credential_unavailable "
+                "connection_generation=%d error=NotACredential source_seconds=%.3f%s",
+                self._connection_generation,
+                time.monotonic() - started,
+                self._lifecycle_log_suffix(),
+            )
+            return None
+        current = self.credential
+        try:
+            fresh_expiry = int(getattr(resolved, "session_expires_at", 0) or 0)
+        except (TypeError, ValueError):
+            fresh_expiry = 0
+        current_expiry = self._session_expiry()
+        if fresh_expiry and current_expiry:
+            newer = fresh_expiry > current_expiry
+        else:
+            newer = resolved.auth_payload() != current.auth_payload()
+        if not newer:
+            return None
+        logger.info(
+            "Data Bus socket lifecycle event=session_renewal_credential "
+            "connection_generation=%d source_seconds=%.3f%s",
+            self._connection_generation,
+            time.monotonic() - started,
+            self._lifecycle_log_suffix(),
+        )
+        return resolved
 
     async def _retire_transport(self, socket: Any, *, graceful: bool) -> None:
         """Close a replaced transport, and release its resources whatever happens.
@@ -849,6 +1217,8 @@ class FederatedDataBusClient:
         self._episode_refusal = None
         self._episode_refused = False
         self._disconnected_at = None
+        renewed = self._renewing
+        self._renewing = False
         self._note_inbound(token)
         self._connected.set()
         outcome = self._namespace_outcome
@@ -857,13 +1227,16 @@ class FederatedDataBusClient:
         logger.info(
             "Data Bus socket lifecycle event=%s connection_generation=%d "
             "socket_id=%s previous_generation=%d previous_socket_id=%s%s",
-            "reconnected" if previous_generation else "connected",
+            "session_renewed" if renewed else (
+                "reconnected" if previous_generation else "connected"
+            ),
             self._connection_generation,
             self._socket_id or "unassigned",
             previous_generation,
             previous_socket_id or "none",
             self._lifecycle_log_suffix(),
         )
+        self._schedule_session_renewal(socket, token)
 
     async def _on_connect_error(
         self, socket: Any, token: object, data: Any = None
@@ -908,6 +1281,7 @@ class FederatedDataBusClient:
             )
             return
         self._connected.clear()
+        self._cancel_session_renewal()
         self._disconnect_count += 1
         self._disconnected_at = time.monotonic()
         reason = _connection_reason(args[0] if args else None)
@@ -938,11 +1312,13 @@ class FederatedDataBusClient:
         ):
             self._reconnect_task = asyncio.create_task(self._reconnect())
 
-    def set_event_hook(self, key: str, hook: Callable[[dict[str, Any]], None] | None) -> None:
+    def set_event_hook(self, key: str, hook: Callable[[dict[str, Any]], Any] | None) -> None:
         """Call ``hook`` with every queued push event as it arrives, beside the queue ``wait_for_event`` reads.
 
         One hook per ``key``: setting it again replaces it, ``None`` removes it. A hook must not block; it may
-        schedule work. A failing hook is logged and never stops delivery.
+        schedule work. A failing hook is logged and never stops delivery. A hook that returns ``True`` consumes
+        the event: every hook still sees it, but it is not queued for ``wait_for_event``, so content that must
+        live only where its hook put it (W1068: a console read's input) leaves no copy in the generic queue.
         """
 
         if hook is None:
@@ -950,12 +1326,78 @@ class FederatedDataBusClient:
         else:
             self._event_hooks[key] = hook
 
+    def set_room_hook(self, key: str, hook: Callable[[str, dict[str, Any]], Any] | None) -> None:
+        """Call ``hook(kind, data)`` for each room event on the current socket: ``"message"`` with
+        ``{room_id, generation, from, n, data}``, ``"closed"`` with ``{room_id, code}``. One hook per key; ``None``
+        removes it. A hook must not block; a failing hook is logged by type and never stops the others."""
+
+        if hook is None:
+            self._room_hooks.pop(key, None)
+        else:
+            self._room_hooks[key] = hook
+
+    def _on_room_event(self, socket: Any, token: object, kind: str, payload: Any) -> None:
+        if not self._socket_is_active(socket, token):
+            return
+        self._note_inbound(token)
+        data = _mapping(payload)
+        for hook in list(getattr(self, "_room_hooks", {}).values()):
+            try:
+                hook(kind, dict(data))
+            except Exception as exc:  # noqa: BLE001 - a hook never stops delivery; its content is never logged
+                logger.warning("Data Bus room hook failed error=%s", type(exc).__name__)
+
+    async def room_join(self, room_id: str) -> dict[str, Any]:
+        """Join a room as its Card member (no token: ingress admits this exact registration). The ingress answer,
+        ``{"ok": True, ...}`` or ``{"ok": False, "error": <code>}``; never raises for a refusal."""
+
+        return await self._room_call(ROOM_JOIN_EVENT, {"room_id": str(room_id)})
+
+    async def room_send(self, room_id: str, data: Mapping[str, Any], *, n: int | None = None,
+                        snapshot_member: str | None = None, snapshot_generation: str | None = None) -> dict[str, Any]:
+        """Send one message (at most 16 KiB of JSON) to the room's other member: delivery is at most once, and
+        ``room_peer_absent`` means nobody holds it now. The answer as for ``room_join``.
+
+        In a room open to the owner's browsers, ``snapshot_member`` and ``snapshot_generation`` address a whole screen
+        to the one browser that asked for it (its ``snapshot_request``); ``n`` is then that snapshot's boundary."""
+
+        body: dict[str, Any] = {"room_id": str(room_id), "data": dict(data)}
+        if n is not None:
+            body["n"] = int(n)
+        if snapshot_member is not None:
+            body["snapshot_member"] = str(snapshot_member)
+            body["snapshot_generation"] = str(snapshot_generation or "")
+        return await self._room_call(ROOM_SEND_EVENT, body)
+
+    async def _room_call(self, event: str, body: Mapping[str, Any]) -> dict[str, Any]:
+        socket = self.socket
+        if not self.connected or socket is None:
+            return {"ok": False, "error": "room_not_connected"}
+        try:
+            answer = await socket.call(event, dict(body), timeout=self.ingress_timeout_seconds)
+        except Exception as exc:  # noqa: BLE001 - a lost ack is a refusal with a fixed code
+            if isinstance(exc, (asyncio.TimeoutError, TimeoutError)) or _is_socketio_timeout(exc):
+                return {"ok": False, "error": "room_timeout"}
+            return {"ok": False, "error": "room_unavailable"}
+        answer = _mapping(answer)
+        if answer.get("ok") is True:
+            return answer
+        return {"ok": False, "error": str(answer.get("error") or "room_refused")}
+
+    def has_event_hook(self, key: str) -> bool:
+        """Whether a hook is set under ``key`` now."""
+
+        return key in getattr(self, "_event_hooks", {})
+
     def _queue_event(self, event: Mapping[str, Any]) -> None:
+        consumed = False
         for hook in list(getattr(self, "_event_hooks", {}).values()):
             try:
-                hook(dict(event))
+                consumed = hook(dict(event)) is True or consumed
             except Exception:  # noqa: BLE001 - a hook never stops delivery
                 logger.exception("Data Bus event hook failed")
+        if consumed:
+            return
         if self._events.full():
             try:
                 self._events.get_nowait()
@@ -1163,7 +1605,10 @@ class FederatedDataBusClient:
     async def _reconnect(self) -> None:
         """Retry a dropped production socket without Socket.IO's wait default."""
 
-        delay = self._reconnect_delay_seconds
+        floor = self._reconnect_delay_seconds
+        cap = floor
+        delay = floor
+        attempt = 0
         try:
             # A terminal client never reconnects; the fence holds however the
             # loop is entered (W573).
@@ -1191,15 +1636,26 @@ class FederatedDataBusClient:
                             self._lifecycle_log_suffix(),
                         )
                         return
+                    attempt += 1
+                    cap = min(cap * 2, _RECONNECT_DELAY_MAX_SECONDS)
+                    delay = _jittered_reconnect_delay(cap, floor)
+                    retry_at = datetime.now(timezone.utc).timestamp() + delay
+                    # Said with when it tries again. Only a failure nothing
+                    # answered is "unanswered"; it is never guessed as a rate
+                    # limit (no status came).
                     logger.warning(
                         "Data Bus socket lifecycle event=reconnect_attempt_failed "
-                        "connection_generation=%d delay_seconds=%g error=%s%s",
+                        "code=%s attempt=%d retry_at=%s "
+                        "connection_generation=%d delay_seconds=%g error=%s %s%s",
+                        _reconnect_failure_code(exc),
+                        attempt,
+                        datetime.fromtimestamp(retry_at, timezone.utc).isoformat(timespec="seconds"),
                         self._connection_generation,
                         delay,
                         type(exc).__name__,
+                        _failure_facts(exc),
                         self._lifecycle_log_suffix(),
                     )
-                    delay = min(delay * 2, _RECONNECT_DELAY_MAX_SECONDS)
                     continue
                 return
         finally:
@@ -1228,8 +1684,35 @@ class FederatedDataBusClient:
         """
 
         self._handshakes += 1
+        preminted = self._renewal_credential
+        self._renewal_credential = None
         if self._handshakes == 1 or self._credential_source is None:
             return self.credential.auth_payload()
+        if preminted is not None and self._renewing and self._episode_attempt == 0:
+            # The renewal's first handshake presents the credential it obtained
+            # before dropping the transport; asking the source again would mint
+            # a second bearer for the same renewal.
+            self._episode_attempt += 1
+            try:
+                self._adopt_credential(preminted)
+            except Exception:  # noqa: BLE001 - fall through to the source, as any reconnect
+                self._episode_attempt -= 1
+                logger.warning(
+                    "Data Bus socket lifecycle event=handshake_credential_unavailable "
+                    "attempt=1 connection_generation=%d: the renewal's credential "
+                    "was refused; asking the source%s",
+                    self._connection_generation,
+                    self._lifecycle_log_suffix(),
+                    exc_info=True,
+                )
+            else:
+                logger.info(
+                    "Data Bus socket lifecycle event=handshake attempt=1 "
+                    "connection_generation=%d credential=renewed after_refusal=false%s",
+                    self._connection_generation,
+                    self._lifecycle_log_suffix(),
+                )
+                return self.credential.auth_payload()
         # python-socketio asks for the auth once Engine.IO is open, so the
         # time since the attempt began is the transport's, and the source's
         # own time is measured apart. A reconnect that takes tens of seconds
@@ -1244,6 +1727,7 @@ class FederatedDataBusClient:
             previous_refusal=(
                 dict(self._episode_refusal) if self._episode_refusal else None
             ),
+            renewal=self._renewing,
         )
         # The value describes only the immediately preceding handshake. A
         # refusal from this attempt will set it again in _on_connect_error;
@@ -1334,6 +1818,11 @@ class FederatedDataBusClient:
                 return
             self._closed = True
             self._connected.clear()
+            renewal_task = self._renewal_task
+            self._renewal_task = None
+            if renewal_task is not None and renewal_task is not asyncio.current_task():
+                renewal_task.cancel()
+                await asyncio.gather(renewal_task, return_exceptions=True)
             reconnect_task = self._reconnect_task
             if reconnect_task is not None and reconnect_task is not asyncio.current_task():
                 reconnect_task.cancel()
@@ -1513,6 +2002,9 @@ class FederatedDataBusClient:
                         details["error_type"] = str(first["error_type"])
                     if first.get("status") is not None:
                         details["status"] = first["status"]
+                    wait = _retry_after_seconds(first)
+                    if wait is not None:
+                        details["retry_after_seconds"] = wait
                 raise DataBusIngressRejected(
                     "data_bus_ingress_rejected", message, details=details
                 )

@@ -30,7 +30,7 @@ from packaging.version import Version
 FIRST_PARTY = {
     "app-foundation", "service-foundation", "harness-foundation",
     "capabilities-foundation", "economics-foundation",
-    "connection-hub", "connection-hub-cli", "project-board",
+    "connection-hub", "connection-hub-cli",
 }
 
 

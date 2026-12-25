@@ -1078,11 +1078,12 @@ class GrantStore:
         return "unbound"
 
     async def set_card_credentials_expiry(self, registry_access_id: str, expires_at: int, *,
-                                          card_revision: int = 0) -> str:
+                                          card_revision: int = 0, moves_with_use: bool = False) -> str:
         """W582: one absolute deadline for a Card's live OAuth credentials (SQL authority only).
 
         W585: ``card_revision`` is the committed Card revision that set it; the
-        family's cap never moves back to an older revision's deadline.
+        family's cap never moves back to an older revision's deadline. ``moves_with_use``: the deadline is no cap, and
+        every later renewal moves it on.
         """
         if self._authority_store is None:
             raise GrantStoreUnavailable("card_credentials.set_expiry.authority_not_configured")
@@ -1093,6 +1094,7 @@ class GrantStore:
                 str(registry_access_id or "").strip(),
                 int(expires_at),
                 card_revision=int(card_revision),
+                moves_with_use=moves_with_use,
             )
         )
 
@@ -1105,6 +1107,16 @@ class GrantStore:
                 str(registry_access_id or "").strip(),
             )
         )
+
+    async def card_credentials_fixed_end(self, registry_access_id: str) -> int | None:
+        """Read-only: when one Card's credentials end for good; ``None``: a live one has no fixed end.
+
+        Only the SQL authority keeps such an end, so without one there is none.
+        """
+        if self._authority_store is None:
+            return None
+        return await self._authority_call(
+            "card_credentials.fixed_end", "card_credentials_fixed_end", str(registry_access_id or "").strip())
 
     async def revoke_access_grant(self, access_token: str) -> bool:
         token = str(access_token or "").strip()

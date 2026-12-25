@@ -15,9 +15,9 @@ on:
           - harness-foundation
           - capabilities-foundation
           - economics-foundation
-          - project-board
-          # The Problem Board client set, one after another in dependency
-          # order; a failure stops the rest (W364, scripts/release-pb).
+          # The packages the Project Board client depends on, one after
+          # another in dependency order; a failure stops the rest. The client
+          # itself is released from its own repository.
           - pb-set
       expected_version:
         description: Exact committed PEP 440 version
@@ -36,13 +36,13 @@ jobs:
       id-token: write
     # One package, or the pb set in dependency order. max-parallel 1 runs the
     # set one package at a time in the listed order, and fail-fast cancels the
-    # rest when one fails, so a foundation failure never leaves project-board
+    # rest when one fails, so a foundation failure never leaves connection-hub
     # published against it (the partial 2026.09.26.2205 set).
     strategy:
       max-parallel: 1
       fail-fast: true
       matrix:
-        package: ${{ fromJSON(inputs.package == 'pb-set' && '["app-foundation","service-foundation","connection-hub","project-board"]' || format('["{0}"]', inputs.package)) }}
+        package: ${{ fromJSON(inputs.package == 'pb-set' && '["app-foundation","service-foundation","connection-hub"]' || format('["{0}"]', inputs.package)) }}
     steps:
       - uses: actions/checkout@v4
 
@@ -82,11 +82,6 @@ jobs:
               "harness-foundation": ("packages/harness-foundation", "harness_foundation", None),
               "capabilities-foundation": ("packages/capabilities-foundation", "capabilities_foundation", None),
               "economics-foundation": ("packages/economics-foundation", "economics_foundation", None),
-              "project-board": (
-                  "products/project-board/packages/project-board",
-                  "project_board",
-                  None,
-              ),
           }
           name = os.environ["PACKAGE_NAME"]
           expected = os.environ["EXPECTED_VERSION"].strip()
@@ -153,7 +148,7 @@ jobs:
           # enough (run 42207266620, W1016): wait until the install the next
           # step runs resolves, several times in a row.
           tested=""
-          if [ "$PACKAGE_NAME" = "connection-hub" ] || [ "$PACKAGE_NAME" = "connection-hub-cli" ] || [ "$PACKAGE_NAME" = "project-board" ]; then
+          if [ "$PACKAGE_NAME" = "connection-hub" ] || [ "$PACKAGE_NAME" = "connection-hub-cli" ]; then
             tested="--tested"
           fi
           python scripts/publish_wait.py --package-path "$PACKAGE_PATH" --expected-version "$EXPECTED_VERSION" $tested
@@ -165,7 +160,7 @@ jobs:
           IMPORT_NAME: ${{ steps.package.outputs.import_name }}
           EXPECTED_VERSION: ${{ steps.package.outputs.version }}
         run: |
-          if [ "$PACKAGE_NAME" = "connection-hub" ] || [ "$PACKAGE_NAME" = "connection-hub-cli" ] || [ "$PACKAGE_NAME" = "project-board" ]; then
+          if [ "$PACKAGE_NAME" = "connection-hub" ] || [ "$PACKAGE_NAME" = "connection-hub-cli" ]; then
             python -m pip install -e "${PACKAGE_PATH}[test]"
             python -m pytest "${PACKAGE_PATH}/tests"
           else

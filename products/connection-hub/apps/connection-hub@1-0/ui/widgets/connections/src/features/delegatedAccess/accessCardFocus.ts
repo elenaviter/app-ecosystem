@@ -50,6 +50,12 @@ export function accessCardFocusFromParams(get: (key: string) => string): AccessC
   };
 }
 
+/** W1150: every address key a Card focus reads; leaving the focused card removes them all. */
+export const FOCUS_PARAM_KEYS = [
+  'manual_access_id', 'control_card_id', 'access_id', 'resource', 'claims', 'account_id', 'account_claim',
+  'outer_operation', 'project_ref', 'shared', 'target_subject', 'target_label', 'invitation_ref',
+] as const;
+
 export function accessCardFocusRequest(openParams?: Record<string, string>): AccessCardFocus | null {
   if (openParams) {
     const fromProps = accessCardFocusFromParams((key) => String(openParams[key] ?? ''));
@@ -160,13 +166,13 @@ export function isRequestLimitRefusal(reason = ''): boolean {
 }
 
 /** W587 follow-up C, the operator (2026-10-06 15:58): "It's clear that uh,
- *  something was restarted." Connection Hub answers project_board_restarting
+ *  something was restarted." Connection Hub answers project_host_restarting
  *  while the board reloads (an older package names the resolver's
  *  project_membership_provider_not_ready instead). Not a refusal, not a yes. */
-export const BOARD_RESTARTING_MESSAGE = 'Project Board is restarting; try again in a few seconds.';
+export const PROJECT_RESTARTING_MESSAGE = 'The project is restarting; try again in a few seconds.';
 
-export function isBoardRestarting(reason = ''): boolean {
-  return /\b(project_board_restarting|project_membership_provider_not_ready)\b/.test(reason);
+export function isProjectHostRestarting(reason = ''): boolean {
+  return /\b(project_host_restarting|project_membership_provider_not_ready)\b/.test(reason);
 }
 
 /** Why a requested Card did not open, with Connection Hub's own reason when it
@@ -182,7 +188,7 @@ export function unavailableAccessCardMessage(focus: AccessCardFocus, reason = ''
       + `reached its request limit ${hourly ? 'for the hour' : 'for one minute'} (${reason.trim().replace(/\.$/, '')}). `
       + `${hourly ? 'Wait and try again later.' : 'Wait about a minute and try again.'}`;
   }
-  if (isBoardRestarting(reason)) return `Card ${focus.accessId} was not loaded. ${BOARD_RESTARTING_MESSAGE}`;
+  if (isProjectHostRestarting(reason)) return `Card ${focus.accessId} was not loaded. ${PROJECT_RESTARTING_MESSAGE}`;
   const base = `Card ${focus.accessId} does not exist or is not visible to this account.`;
   const why = reason.trim() ? ` Connection Hub answered: ${reason.trim().replace(/\.$/, '')}.` : '';
   // A person's own Card (My Card) is not a Control Card: a link that asks for

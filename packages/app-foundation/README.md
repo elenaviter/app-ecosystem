@@ -4,8 +4,8 @@ Host-neutral foundations shared by applications in an ecosystem.
 
 ## Current Status
 
-`2026.11.07.0535` is released together with service-foundation, connection-hub and
-project-board at one version (W322). It contains two
+`2026.12.11.1837` is released together with connection-hub; service-foundation and
+project-board stay at `2026.12.10.0431`. It contains two
 host-neutral foundations: MCP client construction and strict native
 credential-value storage. The next release adds the outbound network policy
 (`app_foundation.net`) and the A2A client (`app_foundation.a2a`), described
@@ -50,7 +50,12 @@ The accepted backends are macOS Keychain
 (`keyring.backends.SecretService.Keyring`). Null, fail, chainer, file, and
 wrong-platform backends are rejected. Windows values use a versioned,
 integrity-checked chunk manifest so replacement either selects one complete
-new generation or leaves the previous generation readable. The shared bound
+new generation or leaves the previous generation readable. The macOS
+security-tool backend (`MacOSSecurityToolBackend`) uses the same manifest for
+a value it can't take on one 4096-byte `security -i` line, or one it would
+read back changed (not printable ASCII), in 2048-byte chunks; every other
+value it stores raw. The Go caller in Connection Hub writes and reads the same
+items. The shared bound
 is 288 KiB of UTF-8 text, which covers the largest OAuth record accepted by
 the Connection Hub CLI after JSON escaping.
 
@@ -65,6 +70,14 @@ The Data Bus client API is under `app_foundation.data_bus`:
 - `FederatedDataBusClient.connect()` opens the authenticated Socket.IO lane;
 - `close()` stops either a connected socket or an in-progress reconnect loop
   and waits until the transport task has ended;
+- a session whose credential names when it lapses (`session_expires_at`) is
+  renewed before then, with a newer credential from the `credential_source`.
+  When ingress lists `data_bus.credential_renew.v1` in `session_info` and the
+  credential is a `DelegatedCardCredential`, the client sends it on the live
+  socket (`data_bus.credential.renew`): the socket, its rooms and the input in
+  flight stay. Otherwise, or when ingress refuses it, the client renews by a
+  new transport with that same credential, as before. A busy authority
+  (`renew_authority_unavailable`, `renew_in_progress`) is asked once more first;
 - `request(...)` distinguishes ingress acceptance from the handler's
   correlated terminal result;
 - `request(..., timing_observer=...)` optionally calls a synchronous local

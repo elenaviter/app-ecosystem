@@ -95,7 +95,7 @@ def test_connection_hub_post_surfaces_have_explicit_csrf_classification():
 
 
 @pytest.mark.asyncio
-async def test_connection_hub_discovery_advertises_enabled_client_registration_modes():
+async def test_connection_hub_discovery_advertises_enabled_client_registration_modes(monkeypatch):
     module = _load_entrypoint_module()
     entrypoint = module.ConnectionHubEntrypoint.__new__(module.ConnectionHubEntrypoint)
     entrypoint.bundle_props = {
@@ -118,6 +118,10 @@ async def test_connection_hub_discovery_advertises_enabled_client_registration_m
     payload = json.loads(response.body)
 
     assert response.status_code == 200
+    assert "device_succession_supported" not in payload, "announced only when every part of it is here"
+    monkeypatch.setitem(vars(module), "_succeeding_device_approval", lambda _entrypoint: object())
+    announced = await entrypoint.oauth_get(request=_request(), path_tail="metadata")
+    assert json.loads(announced.body)["device_succession_supported"] is True
     assert payload["issuer"] == (
         "https://runtime.example.test/api/integrations/bundles/tenant-a/project-a/"
         "connection-hub@1-0/public/oauth"

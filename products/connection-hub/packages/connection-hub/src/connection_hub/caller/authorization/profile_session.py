@@ -37,6 +37,7 @@ from connection_hub.caller.authorization.discovery import (
 )
 from connection_hub.caller.authorization.flow import BrowserAuthorizationFlow
 from connection_hub.caller.authorization import lock_spans, request_records
+from connection_hub.caller.authorization.sign_in_wait import SignInWait
 from connection_hub.caller.authorization.session import OAUTH_PROFILE_KEYRING_SERVICE
 from connection_hub.caller.authorization.models import (
     OAuthClientRegistration,
@@ -206,6 +207,15 @@ def default_credential_lock_dir() -> Path:
     return Path(user_cache_dir("connection-hub", appauthor=False)) / "credential-locks"
 
 
+def credential_lock_path(lock_dir: Path, credential_ref: str) -> Path:
+    """The lock file that serializes one OAuth profile credential, in every state root and process."""
+
+    key = hashlib.sha256(
+        f"{OAUTH_PROFILE_KEYRING_SERVICE}\0{credential_ref}".encode("utf-8")
+    ).hexdigest()[:32]
+    return lock_dir / f"cred-{key}.lock"
+
+
 def _record_custody_call(
     call: Callable[..., Any],
     seq: int | None,
@@ -276,6 +286,26 @@ def _token_endpoint_refused(error: AuthorizationError) -> bool:
     return isinstance(details, Mapping) and bool(details.get("oauth_error"))
 
 
+def _same_credential(
+    read: CallerProfile, current: CallerProfile | None, message: str
+) -> CallerProfile:
+    """The record read under ``read``'s credential lock, when it is still that credential's OAuth record.
+
+    ``profile_changed`` otherwise: the record is gone, no longer OAuth, or
+    names another credential (it was forgotten and signed in again under the
+    same name meanwhile).
+    """
+
+    if (
+        current is None
+        or current.auth_type != "oauth"
+        or current.oauth is None
+        or current.credential_ref != read.credential_ref
+    ):
+        raise ProfileError("profile_changed", message)
+    return current
+
+
 class OAuthProfileSessionService:
     """Own OAuth profile tokens without returning refresh credentials to callers."""
 
@@ -291,8 +321,10 @@ class OAuthProfileSessionService:
         oauth: OAuthClient,
         probe: Probe,
         credential_lock_dir: Path | None = None,
+        new_sign_in_wait: Callable[..., SignInWait] = SignInWait,
     ) -> None:
         self._profiles = profiles
+        self._new_sign_in_wait = new_sign_in_wait
         self._credential_lock_dir = credential_lock_dir or default_credential_lock_dir()
         self._credentials = credentials
         self._endpoint_discovery = endpoint_discovery
@@ -322,13 +354,15 @@ class OAuthProfileSessionService:
         device_presenter: Presenter | None = None,
         timeout_seconds: float = 300.0,
         browser_opener=None,
+        on_server_away: Callable[[int, float], None] | None = None,
     ) -> OAuthProfileAuthorizationResult:
         profile_name = validate_name(name)
         target = validate_endpoint(endpoint)
         async with self._authorization_slot(profile_name):
             self.verify_credential_store()
-            located = await self._endpoint_discovery.discover(
-                target, default_scope=default_scope
+            wait_for_server = self._new_sign_in_wait(told=on_server_away)
+            located = await wait_for_server.ask(
+                lambda: self._endpoint_discovery.discover(target, default_scope=default_scope)
             )
             # An explicit scope is the caller overriding everything, including
             # the server's challenge. default_scope is the weaker statement
@@ -366,6 +400,7 @@ class OAuthProfileSessionService:
                     client_metadata_url=client_metadata_url,
                     presenter=device_presenter,
                     timeout_seconds=timeout_seconds,
+                    wait_for_server=wait_for_server,
                 )
             else:
                 grant = await self._authorization.authorize_discovered(
@@ -382,6 +417,7 @@ class OAuthProfileSessionService:
                     callback_port=callback_port,
                     timeout_seconds=timeout_seconds,
                     browser_opener=browser_opener,
+                    wait_for_server=wait_for_server,
                 )
             try:
                 access_id = validate_access_id(grant.token.access_id)
@@ -451,6 +487,7 @@ class OAuthProfileSessionService:
         device_presenter: Presenter | None = None,
         timeout_seconds: float = 300.0,
         browser_opener=None,
+        on_server_away: Callable[[int, float], None] | None = None,
     ) -> OAuthProfileAuthorizationResult:
         """Replace OAuth custody while preserving the recorded caller Card."""
 
@@ -466,9 +503,9 @@ class OAuthProfileSessionService:
                     "The OAuth profile needs its recorded client identifier before it can reconnect.",
                 )
 
-            located = await self._endpoint_discovery.discover(
-                profile.endpoint,
-                default_scope=metadata.scope,
+            wait_for_server = self._new_sign_in_wait(told=on_server_away)
+            located = await wait_for_server.ask(
+                lambda: self._endpoint_discovery.discover(profile.endpoint, default_scope=metadata.scope)
             )
             use_whole_card = metadata.card_kind in _WHOLE_CARD_KINDS
             self._verify_reconnect_endpoint(
@@ -509,6 +546,7 @@ class OAuthProfileSessionService:
                         continuity_refresh_token=continuity,
                         presenter=device_presenter,
                         timeout_seconds=timeout_seconds,
+                        wait_for_server=wait_for_server,
                     )
                 except AuthorizationError as error:
                     if _device_continuity_refusal(
@@ -546,6 +584,7 @@ class OAuthProfileSessionService:
                     callback_port=callback_port,
                     timeout_seconds=timeout_seconds,
                     browser_opener=browser_opener,
+                    wait_for_server=wait_for_server,
                 )
             if grant.registration.client_id != client_id:
                 await self._revoke_grant(grant)
@@ -629,6 +668,25 @@ class OAuthProfileSessionService:
             ):
                 return token.access_token
             return await self._refresh_unsplit(profile_name, force=False)
+
+    async def access_token_expiry(self, profile_name: str, access_token: str) -> int:
+        """When ``access_token`` lapses (epoch seconds), or 0 when that is not known here.
+
+        A transport that holds a session admitted with this bearer (the Data
+        Bus socket) is refused once it lapses, although the Card is active.
+        Its owner renews the session shortly before (W1140). The time is the
+        stored token's, and only when the stored token is the one given: one
+        another process refreshed meanwhile is a different bearer, whose time
+        says nothing about this one. The token itself is never returned.
+        """
+
+        with request_records.correlate(profile_name):
+            _, token = await self._read_token(profile_name)
+        if not access_token or not secrets.compare_digest(
+            token.access_token.encode("utf-8"), access_token.encode("utf-8")
+        ):
+            return 0
+        return max(0, int(token.expires_at or 0))
 
     async def refresh_access_token(self, profile_name: str) -> str:
         """Mint a new access token now, whatever the local expiry says.
@@ -868,10 +926,7 @@ class OAuthProfileSessionService:
             ) from None
 
     def _credential_lock_path(self, credential_ref: str) -> Path:
-        key = hashlib.sha256(
-            f"{OAUTH_PROFILE_KEYRING_SERVICE}\0{credential_ref}".encode("utf-8")
-        ).hexdigest()[:32]
-        return self._credential_lock_dir / f"cred-{key}.lock"
+        return credential_lock_path(self._credential_lock_dir, credential_ref)
 
     @asynccontextmanager
     async def _credential_lock(self, profile_name: str, credential_ref: str, *, operation: str):
@@ -1016,7 +1071,10 @@ class OAuthProfileSessionService:
 
         It blocks on the credential lock, so it refuses to run on a thread with
         a running event loop: an async caller uses ``revoke_and_retire``, or
-        runs this in a worker thread (W464, P2-C2).
+        runs this in a worker thread (W464, P2-C2). Under the lock the record
+        is read again; when it is gone or names another credential nothing is
+        removed (``profile_changed``), and the record read under the lock is
+        the one removed.
         """
 
         self._require_oauth(profile)
@@ -1036,7 +1094,20 @@ class OAuthProfileSessionService:
         try:
             with FileLock(str(lock_path), timeout=10, mode=0o600):
                 self._secure_lock(lock_path)
-                return self._retire_unlocked(profile)
+                # The record read again under the credential lock, with the
+                # store-wide lock held only for the read: a record replaced
+                # meanwhile by a new sign-in under the same name names another
+                # credential, and is never removed.
+                self._prepare_lock(self._transaction_lock)
+                with FileLock(str(self._transaction_lock), timeout=10, mode=0o600):
+                    self._secure_lock(self._transaction_lock)
+                    current = self._profiles.get(profile.name)
+                current = _same_credential(
+                    profile,
+                    current,
+                    f"Caller profile '{profile.name}' changed while it was being removed; nothing was removed.",
+                )
+                return self._retire_unlocked(current)
         except Timeout:
             raise AuthorizationError(
                 "oauth_profile_lock_timeout", "Timed out waiting for the OAuth profile lock."
@@ -1082,24 +1153,57 @@ class OAuthProfileSessionService:
         """Revoke the Card at its server, then remove it locally, as one credential-lock operation.
 
         No other operation on this credential (a refresh commit, a reconnect)
-        runs between the revoke and the retire (W464, P2-C2).
+        runs between the revoke and the retire (W464, P2-C2). ``profile`` is
+        the record as the caller read it, before the lock: under the lock the
+        record is read again, and when it is gone or now names another
+        credential (it was forgotten and signed in again under the same name
+        meanwhile) nothing is revoked and nothing is removed
+        (``profile_changed``). Otherwise the record read under the lock is the
+        one revoked and removed, so a refresh commit that changed it in
+        between is no reason to refuse.
         """
 
         self._require_oauth(profile)
         async with self._credential_lock(
             profile.name, profile.credential_ref, operation="disconnect"
         ):
-            await self.revoke(profile)
-            return await self._in_custody(self._retire_unlocked, profile)
+            current = await self._reread_under_credential_lock(profile, operation="disconnect")
+            await self.revoke(current)
+            return await self._in_custody(self._retire_unlocked, current)
+
+    async def _reread_under_credential_lock(
+        self, profile: CallerProfile, *, operation: str
+    ) -> CallerProfile:
+        """The record named like ``profile``, read again; the caller holds its credential lock.
+
+        The store-wide lock is held only for the read. A record that is gone,
+        no longer OAuth or names another credential is refused with
+        ``profile_changed``.
+        """
+
+        async with self._transaction(
+            self._transaction_lock, profile_name=profile.name, operation=operation
+        ):
+            current = self._profiles.get(profile.name)
+        return _same_credential(
+            profile,
+            current,
+            f"Caller profile '{profile.name}' changed while it was being disconnected; "
+            "nothing was revoked or removed.",
+        )
 
     def _retire_unlocked(self, profile: CallerProfile) -> CallerProfile:
-        """Remove OAuth custody and metadata, restoring custody on state failure; the caller holds the lock."""
+        """Remove OAuth custody and metadata, restoring custody on state failure; the caller holds the lock.
+
+        ``profile`` is the record the caller read under that lock, and the
+        record is removed only while it is still exactly that one.
+        """
 
         previous = self._credentials.get(profile.credential_ref)
         if previous is not None:
             self._credentials.remove(profile.credential_ref)
         try:
-            return self._profiles.remove(profile.name)
+            return self._profiles.remove_matching(profile.name, profile)
         except Exception:
             if previous is not None:
                 try:
@@ -1804,6 +1908,8 @@ class OAuthProfileSessionService:
 
 
 __all__ = [
+    "credential_lock_path",
+    "default_credential_lock_dir",
     "OAuthProfileAuthorizationResult",
     "OAuthProfileCredentialStore",
     "OAuthProfileSessionService",

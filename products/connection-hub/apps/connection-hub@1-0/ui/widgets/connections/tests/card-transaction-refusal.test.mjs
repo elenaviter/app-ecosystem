@@ -175,9 +175,11 @@ test('existing 409 conflicts retain their fulfilled response for explicit reconc
   assert.equal(update.store.getState().busy, false)
   const revokeConflict = { ok: false, status: 409, error: 'delegated_card_revision_conflict' }
   const revoke = harness(revokeConflict)
-  assert.deepEqual(await revoke.store.dispatch(revoke.revokeDelegatedAccess(revokeArgs)).unwrap(), revokeConflict)
+  // the answer also names the revision that was sent, so the notice can say which one was refused
+  assert.deepEqual(await revoke.store.dispatch(revoke.revokeDelegatedAccess(revokeArgs)).unwrap(),
+    { ...revokeConflict, sent_card_revision: 7 })
   assertPreserved(revoke.store.getState(), revoke.before)
-  assert.match(revoke.store.getState().error, /confirm again/)
+  assert.match(revoke.store.getState().error, /changed since revision 7\..*confirm again/)
 })
 
 test('the existing save catch retains the draft before any success follow-up', () => {
@@ -196,7 +198,7 @@ test('a refused person removal says where to remove the person and keeps the Car
   const result = await h.store.dispatch(h.revokeDelegatedAccess({ ...revokeArgs, projectPersonControl: person }))
   assert.equal(result.meta.requestStatus, 'rejected')
   assert.equal(result.payload, h.PERSON_REMOVAL_GUIDANCE)
-  assert.match(result.payload, /Remove this person in Project Board/)
+  assert.match(result.payload, /Remove this person in the project, under Team/)
   assert.equal(h.store.getState().error, h.PERSON_REMOVAL_GUIDANCE)
   assertPreserved(h.store.getState(), h.before)
   assert.equal(h.requests.length, 1, 'the write is never retried')

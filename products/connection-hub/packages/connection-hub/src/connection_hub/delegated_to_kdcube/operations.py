@@ -34,8 +34,10 @@ from connection_hub.delegated_to_kdcube.oauth import (
     create_oauth_state,
     state_digest,
 )
+from connection_hub.delegated_to_kdcube.refresh_lock import RefreshLock, default_refresh_lock
 from connection_hub.delegated_to_kdcube.store import (
     DelegatedToKdcubeStore,
+    account_id_for,
     credential_id_for,
 )
 
@@ -526,6 +528,7 @@ class DelegatedToKdcubeOperations:
         state_store: OAuthStateStore,
         state_secret: str,
         client_secret_resolver: Callable[..., Any],
+        refresh_lock: RefreshLock | None = None,
     ) -> dict[str, Any]:
         LOGGER.info(
             "[delegated.oauth] callback begin user=%s state=%s code_present=%s",
@@ -609,25 +612,44 @@ class DelegatedToKdcubeOperations:
             "oauth": True,
             **token,
         }
-        connected = await self.connect_credential(
-            {
-                "provider_id": provider_id,
-                "connector_app_id": connector_app_id,
-                "external_subject": profile.get("external_subject") or profile.get("sub") or profile.get("id"),
-                "email": profile.get("email"),
-                "display_name": profile.get("display_name") or profile.get("name"),
-                "workspace": profile.get("workspace"),
-                "claims": claims,
-                "account_id": account_id,
-                "claims_mode": claims_mode,
-                "credential": credential,
-                "metadata": {
-                    "oauth_source": payload.get("source"),
-                    "oauth_state_id": state_digest(state),
-                    "workspace_label": profile.get("workspace_label"),
-                },
-            }
+        external_subject = profile.get("external_subject") or profile.get("sub") or profile.get("id")
+        replaced_id = account_id or account_id_for(
+            provider_id=provider_id,
+            connector_app_id=connector_app_id,
+            external_subject=as_str(external_subject),
+            workspace=as_str(profile.get("workspace")),
         )
+        # Connecting again replaces the stored token. A provider that can end
+        # access is told to end the replaced one, or a later disconnect,
+        # which knows only the stored token, would leave it working. The
+        # refresh lock is held from the read to the end, so no refresh stores
+        # a newer token in between, which nobody would end.
+        replaced = await self.store.get_account(replaced_id) if adapter.access_settings_url else None
+        credential_id = (replaced.credential_id if replaced is not None else "") or credential_id_for(replaced_id)
+        async with (refresh_lock or default_refresh_lock()).hold(f"{self.store.user_id}:{credential_id}"):
+            replaced_credential = await self.store.get_credential(credential_id) if replaced is not None else {}
+            connected = await self.connect_credential(
+                {
+                    "provider_id": provider_id,
+                    "connector_app_id": connector_app_id,
+                    "external_subject": external_subject,
+                    "email": profile.get("email"),
+                    "display_name": profile.get("display_name") or profile.get("name"),
+                    "workspace": profile.get("workspace"),
+                    "claims": claims,
+                    "account_id": account_id,
+                    "claims_mode": claims_mode,
+                    "credential": credential,
+                    "metadata": {
+                        "oauth_source": payload.get("source"),
+                        "oauth_state_id": state_digest(state),
+                        "workspace_label": profile.get("workspace_label"),
+                    },
+                }
+            )
+            if (connected.get("ok") and as_str(replaced_credential.get("access_token"))
+                    and replaced_credential["access_token"] != access_token):
+                await self._end_access(replaced, replaced_credential, client_secret_resolver=client_secret_resolver)
         stored_account = connected.get("account") if isinstance(connected.get("account"), dict) else {}
         LOGGER.info(
             "[delegated.oauth] consent persisted: account=%s provider=%s connector=%s claims=%s user=%s",
@@ -645,6 +667,83 @@ class DelegatedToKdcubeOperations:
             "account": connected.get("account"),
             "return_hint": as_str(payload.get("return_hint")),
         }
+
+    def _access_adapter(self, account: ConnectedAccount) -> tuple[Any, Any]:
+        """The adapter and connector app of an account; ``(None, None)`` when the configuration has them no more."""
+        provider = self.config.provider(account.provider_id)
+        connector_app = provider.connector_apps.get(account.connector_app_id) if provider is not None else None
+        if connector_app is None:
+            return None, None
+        try:
+            adapter = resolve_adapter(provider.adapter)
+        except KeyError:
+            return None, None
+        return adapter.bind(provider=provider, connector_app=connector_app), connector_app
+
+    def ends_access(self, account: ConnectedAccount) -> bool:
+        """True when this account's provider can be told that the access it gave ends."""
+        adapter, _ = self._access_adapter(account)
+        return bool(adapter is not None and adapter.access_settings_url)
+
+    async def disconnect_ending_access(
+        self,
+        account: ConnectedAccount,
+        *,
+        remove: Callable[[], Any],
+        client_secret_resolver: Callable[..., Any],
+        refresh_lock: RefreshLock,
+    ) -> dict[str, Any]:
+        """``remove`` the account here, then end the access it gave at the provider.
+
+        The connection ends here at once, whatever the provider does; the
+        provider is called once and not again. The refresh lock is held for
+        both, so no refresh takes a new token in between. When the provider
+        does not confirm, the person is told, with its own settings page. A
+        removal that was refused leaves the access as it is; one that is still
+        being finished, or failed on the way, ends it, because nobody here may
+        know of the credential afterwards.
+        """
+        adapter, _ = self._access_adapter(account)
+        credential_id = account.credential_id or credential_id_for(account.account_id)
+        async with refresh_lock.hold(f"{self.store.user_id}:{credential_id}"):
+            credential = await self.store.get_credential(credential_id)
+            try:
+                result = dict(await remove())
+            except Exception:
+                await self._end_access(account, credential, client_secret_resolver=client_secret_resolver)
+                raise
+            if not result.get("removed") and result.get("error") != "card_transaction_pending":
+                return result
+            ended = await self._end_access(account, credential, client_secret_resolver=client_secret_resolver)
+        if ended:
+            return {**result, "provider_access": "ended"}
+        result.update({"provider_access": "not_confirmed", "provider_settings_url": adapter.access_settings_url})
+        if result.get("removed"):
+            label = adapter.label or account.provider_id
+            result["message"] = (f"Disconnected here. {label} did not confirm that the access it gave has ended, "
+                                 f"so it can work for some hours more. End it now in your {label} settings.")
+        return result
+
+    async def _end_access(
+        self, account: ConnectedAccount, credential: dict[str, Any], *, client_secret_resolver: Callable[..., Any]
+    ) -> bool:
+        """True only when the provider confirms; a failure is logged by its kind alone, never with the credential."""
+        ended, reason = False, ""
+        try:
+            adapter, connector_app = self._access_adapter(account)
+            client_secret = await _resolve_client_secret(
+                client_secret_resolver,
+                provider_id=account.provider_id,
+                connector_app_id=account.connector_app_id,
+                connector_app=connector_app,
+            )
+            ended = bool(credential) and await adapter.end_access(
+                credential, client_id=connector_app.client_id, client_secret=client_secret)
+        except Exception as exc:  # noqa: BLE001 - not confirmed; the disconnect goes on
+            reason = type(exc).__name__
+        LOGGER.info("[delegated.ops] provider access end: account=%s provider=%s confirmed=%s reason=%s",
+                    account.account_id, account.provider_id, ended, reason)
+        return ended
 
     async def disconnect(self, *, account_id: str) -> dict[str, Any]:
         removed = await self.store.disconnect_account(account_id)

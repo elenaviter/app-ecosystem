@@ -344,6 +344,48 @@ async def test_request_reports_ingress_rejection_without_waiting_for_outcome() -
 
 
 @pytest.mark.asyncio
+async def test_ingress_rejection_keeps_the_wait_the_server_named() -> None:
+    """W1341: a refusal that says when to come back (the gateway's breaker, a publish limit) keeps that wait, so the
+    caller retries when the server says instead of doubling a backoff past it."""
+
+    socket = _Socket()
+    socket.ack = {
+        "status": "rejected",
+        "accepted": [],
+        "rejected": [
+            {"message_id": "message-1", "error": "data bus publish messages rate exceeded",
+             "error_type": "data_bus_limit", "status": 429, "retry_after": 12}
+        ],
+    }
+    client = await _client(socket)
+
+    with pytest.raises(DataBusIngressRejected) as captured:
+        await client.request(
+            subject="problem_board.command.v1",
+            object_ref="work:worker-stream:abc",
+            payload={},
+            idempotency_key="request-1",
+            message_id="message-1",
+        )
+
+    assert captured.value.details["retry_after_seconds"] == 12.0
+    assert captured.value.details["status"] == 429
+    await client.close()
+
+
+def test_a_connect_refusal_keeps_the_wait_the_server_named() -> None:
+    from app_foundation.data_bus import client as client_module
+
+    breaker = {"error_type": "circuit_breaker", "status": 503, "message": "Service temporarily unavailable",
+               "retry_after": 31}
+    payload = client_module._refusal_payload(breaker)  # noqa: SLF001 - the connect refusal's shape
+    assert payload["code"] == "circuit_breaker" and payload["status"] == 503
+    assert payload["retry_after_seconds"] == 31.0
+    assert "retry_after_seconds" not in client_module._refusal_payload({"error_type": "x", "retry_after": True})  # noqa: SLF001
+    assert client_module._refusal_payload({"data": {"code": "x", "retry_after": "7"}})["retry_after_seconds"] == 7.0  # noqa: SLF001
+
+
+@pytest.mark.asyncio
 async def test_ingress_rejection_exposes_structured_status_to_domain_adapter() -> None:
     socket = _Socket()
     socket.ack = {

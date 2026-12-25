@@ -9,12 +9,12 @@ import { isStaleEditRefusal, STALE_EDIT_REFUSALS } from '../src/features/delegat
 
 const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
 
-test('the four moved-Card refusals make an edit stale', () => {
+test('the five moved-Card refusals make an edit stale', () => {
   for (const error of ['delegated_access_precondition_failed', 'delegated_card_save_conflict',
-    'delegated_card_revision_conflict', 'consent_catalog_changed']) {
+    'delegated_card_revision_conflict', 'consent_catalog_changed', 'descriptor_control_changed']) {
     assert.equal(isStaleEditRefusal({ status: 409, error }), true, error)
   }
-  assert.equal(STALE_EDIT_REFUSALS.size, 4)
+  assert.equal(STALE_EDIT_REFUSALS.size, 5)
 })
 
 test('any other refusal is shown as itself and never marks the edit stale', () => {
@@ -29,6 +29,6 @@ test('any other refusal is shown as itself and never marks the edit stale', () =
   // W587 C: only a restarting board gets its own words; every other refusal is shown as itself.
   // W755: a missing Once/Every-time choice for an added operation gets its own words too.
   // W872: an earlier undecided policy change names the operations it holds.
-  assert.match(save, /return;\s+\}\s+setEditActionError\(isBoardRestarting\(updated\?\.error\)\s+\? `Save was not applied: \$\{BOARD_RESTARTING_MESSAGE\} Your draft is kept\.`\s+: updated\?\.error === 'invocation_mode_required'\s+\? 'Save was not applied: choose Once or Every time for each operation you added\. Your draft is kept\.'\s+: String\(updated\?\.error \|\| ''\)\.includes\('invocation_policy_earlier_change_undecided'\)\s+\? undecidedPolicyMessage\(editHeldModeChanges\(item\)\.map\(\(\{ operation \}\) => operation\)\)\s+: updated\?\.message \|\| `Save was not applied: \$\{updated\?\.error \|\| 'request refused'\}`\);/)
+  assert.match(save, /return;\s+\}\s+setEditActionError\(isProjectHostRestarting\(updated\?\.error\)\s+\? `Save was not applied: \$\{PROJECT_RESTARTING_MESSAGE\} Your draft is kept\.`\s+: updated\?\.error === 'invocation_mode_required'\s+\? 'Save was not applied: choose Once or Every time for each operation you added\. Your draft is kept\.'\s+: String\(updated\?\.error \|\| ''\)\.includes\('invocation_policy_earlier_change_undecided'\)\s+\? undecidedPolicyMessage\(editHeldModeChanges\(item\)\.map\(\(\{ operation \}\) => operation\)\)\s+: updated\?\.message \|\| `Save was not applied: \$\{updated\?\.error \|\| 'request refused'\}`\);/)
   assert.doesNotMatch(panel, /if \(updated\?\.status === 409\) \{/)
 })

@@ -243,6 +243,21 @@ Hub refuses never reaches the server.
 Each layer can only remove. Nothing in a lower layer widens what a higher
 one allowed.
 
+A connector is a user-owned resource: the application's descriptor Control
+bounds application capability, never a connector, and the "My MCP connectors"
+container is never Card authority
+([Two classes of authority](package/delegated-cards.md#two-classes-of-authority)).
+
+The Card editor reads this from the agent's linked Control: on a descriptor
+chain the Hub reports `external_mcp_family` (`on` or `off`) as the descriptor's
+`user_external_mcp` family decides the Card's own connectors, computed as
+composition admits them (`controls.effective.descriptor_family_switch`), so a
+connector's tools are not shown as inactive because the Control's grant list
+never names them. Because the slice guard never narrows a family resource by
+the Card's defaults, a new conversation gets every connector the Card grants,
+and the editor seeds the user's connectors from the Card's grants, not from its
+defaults.
+
 ### 3.3 The fields of one family
 
 Each entry of `delegated_resource_families` is one family. An agent may list
@@ -365,7 +380,25 @@ invalidates the whole list), or no `user_external_mcp` entry, keeps every
 project's switch closed. The declaration is read with the rest
 of the descriptor for each request and handed to each composition as an
 immutable value, so one deployment's declaration never applies to another's
-request. Over a limit, the decision refuses
+request.
+
+**Whose Controls are a project's.** `project_reference_prefix`, beside the
+families, says how the references of your project host's projects begin, for
+example `urn:my-host:project:`. The switch then decides on those chains only,
+and another application's Control folds like any other resource.
+
+- **Empty or not a text:** every application's Control is read as a project's
+  own. Its switch decides: connectors pass where somebody turned it on, and on
+  no other.
+- **A prefix that matches none of your projects:** their Controls fold like any
+  other. A switch that is on then lets no connector pass, and a connector that
+  the Control itself lists folds in if the switch was never set. Check the
+  prefix against a real reference before you save it.
+- **A switch that says off is always obeyed,** whatever the prefix is. On a
+  Control the prefix doesn't match, it closes both kinds of connectors (MCP and
+  A2A).
+
+Over a limit, the decision refuses
 `project_resource_family_resource_limit` or
 `project_resource_family_tool_limit`; it never truncates.
 

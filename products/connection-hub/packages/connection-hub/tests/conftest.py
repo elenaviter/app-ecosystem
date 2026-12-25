@@ -21,8 +21,10 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import os
 import uuid
+from functools import partial
 
 import pytest
 
@@ -46,6 +48,22 @@ collect_ignore = [
     )
     if not available
 ]
+
+
+async def _json_codecs(connection):
+    for name in ("json", "jsonb"):
+        await connection.set_type_codec(name, encoder=json.dumps, decoder=json.loads, schema="pg_catalog")
+
+
+@pytest.fixture(params=["plain", "json-codec"])
+def create_pool(request):
+    """asyncpg's pool, plain and as a hosting application makes it: with a codec that encodes JSON by itself.
+
+    A store that hands such a pool ready JSON text as jsonb stores one JSON string, and its queries into it find nothing.
+    """
+    asyncpg = pytest.importorskip("asyncpg")
+    return partial(asyncpg.create_pool, init=_json_codecs if request.param == "json-codec" else None)
+
 
 _R_MODE = os.environ.get("W661_CARD_LOCK_R_MODE") == "1" and bool(os.environ.get("W661_TEST_REDIS_URL"))
 _PG_MODE = os.environ.get("W661_BCORE_PG_MODE") == "1" and bool(os.environ.get("W661_TEST_PG_DSN"))

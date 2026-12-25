@@ -25,6 +25,7 @@ import re
 import time
 from typing import Any, Mapping, Protocol
 
+from connection_hub.concurrency import bounded_gather
 from connection_hub.delegated_credentials.cache_settings import (
     DelegatedCacheSettings,
 )
@@ -41,6 +42,7 @@ from connection_hub.delegated_credentials.cards.credential_handles import (
 )
 from connection_hub.delegated_credentials.cards.model import (
     CARD_STATE_ACTIVE,
+    CARD_STATE_REVOKED,
     CardAuthority,
     CardCredentialHandles,
     CardCurrentPointer,
@@ -103,6 +105,8 @@ class CardPersistence(Protocol):
     ) -> list[CardAuthority]: ...
 
     async def load_current(self, access_id: str, *, subject_hash: str) -> LoadedCard | None: ...
+
+    async def current_revision_time(self, access_id: str, *, subject_hash: str) -> str: ...
 
     async def list_current(self, *, subject_hash: str) -> list[CardAuthority]: ...
 
@@ -337,12 +341,20 @@ class DurableCardPersistence:
             raise CardUnavailable("credential_handles_unreadable") from exc
         return authority, handles
 
+    async def current_revision_time(self, access_id: str, *, subject_hash: str) -> str:
+        """When the current revision was written (UTC ISO text), or "" when there is none."""
+        try:
+            current = await self._store.read_current_authority(subject_hash=subject_hash, access_id=access_id)
+        except Exception as exc:
+            raise CardUnavailable("durable_card_unreadable") from exc
+        return str(current[0].updated_at or "") if current is not None else ""
+
     async def list_current(self, *, subject_hash: str) -> list[CardAuthority]:
         """Every card the grantor still owns: active and expired, revoked
         excluded. Durable membership decides, as for list_active."""
         return [
             authority
-            for authority in await self.list_all_current(subject_hash=subject_hash)
+            for authority in await self._list_owner_cards(subject_hash=subject_hash, revoked=False)
             if authority.state == CARD_STATE_ACTIVE
         ]
 
@@ -353,6 +365,9 @@ class DurableCardPersistence:
         renewed consent must find the tuple stored on a revoked Card instead of
         creating a second Card at the new canonical id.
         """
+        return await self._list_owner_cards(subject_hash=subject_hash, revoked=True)
+
+    async def _list_owner_cards(self, *, subject_hash: str, revoked: bool) -> list[CardAuthority]:
         try:
             durable_ids = await self._store.list_card_ids(subject_hash=subject_hash)
         except Exception as exc:
@@ -363,15 +378,36 @@ class DurableCardPersistence:
         # A Card inside a Card transaction (another refresh rotating it) lists as its last committed
         # revision: its identity fields never change in a transaction, so this listing need not wait for
         # the coordinator's decision or the transaction's effects. Its own use still waits for them.
-        found: list[CardAuthority] = []
-        for access_id in durable_ids:
+        # The pointers come first, together: each says whether its Card is revoked, and a person who worked with
+        # many agents has more revoked Cards than live ones. Without ``revoked`` those are never opened.
+        # Each remaining Card's current revision is its own few reads; read the Cards together, a few at a
+        # time, in listing order. One unreadable Card still makes the whole listing unavailable.
+        read_pointers = getattr(self._store, "read_listed_pointers", None)
+        pointers: dict[str, CardCurrentPointer | None] | None = None
+        if callable(read_pointers):
             try:
-                current = await self._store.read_current_authority(
-                    subject_hash=subject_hash, access_id=access_id, consult_decision=False
+                pointers = await read_pointers(subject_hash=subject_hash, access_ids=durable_ids)
+            except Exception as exc:
+                _log.warning("Card listing could not read a Card (reason=%s)", _failure_reason(exc))
+                raise CardUnavailable("durable_card_unreadable") from exc
+            durable_ids = [
+                access_id for access_id in durable_ids
+                if (pointer := pointers[access_id]) is not None
+                and (revoked or pointer.state != CARD_STATE_REVOKED)
+            ]
+
+        async def read_one(access_id: str) -> tuple[CardCurrentPointer, CardAuthority] | None:
+            known = {"pointer": pointers[access_id]} if pointers is not None else {}
+            try:
+                return await self._store.read_current_authority(
+                    subject_hash=subject_hash, access_id=access_id, consult_decision=False, **known
                 )
             except Exception as exc:
                 _log.warning("Card listing could not read a Card (reason=%s)", _failure_reason(exc))
                 raise CardUnavailable("durable_card_unreadable") from exc
+
+        found: list[CardAuthority] = []
+        for current in await bounded_gather([read_one(access_id) for access_id in durable_ids]):
             if current is None:
                 continue
             _, authority = current
@@ -379,6 +415,23 @@ class DurableCardPersistence:
                 continue
             found.append(authority)
         return found
+
+    async def read_listed(self, access_id: str, *, subject_hash: str) -> CardAuthority | None:
+        """One Card exactly as ``list_all_current`` lists it, without reading the owner's other Cards.
+
+        Any state, revoked included; no credential handles; a Card inside a Card transaction reads as its last
+        committed revision. ``None`` when this owner has no such Card.
+        """
+        try:
+            current = await self._store.read_current_authority(
+                subject_hash=subject_hash, access_id=access_id, consult_decision=False
+            )
+        except Exception as exc:
+            _log.warning("Card identity could not read its Card (reason=%s)", _failure_reason(exc))
+            raise CardUnavailable("durable_card_unreadable") from exc
+        if current is None or subject_hash_for(current[1].grantor_subject) != str(subject_hash):
+            return None
+        return current[1]
 
     async def load_initial(
         self, access_id: str, *, subject_hash: str

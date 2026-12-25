@@ -233,6 +233,84 @@ scope, no event is authored (logged as
 `sdk_completion_without_account_scope`): a scope-blind match would close a
 demand whose account is still unbound. The approval itself still commits.
 
+#### More access in the same consent
+
+Under the request, a closed section **Give this agent more access (optional)**
+offers everything the agent's Control allows, not only what was asked:
+
+- the named-service operations of every catalog resource, one group per
+  service (namespace);
+- its permissions (claims), one group per service prefix (`slack`, `docs`);
+- its tools;
+- every connected account's provider permissions, one group per provider.
+
+Every group opens on its own; its head shows how many entries are requested,
+selected, can be added and are already on the Card. **All** and **None** on a
+group select or clear its addable entries only: never what the Card holds,
+what the Control does not allow, or what the agent asked for. What the agent
+asked for also appears in its group, selected, fixed and marked
+**requested**.
+
+The selection rules:
+
+- nothing beyond the request is preselected;
+- entries the Card holds are shown ticked and cannot be changed;
+- entries outside the Control are shown disabled with the reason and are
+  never sent.
+
+The review only adds to the Card. Removing access is done in the Card's own
+Edit (`replace`).
+
+The agent's request is answered first. What the agent asked for (its service
+operation or tool) is shown selected and cannot be removed in the review.
+While an account the request asks for is not chosen, or an asked once/always
+choice is not made, **Approve on this Card** stays disabled, whatever else is
+selected: the extras are saved only together with the answered request. When
+the Card already holds everything asked for, the review says so and only the
+extras remain to approve.
+
+An operation added here may need a provider permission on an account (for
+example `sheets:write` for a spreadsheet write). Until such a permission is
+bound on an account in this review, the review names it with the operations
+that need it and **Approve on this Card** stays disabled; Connection Hub would
+refuse the operation otherwise.
+
+An operation brings the door grants it needs. Provider permissions that the
+Card's held or selected operations need are marked **needed** on each account
+that can hold them; they are never ticked for the owner.
+
+One **Approve on this Card** sends one `delegated_agent_grant_create`: the
+request's own grant, carrying the Card-wide `account_scope` and whatever was
+added on the requested resource (a focused once/always grant keeps its policy
+on exactly that operation), and every further resource the selection touches
+as `extras`. Connection Hub writes all of it in one Card transaction, at the
+revision the review shows, so either everything commits or nothing does.
+
+A refusal changes nothing and is shown. When the Control refused an extra
+(it narrowed meanwhile), the review names it and offers **Approve without what
+the Control does not allow**, which sends the same approval without those
+entries, from the Card revision the refusal reported. The agent's own request
+is never dropped this way.
+
+A provider permission that this consent needs and no connected account holds
+gets a button: one the request itself asks for, or one an operation selected
+here needs. What the Card already held before this consent is not offered
+there.
+
+- Once the request is answered, the button is **Save and request in
+  <provider>** (**Save and connect a <provider> account** when none is
+  connected). It first saves the answered request and everything selected that
+  does not depend on the permission being requested, as Approve does, and
+  only then opens that provider's consent on the Accounts tab with the agent
+  hand-off (`agent_client_id`, `agent_resource`). Operations that need that
+  permission are chosen again after the provider grants it. A refused save
+  stays on the review.
+- While the request cannot be answered (no account can do what it asks), the
+  button only opens the provider (**Request in <provider>**, **Connect a
+  <provider> account**) and saves nothing. After the provider approves, **Continue -
+grant it to <agent>** returns to this review for the new permission. Nothing
+selected is held in the browser across that step: it is already on the Card.
+
 ## Delegated automation and provider-backed named services
 
 The generic named-services MCP resource has two authorization layers and may
@@ -277,6 +355,49 @@ flat or operation-specific claim structure. This is presentation and consent
 guidance only: provider discovery metadata and provider credentials are never
 copied into the automation grant. The provider resolves the grantor's connected
 account at call time.
+
+## Project agent launch consent
+
+A Project Board administrator selects their own account in Project Settings
+and opens Manage launch consent in Connection Hub. The form grants the
+project's current coordinator permission for the machines, runtime accounts,
+and actions the person chooses. Set the maximum number of concurrent agents
+and, optionally, when the consent expires.
+
+**Hand over the coordinator role** lets the coordinator make another of the
+person's agents coordinator. It is off until the person ticks it, and a consent
+saved before this option existed does not include it. The form shows it only
+when the project host answers `may_hand_over: true` for this person, and
+Connection Hub refuses to save it otherwise
+(`agent_launch_consent_hand_over_not_allowed`).
+It goes with at least one launch action. The choice is stored in its own
+column, not in the scope, so an earlier version of Connection Hub still reads
+every consent and only leaves this action off.
+
+Connection Hub records a new consent version on each save or revoke. The
+project host asks for a decision for a specific machine, runtime account, and
+action. Connection Hub checks the latest consent and the owner's live project
+Cards. The coordinator uses its own Card.
+
+**The consent stands until the person withdraws it or it expires.** It covers
+what they approved, as the catalog version they approved it under described it.
+When the catalog changes later, a start goes on and nobody is asked again:
+
+| What changed since the approval | What the new Card gets |
+| --- | --- |
+| Only wording or grouping | everything that was approved |
+| An operation or grant was added to the profile | everything that was approved; the new one is left out |
+| One was removed | the rest |
+| One is defined differently: it needs a grant nobody approved, or its grant means something else now | the rest |
+
+Connection Hub names the approved rights that still stand, and the platform
+keeps the new Card within them. The start is refused with
+`consent_catalog_changed`, naming the change, when the saved catalog version
+can't be read back, when nothing of the approval is left, when the terms of the
+whole resource changed (`entry_bound`, `admin_only`, `identity_scope` and every
+field that isn't compared right by right), or when the platform under the app
+is an older one that can't keep a Card within a limit. A person who saves the
+consent again approves the profile as it is then.
 
 ## Surfaces
 
@@ -345,8 +466,8 @@ account at call time.
   shows neither that the Card is missing nor that it exists. Every other
   failure keeps "does not exist or is not visible to this account" with
   Connection Hub's reason. The widget does not retry on its own. What the
-  board side costs is in the [Project Board
-  architecture](../../../../products/project-board/docs/architecture.md).
+  board side costs is in the Project Board client's own architecture
+  documentation.
 - **A provider sign-in tab opens inside the click (W435).** Every Connect asks
   Connection Hub to start the sign-in (a one-time token, then the start call)
   before it knows the provider's address. Safari blocks a window opened after
@@ -383,8 +504,8 @@ account at call time.
     (`control_card_update`, `delegated_access_update`, applying a profile or
     adding operations) a W260 project Control Card (`issuer_kind` `project`,
     stored under its creator) is refused with 409
-    `card_transactions_direct_write_refused` ("This project's Control Card is
-    changed through its project: open it from the project in Problem Board.")
+    `card_transactions_direct_write_refused` ("This Control Card belongs to
+    a project. Open the project and change it there.")
     and nothing changes, so every change is one the project allowed and is
     bounded by what the acting person may delegate. Only the creation's own
     first selection (`control_card_create` with `initial_profile`, while the

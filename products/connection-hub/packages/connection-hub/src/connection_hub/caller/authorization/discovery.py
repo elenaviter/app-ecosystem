@@ -21,6 +21,7 @@ from connection_hub.caller.authorization.models import (
 )
 from connection_hub.caller.authorization import request_records
 from connection_hub.caller.authorization.client_pool import oauth_http_client
+from connection_hub.caller.authorization.sign_in_wait import AWAY_STATUSES, server_away
 from connection_hub.caller.errors import AuthorizationError
 
 MAX_OAUTH_RESPONSE_BYTES = 1024 * 1024
@@ -541,6 +542,7 @@ class OAuthDiscovery:
             expected_resource=expected_resource,
         )
         server_payload: Mapping[str, Any] | None = None
+        away: AuthorizationError | None = None
         for candidate in authorization_server_metadata_urls(
             resource.authorization_server
         ):
@@ -553,7 +555,11 @@ class OAuthDiscovery:
                 # it into "unavailable" would lose the Retry-After it carries.
                 if _rate_limited(exc):
                     raise
+                if away is None and getattr(exc, "status", None) in AWAY_STATUSES:
+                    away = exc
                 continue
+        if server_payload is None and away is not None:
+            raise away   # a server that restarts, not one without metadata
         if server_payload is None:
             raise AuthorizationError(
                 "oauth_server_metadata_unavailable",
@@ -678,6 +684,13 @@ class McpOAuthEndpointDiscovery:
             }
             raise unreachable from None
         _record_probe(request_id, probe_started, response.status_code, "ok", probe_phases)
+        if response.status_code in AWAY_STATUSES:
+            raise server_away(
+                response.status_code,
+                _retry_after_seconds(response.headers, bytes(body)),
+                {"phase": "mcp_probe", "method": "POST", "url": _safe_request_url(target, failure_code=""),
+                 "request_id": request_id},
+            )
         if response.status_code != 401:
             raise AuthorizationError(
                 "oauth_challenge_not_advertised",

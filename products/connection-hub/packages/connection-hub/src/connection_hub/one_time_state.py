@@ -21,6 +21,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any, Mapping, Protocol
+from connection_hub.redis_epoch import execute_epoch_transaction, redis_run_id
+
 
 
 ONE_TIME_POINTER_SCHEMA = "connection_hub.one_time_state.pointer.v1"
@@ -117,8 +119,7 @@ class RedisRunBoundPointerStore:
         return f"{self._prefix}:{normalized}"
 
     async def _run_id(self) -> str:
-        info = await self._redis.info("server")
-        run_id = str((info or {}).get("run_id") or "").strip()
+        run_id = await redis_run_id(self._redis)
         if not run_id:
             raise OneTimeStateError("one_time_state_redis_run_id_unavailable")
         return run_id
@@ -144,13 +145,11 @@ class RedisRunBoundPointerStore:
         """Atomically read the live run, read the pointer, and consume it."""
 
         pipeline = self._redis.pipeline(transaction=True)
-        pipeline.info("server")
         pipeline.get(self.key(digest))
         pipeline.delete(self.key(digest))
-        info, raw, _deleted = await pipeline.execute()
+        run_id, (raw, _deleted) = await execute_epoch_transaction(pipeline)
         if raw is None:
             return None
-        run_id = str((info or {}).get("run_id") or "").strip()
         if not run_id:
             raise OneTimeStateError("one_time_state_redis_run_id_unavailable")
         record = _json_mapping(raw, reason="one_time_state_pointer_invalid")
