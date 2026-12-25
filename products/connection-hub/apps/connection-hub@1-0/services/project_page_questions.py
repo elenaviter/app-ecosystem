@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Elena Viter
+
 """A page of an application's project shows something from an account the project may use. Reading only.
 
 A person opens the page; there is no agent and no Card. So the application is asked, signed, at each opening: is this
