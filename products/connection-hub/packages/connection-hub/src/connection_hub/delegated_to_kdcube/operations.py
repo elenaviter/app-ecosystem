@@ -103,6 +103,15 @@ async def _resolve_client_secret(
 LOGGER = logging.getLogger("kdcube.connections.delegated_to_kdcube")
 
 
+class NothingGranted(ValueError):
+    """The person finished the sign-in and allowed none of the requested claims."""
+
+    def __init__(self, provider_label: str, left_out: list[str]) -> None:
+        super().__init__("nothing_granted")
+        self.provider_label = provider_label
+        self.left_out = left_out
+
+
 class DelegatedToKdcubeOperations:
     """Operation facade used by Connection Hub routes and tests."""
 
@@ -580,8 +589,8 @@ class DelegatedToKdcubeOperations:
         # Google returns the ACTUALLY-granted scopes in the token response's
         # `scope`. It can be narrower than requested (granular consent, or a
         # scope not registered on the OAuth consent screen), which is exactly
-        # how "insufficient authentication scopes" happens at call time while
-        # the account still shows the claim. Log requested-vs-granted verbatim.
+        # how "insufficient authentication scopes" happens at call time. Only
+        # the claims it covers are kept, below. Log requested-vs-granted verbatim.
         LOGGER.info(
             "[delegated.oauth] token exchanged user=%s provider=%s connector=%s has_access_token=%s has_refresh_token=%s expires_in=%s granted_scope=[%s] requested_claims=[%s] state=%s",
             user_id,
@@ -607,7 +616,15 @@ class DelegatedToKdcubeOperations:
             bool(profile.get("display_name") or profile.get("name") or profile.get("email")),
             state_digest(state),
         )
-        claims = tuple(as_str_list(payload.get("claims")))
+        requested = as_str_list(payload.get("claims"))
+        claims = tuple(adapter.granted_claims(requested, provider.claims, token.get("scope")))
+        left_out = [
+            provider.claims[claim].label or claim
+            for claim in requested if claim not in claims and claim in provider.claims
+        ]
+        if requested and not claims:
+            # Nothing is stored, and an account that is connected already stays as it is.
+            raise NothingGranted(adapter.label or provider_id, left_out)
         credential = {
             "oauth": True,
             **token,
@@ -665,6 +682,8 @@ class DelegatedToKdcubeOperations:
             "connector_app_id": connector_app_id,
             "user_id": user_id,
             "account": connected.get("account"),
+            "provider_label": adapter.label or provider_id,
+            "left_out": left_out,
             "return_hint": as_str(payload.get("return_hint")),
         }
 

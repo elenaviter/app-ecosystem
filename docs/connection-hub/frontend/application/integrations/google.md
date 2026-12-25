@@ -88,6 +88,11 @@ external users, which additionally requires Google's consent-screen declaration
 and verification for restricted scopes such as `drive`/`drive.readonly` — out of
 scope for this deployment.)
 
+**A person can allow some of the requested scopes and leave others out.** Connection Hub reads the `scope` of the token
+answer and keeps only the claims whose scopes were all allowed; the page after the sign-in names the others. When none was
+allowed, no account is made and an existing one isn't changed. The same holds for every OAuth provider whose answer names
+its scopes; without `scope` in the answer the requested claims are kept.
+
 **Docs scopes** the `docs:read`/`docs:write`/`docs:comment` claims request
 (reference — these live in the connector config, not the console):
 
