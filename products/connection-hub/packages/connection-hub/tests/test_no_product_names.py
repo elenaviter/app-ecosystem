@@ -27,7 +27,7 @@ APP_NAMES = re.compile(r"problem[ _.-]?board|project[ _.-]?board", re.I)
 PRODUCT_WORDS = re.compile(APP_NAMES.pattern + r"|(?<![a-z_])coordinator(?![a-z])|\bwork:[a-z]", re.I)
 
 KNOWN: dict[str, int] = {
-    f"{APP}/services/agent_launch_consent.py": 3,
+    f"{APP}/services/agent_launch_consent.py": 2,
     f"{UI}/AgentLaunchConsentPage.tsx": 15,
     f"{UI}/DelegatedAccessPanel.tsx": 2,
     f"{UI}/cardLabels.ts": 3,

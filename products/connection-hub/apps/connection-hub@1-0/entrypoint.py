@@ -279,8 +279,9 @@ from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
 from .services.durable_authority import ConnectionHubDurableAuthority
 from .services.agent_launch_consent import (
     ROTATE_SHARED, OwnerCardsUnavailable, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
-    launch_consent_store, launch_profile_change, launch_profile_within,
+    launch_consent_store, launch_profile_change, launch_profile_whole, launch_profile_within,
 )
+from .services import person_device_approval
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -4294,7 +4295,7 @@ def _succeeding_device_approval(entrypoint: Any) -> Any:
         return None
     if card_succession_store is None or not ROTATE_SHARED or getattr(entrypoint, "pg_pool", None) is None:
         return None
-    return getattr(routes, "approve_succeeding_device", None)
+    return getattr(routes, "approve_device_for_person", None) or getattr(routes, "approve_succeeding_device", None)
 
 
 @bundle_entrypoint(
@@ -5430,13 +5431,14 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return {"ok": False, "error": "agent_launch_consent_requires_person", "status": 403}
 
         async def approval_profile(resource: str) -> dict[str, Any]:
-            from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.routes import (
-                prepare_board_launch_profile,
-            )
+            from .services.project_membership import project_membership_config
+
             if request is None:
                 return {"ok": False, "error": "agent_launch_approval_profile_unavailable", "status": 503}
             await _bind_delegated_client_request_config(self, request)
-            return await prepare_board_launch_profile(request, owner=_platform_user_payload(self), resource=resource)
+            return await person_device_approval.prepare(
+                request, owner=_platform_user_payload(self), resource=resource,
+                application=project_membership_config(self).provider_bundle_id)
 
         return await agent_launch_consent(
             self, _payload(data, **kwargs), owner=owner, tenant_project=_runtime_tenant_project(self),
@@ -5532,6 +5534,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         goes on too, with ``within``, the approved rights that still stand; what is new is left out. It is refused,
         naming the change, only when the saved version is gone, when nothing that was approved can be told to stand, or
         when the platform under this app cannot keep a Card within a limit.
+
+        The platform's general approval always gets ``within``: without a change it is the whole approved profile.
         """
         import inspect
 
@@ -5542,28 +5546,38 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             delegated_serving_resolvers,
         )
 
+        # The general call always takes a limit: without a change it is the whole of what was approved.
+        general = person_device_approval.general_calls() is not None
+        unavailable = {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
+        name = str(profile.get("profile") or person_device_approval.EARLIER_PROFILE)
         saved = str(profile.get("catalog_version") or "")
         resolvers = delegated_serving_resolvers(request)
         if not saved or resolvers is None:
-            return {"ok": True, "catalog_version": saved}
+            return unavailable if general else {"ok": True, "catalog_version": saved}
         try:
             active = await resolvers.catalog.resolve_active()
-            if not active or not getattr(active, "version", "") or active.version == saved:
-                return {"ok": True, "catalog_version": saved}
+            if not active or not getattr(active, "version", ""):
+                return unavailable if general else {"ok": True, "catalog_version": saved}
+            if active.version == saved:
+                if not general:
+                    return {"ok": True, "catalog_version": saved}
+                return self._whole_launch_profile(active, profile, resource, name)
             baseline = await resolvers.catalog.resolve_version(saved)
         except Exception:  # noqa: BLE001 - an unreadable catalog decides nothing; the approve is not made
             LOGGER.warning("W2478 launch consent catalog unreadable saved=%s", saved, exc_info=True)
-            return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
+            return unavailable
         change = launch_profile_change(
             saved=getattr(baseline, "connections", None) if baseline is not None else None,
             active=getattr(active, "connections", None), resource=resource, permissions=profile.get("permissions"),
+            profile=name,
         )
         if change:
             within = launch_profile_within(
                 saved=getattr(baseline, "connections", None) if baseline is not None else None,
                 active=getattr(active, "connections", None), resource=resource, permissions=profile.get("permissions"),
+                profile=name,
             )
-            keeps_within = "within" in inspect.signature(approve_board_launch_device).parameters
+            keeps_within = general or "within" in inspect.signature(approve_board_launch_device).parameters
             LOGGER.info("launch consent catalog changed saved=%s active=%s kept=%s change=%s", saved, active.version,
                         within is not None and keeps_within, json.dumps(change, sort_keys=True))
             if within is not None and keeps_within:
@@ -5572,7 +5586,17 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     "saved_catalog_version": saved, "active_catalog_version": active.version}
         LOGGER.info("W2478 launch consent kept across a wording-only catalog change saved=%s active=%s",
                     saved, active.version)
+        if general:
+            return self._whole_launch_profile(active, profile, resource, name)
         return {"ok": True, "catalog_version": str(active.version)}
+
+    @staticmethod
+    def _whole_launch_profile(active: Any, profile: Mapping[str, Any], resource: str, name: str) -> Dict[str, Any]:
+        within = launch_profile_whole(active=getattr(active, "connections", None), resource=resource,
+                                      permissions=profile.get("permissions"), profile=name)
+        if within is None:
+            return {"ok": False, "error": "board_launch_worker_profile_unavailable", "status": 409}
+        return {"ok": True, "catalog_version": str(active.version), "within": within}
 
     @api(method="POST", alias="project_agent_launch_approve", route="operations")
     async def project_agent_launch_approve(
@@ -5581,7 +5605,6 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         """Decide the new agent's exact machine-attested device request."""
         from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.routes import (
             approve_board_launch_device,
-            prepare_board_launch_profile,
         )
         from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import current_peer_caller_bundle_id
         from .services.project_membership import project_membership_config
@@ -5606,7 +5629,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
         await _bind_delegated_client_request_config(self, request)
         await self._bind_launch_serving_resolvers(request)
-        succeeds, approve = payload.get("succeeds"), approve_board_launch_device
+        general = person_device_approval.general_calls()
+        succeeds, approve, succession = payload.get("succeeds"), approve_board_launch_device, None
         if succeeds is not None:
             # The new agent takes over from another of the same person in this project: its Card is no wider than that
             # one's, and the person allowed this act by its own name.
@@ -5617,8 +5641,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             if (payload.get("delegated") is not True or not isinstance(succeeds, Mapping) or set(succeeds) != set(names)
                     or any(not isinstance(succeeds[name], str) or not 0 < len(succeeds[name]) <= 256 for name in names)):
                 return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
-            approve = functools.partial(
-                approve, **succeeds, claims=card_succession_store(self, *_runtime_tenant_project(self)))
+            claims = card_succession_store(self, *_runtime_tenant_project(self))
+            if general is not None:
+                succession = person_device_approval.CardSuccession(
+                    request=request, claims=claims, access=await _automation_access_service(self, request),
+                    owner=payload["owner_subject"], launch=payload, **succeeds)
+            else:
+                approve = functools.partial(approve, **succeeds, claims=claims)
         owner, resource = payload["owner_subject"], payload["resource"]
         principal_ref = payload.get("actor_principal")
         if payload.get("delegated") is True:
@@ -5633,6 +5662,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 return grant
             profile = grant.get("approval_profile")
             if not isinstance(profile, Mapping) or profile.get("resource") != resource:
+                return {"ok": False, "error": "agent_launch_approval_requires_updated_consent", "status": 409}
+            if general is not None and person_device_approval.kept_terms(profile) is None:
                 return {"ok": False, "error": "agent_launch_approval_requires_updated_consent", "status": 409}
             # The stored grant contains only the catalog-pinned worker grants the
             # person selected. The live owner Cards and launch grant stood above.
@@ -5655,17 +5686,36 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             if not held:
                 return {"ok": False, "error": "agent_launch_consent_owner_card_required", "status": 403}
             principal = _platform_user_payload(self)
-            profile = await prepare_board_launch_profile(request, owner=principal, resource=resource)
+            profile = await person_device_approval.prepare(
+                request, owner=principal, application=provider.provider_bundle_id, resource=resource)
             if profile.get("ok") is not True:
                 return profile
             grant_version, limit = "", {}
-        response = await approve(
-            request, owner=principal, board_bundle=provider.provider_bundle_id, resource=resource,
-            catalog_version=str(profile.get("catalog_version") or ""),
-            actor_principal=principal_ref, grant_version=grant_version, **limit,
-            **{key: payload[key] for key in fields if key not in ("owner_subject", "resource")},
-        )
+            if general is not None:
+                current = await self._launch_consent_catalog(request, profile, resource)
+                if current.get("ok") is not True:
+                    return current
+                limit = {"within": current["within"]}
+        if general is not None:
+            name, match = person_device_approval.kept_terms(profile)
+            response = await general[1](
+                request, owner=principal, application=provider.provider_bundle_id, resource=resource, profile=name,
+                facts={key: payload[key] for key in person_device_approval.DEVICE_FACTS},
+                limited_to=person_device_approval.limited_to(match, payload),
+                receipt_facts=(payload["project_ref"], payload["run_request_id"]), user_code=payload["user_code"],
+                catalog_version=str(profile["catalog_version"]), actor_principal=principal_ref, grant_version=grant_version,
+                succession=succession, **limit,
+            )
+        else:
+            response = await approve(
+                request, owner=principal, board_bundle=provider.provider_bundle_id, resource=resource,
+                catalog_version=str(profile.get("catalog_version") or ""),
+                actor_principal=principal_ref, grant_version=grant_version, **limit,
+                **{key: payload[key] for key in fields if key not in ("owner_subject", "resource")},
+            )
         result = json.loads(response.body)
+        if result.get("ok") is not True and general is not None:
+            return person_device_approval.present_refusal(result, response.status_code)
         if result.get("ok") is not True:
             return {"ok": False, "error": result.get("error") or "agent_launch_approval_unavailable",
                     "status": response.status_code}
