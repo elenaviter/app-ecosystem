@@ -257,6 +257,7 @@ def test_a_refused_key_is_renewed_once_and_decided_again(world):
     (404, "notFound", "document_not_found"), (403, "forbidden", "document_not_allowed"),
     (403, "insufficientPermissions", "lender_must_allow_at_the_provider"),
     (403, "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "lender_must_allow_at_the_provider"),
+    (403, "SERVICE_DISABLED", "document_service_off"), (403, "accessNotConfigured", "document_service_off"),
     (400, "failedPrecondition", "document_not_allowed"), (403, "userRateLimitExceeded", "document_not_readable_now"),
     (500, "x", "document_not_readable_now"), (302, "x", "document_not_readable_now")])
 def test_googles_no_gets_our_own_word(world, status, reason, said):

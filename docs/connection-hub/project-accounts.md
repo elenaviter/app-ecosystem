@@ -43,6 +43,9 @@ The delegated gateway lists two tools for the Card of an agent in a project, bes
 The document comes from Google's Docs service, so nothing but Google documents opens. The text has every tab, tables as
 one line for each row, footnotes, and a word where a picture or a formula stands; headers, footers and comments aren't read.
 
+Google's Docs API must be enabled for the Google project of the connector app; else each reading ends with
+`document_service_off`.
+
 **The right at Google is `docs:open`:** documents by their link, not the whole Drive. The project's level is still
 `docs:read`; Connection Hub takes `docs:open` for it when the settings have that claim
 (`delegated_to_kdcube.providers.google.claims` and the connector app's `allowed_claims`). An account that was connected with
