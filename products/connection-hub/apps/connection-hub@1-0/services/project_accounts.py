@@ -309,11 +309,13 @@ class ProjectAccounts:
             account = await self._accounts_of(loan["lender_subject"]).get_account(loan["account_id"])
         except Exception as exc:  # noqa: BLE001 - the row stays, so that it can still be ended
             LOGGER.warning("[connection-hub.project-accounts] an account can't be read: %s", type(exc).__name__)
-        usable = account is not None and account.connected and same_account(loan, account)
+        connected = account is not None and account.connected
+        usable = connected and same_account(loan, account)
         return {"loan_id": loan["loan_id"], "call_name": call_name(loan["loan_id"]), "provider_id": loan["provider_id"],
                 "name": _name(account), "lender_subject": loan["lender_subject"], "mine": mine,
                 "rights": list(loan["rights"]), "rights_allowed": list(loan["rights_allowed"]),
                 "state": "active" if usable else "sign_in_needed",
+                "allow_again": connected and not usable,   # connected anew: its person has to say yes to it once more
                 **({"account_id": loan["account_id"]} if mine else {})}
 
 

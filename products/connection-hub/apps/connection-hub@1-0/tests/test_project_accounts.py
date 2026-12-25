@@ -223,6 +223,12 @@ def test_the_list_names_accounts_for_admins_and_keeps_the_account_id_for_its_per
     assert theirs["call_name"] == f"pa_{loan_id}"
     assert "key-1" not in str((mine, theirs))
     assert world.do("read", "eva", project_ref=LIBRARY)["status"] == 403
+    held = world.accounts["ana"]["acc-1"]
+    for now, again in ((held, False), (replace(held, external_subject=held.email, incarnation="anew"), True),
+                       (replace(held, status="reconnect_required"), False)):
+        world.accounts["ana"]["acc-1"] = now
+        row = world.do("read", project_ref=LIBRARY)["loans"][0]
+        assert (row["state"], row["allow_again"]) == ("active" if now is held else "sign_in_needed", again)
     world.accounts["ana"].clear()
     assert world.do("read", "ben", project_ref=LIBRARY)["loans"][0]["state"] == "sign_in_needed"
     assert [row["project_ref"] for row in world.do("mine")["loans"]] == [LIBRARY]

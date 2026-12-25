@@ -79,8 +79,10 @@ If the row can't be written, the call is refused.
 
 - the person or another owner or admin ends it;
 - the person is no longer owner or admin, or left and came back (a new term), noticed at the next call;
-- the account is disconnected: its use in every project ends first, and if that fails the account stays connected;
-- somebody signs in anew and the provider has no fixed id for its accounts, as with mail over IMAP.
+- the account is disconnected: its use in every project ends first, and if that fails the account stays connected.
+
+A new sign-in ends nothing. Where the provider has no fixed id for its accounts, as with mail over IMAP, each call is then
+refused with `lender_must_allow_again`, and the project's row says `allow_again`, until its person says yes to it once more.
 
 A pause or a missing answer ends nothing. It works again by itself.
 

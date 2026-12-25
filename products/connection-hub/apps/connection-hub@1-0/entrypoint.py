@@ -2630,7 +2630,7 @@ def _project_server_tools(entrypoint: Any) -> Any:
 
 
 async def _end_server_loans(entrypoint: Any, owner: str, connector_id: str) -> Dict[str, Any] | None:
-    """Before its owner removes a server or signs in to it anew: no project uses it any more. A failure is answered."""
+    """Before its owner removes a server: no project uses it any more. A failure is answered."""
     if getattr(entrypoint, "pg_pool", None) is None:
         return None
     try:

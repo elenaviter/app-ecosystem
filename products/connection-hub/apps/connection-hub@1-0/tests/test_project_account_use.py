@@ -277,8 +277,8 @@ def test_the_account_must_be_the_one_that_was_chosen(world):
     world.accounts["acc-1"] = held
     assert world.use().account_id == "acc-1"
     world.accounts["acc-1"] = replace(held, external_subject=held.email, incarnation="third")   # an address may be somebody else's by now
-    world.refuses("project_account_loan_ended")
-    assert world.loans[A]["end_reason"] == "account_disconnected"
+    world.refuses("lender_must_allow_again")
+    assert world.loans[A]["ended_at"] is None, "the row stays, and nothing gets through it"
 
 
 def test_an_address_is_no_fixed_id():

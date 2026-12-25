@@ -51,8 +51,9 @@ person's sign-in isn't passed on. That stops a server that repeats what it was s
 
 ## When it ends
 
-As with accounts, and also when the person removes the server or signs in to it anew. Its use in every project ends
-before the server is removed; if that fails, the server stays. A server that can't be found at a call is only refused:
+As with accounts, and also when the person removes the server. Its use in every project ends before the server is
+removed; if that fails, the server stays. A new sign-in ends nothing, but no call gets through either: each is refused
+with `lender_must_allow_again`, and the project's row says `allow_again`, until the person says yes to it once more. A server that can't be found at a call is only refused:
 its record may be away for a moment.
 
 When the server no longer takes the sign-in, or it can't be renewed, a call is refused with `lender_must_sign_in_again`

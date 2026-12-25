@@ -42,6 +42,7 @@ _SAY = {
     "project_server_answer_holds_the_sign_in": "The answer held a sign-in, so it isn't passed on.",
     "project_account_paused": "This server rests until the time named.",
     "lender_must_sign_in_again": "The person this server belongs to has to sign in to it again.",
+    "lender_must_allow_again": "The person this server belongs to signed in to it anew and has to allow it here again.",
     "lender_no_longer_admin": "The person this server belongs to is no longer owner or admin of the project.",
 }
 

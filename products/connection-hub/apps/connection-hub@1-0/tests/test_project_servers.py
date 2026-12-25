@@ -350,14 +350,19 @@ def test_a_change_after_the_list_is_refused_with_its_reason_and_written_down(wor
     go(body())
 
 
-def test_a_new_sign_in_at_the_server_ends_the_loan(world):
+def test_a_new_sign_in_at_the_server_waits_for_a_new_yes(world):
     async def body():
         loan = await world.lend()
         await world.servers.replace_credential(
             owner_subject="ana", connector_id=world.connector.connector_id,
             expected_revision=(await world.servers.get(owner_subject="ana", connector_id=world.connector.connector_id)).revision,
             credential_mode=AUTH_BEARER, credential_value="another-sign-in-0002")
-        assert (await world.listed())[1] == {} and loan["ended_at"]
+        assert (await world.listed())[1] == {} and not loan["ended_at"], "the row stays on the project's page"
+        with pytest.raises(accounts_use.ProjectAccountRefused) as refused:
+            await world.door().server(loan)
+        assert (refused.value.reason, refused.value.retryable) == ("lender_must_allow_again", False)
+        shown = (await world.people.read(owner="ana", project_ref=LIBRARY))["loans"][0]
+        assert (shown["state"], shown["allow_again"], shown["sign_in_refused"]) == ("sign_in_needed", True, False)
     go(body())
 
 

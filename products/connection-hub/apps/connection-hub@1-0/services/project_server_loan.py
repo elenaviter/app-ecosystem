@@ -176,7 +176,7 @@ class PostgresProjectServerLoans:
                       AND (sign_in_refused_at IS NOT NULL) <> $3""", loan_id, incarnation, refused, self._application)
 
     async def end_server(self, *, lender_subject: str, connector_id: str, ended_by: str) -> int:
-        """Its owner removes the server or signs in to it anew: its records end in every project of every application."""
+        """Its owner removes the server: its records end in every project of every application."""
         async with self._pool.acquire() as connection:
             return len(await connection.fetch(
                 f"""UPDATE {self._table} SET ended_at=NOW(), ended_by=$3, end_reason=$4, revision=revision+1

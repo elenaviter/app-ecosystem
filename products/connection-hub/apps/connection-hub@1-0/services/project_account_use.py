@@ -24,7 +24,7 @@ from typing import Any
 from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT, CARD_KIND_AUTOMATION
 from connection_hub.delegated_credentials.controls.effective import control_has_union
 from .project_account_loan import (
-    END_ACCOUNT, END_ROLE, PostgresProjectAccountLoans, ProjectAccountLoanError, covers, loan_id_of,
+    END_ROLE, PostgresProjectAccountLoans, ProjectAccountLoanError, covers, loan_id_of,
 )
 from connection_hub.hub.authenticator_store import schema_for_scope
 
@@ -317,8 +317,7 @@ class ProjectAccountDoor:
         if account is None:   # also what a store that is away for a moment answers; a disconnect ends the use itself
             raise ProjectAccountRefused("project_account_unavailable", retryable=True)
         if not same_account(loan, account):
-            await self._end(loan, END_ACCOUNT)
-            raise ProjectAccountRefused("project_account_loan_ended")
+            raise ProjectAccountRefused("lender_must_allow_again")   # the record stays for its owner's new yes
         if not account.connected:
             raise ProjectAccountRefused("lender_must_sign_in_again")
         held = claim_held(account, claim)

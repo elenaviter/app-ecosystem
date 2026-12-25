@@ -27,7 +27,6 @@ from connection_hub.delegated_credentials.controls.external_mcp_switch import EX
 from connection_hub.remote_mcp import AUTH_OAUTH, RemoteMCPOAuthCredential
 from connection_hub.remote_mcp.models import AUTH_NONE, CONNECTOR_ACTIVE
 
-from .project_account_loan import END_ACCOUNT
 from .project_account_use import LenderRole, ProjectAccountDoor, ProjectAccountRefused, _answer
 from .project_server_loan import incarnation_of
 
@@ -156,8 +155,7 @@ class ProjectServerDoor(ProjectAccountDoor):
         except Exception as exc:  # noqa: BLE001 - its kind only
             raise _away(exc) from None
         if incarnation_of(connector) != loan["incarnation"]:
-            await self._end(loan, END_ACCOUNT)
-            raise ProjectAccountRefused("project_account_loan_ended")
+            raise ProjectAccountRefused("lender_must_allow_again")   # the record stays for its owner's new yes
         if connector.state != CONNECTOR_ACTIVE:
             raise ProjectAccountRefused("project_server_switched_off")
         self._rule.check(connector, await self._credential(loan))

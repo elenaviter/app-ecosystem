@@ -253,6 +253,7 @@ class ProjectServers:
                 "changed": sorted(name for name, digest in loan["tools"].items() if same and offered.get(name) != digest),
                 "state": "active" if same and connector.state == CONNECTOR_ACTIVE and not refused else "sign_in_needed",
                 "sign_in_refused": refused,
+                "allow_again": connector is not None and not same and connector.state == CONNECTOR_ACTIVE,   # signed in anew
                 **({"connector_id": loan["connector_id"]} if mine else {})}
 
 

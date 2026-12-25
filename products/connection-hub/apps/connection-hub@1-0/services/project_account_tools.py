@@ -37,6 +37,7 @@ _SAY = {
     "agent_card_is_limited": "The owner of this agent has limited what it may do at this service.",
     "project_account_paused": "This account rests until the time named.",
     "lender_must_sign_in_again": "The person this account belongs to has to sign in to it again.",
+    "lender_must_allow_again": "The person this account belongs to connected it anew and has to allow it here again.",
     "lender_must_allow_at_the_provider": "The person this account belongs to has to allow this at the provider.",
 }
 
