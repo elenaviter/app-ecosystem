@@ -36,6 +36,8 @@ from connection_hub.delegated_credentials.oauth.device import (
 from connection_hub.delegated_credentials.oauth.store import GrantStoreUnavailable
 
 
+DECISION_RECEIPT_TTL_SECONDS = 172800
+
 _CREATE_DEVICE_REQUEST = """
 -- connection_hub_device_create_v1
 if redis.call('EXISTS', KEYS[1]) == 1 or redis.call('EXISTS', KEYS[2]) == 1 then
@@ -104,8 +106,12 @@ else
 end
 redis.call('SETEX', KEYS[1], ttl, cjson.encode(record))
 redis.call('DEL', KEYS[2])
-if KEYS[3] and ARGV[2] == 'approved' then
-    redis.call('SETEX', KEYS[3], 172800, ARGV[7])
+if KEYS[3] then
+    local receipt_ttl = tonumber(ARGV[8])
+    if receipt_ttl <= 0 then
+        receipt_ttl = ttl
+    end
+    redis.call('SETEX', KEYS[3], receipt_ttl, ARGV[7])
 end
 return 1
 """
@@ -339,7 +345,12 @@ class DeviceGrantStore:
         now: int | None = None,
         receipt: str = "",
         receipt_data: Mapping[str, str] | None = None,
+        receipt_ttl: int = DECISION_RECEIPT_TTL_SECONDS,
     ) -> str:
+        """Approve once. ``receipt`` names a record of the outcome, written in the same step.
+
+        It lives for ``receipt_ttl`` seconds; 0 means as long as the request itself.
+        """
         snapshot = dict(authorization or {})
         assert_device_record_safe(snapshot)
         return await self._decide(
@@ -351,6 +362,7 @@ class DeviceGrantStore:
             now=now,
             receipt=receipt,
             receipt_data=receipt_data,
+            receipt_ttl=receipt_ttl,
         )
 
     async def deny(
@@ -361,6 +373,9 @@ class DeviceGrantStore:
         approving_subject: str,
         error: str = "access_denied",
         now: int | None = None,
+        receipt: str = "",
+        receipt_data: Mapping[str, str] | None = None,
+        receipt_ttl: int = DECISION_RECEIPT_TTL_SECONDS,
     ) -> str:
         terminal_error = str(error or "").strip()
         if terminal_error not in DEVICE_TERMINAL_ERRORS:
@@ -373,6 +388,9 @@ class DeviceGrantStore:
             authorization={},
             terminal_error=terminal_error,
             now=now,
+            receipt=receipt,
+            receipt_data=receipt_data,
+            receipt_ttl=receipt_ttl,
         )
 
     async def _decide(
@@ -387,6 +405,7 @@ class DeviceGrantStore:
         terminal_error: str = "access_denied",
         receipt: str = "",
         receipt_data: Mapping[str, str] | None = None,
+        receipt_ttl: int = DECISION_RECEIPT_TTL_SECONDS,
     ) -> str:
         digest = str(user_digest or "").strip()
         if len(digest) != 64:
@@ -413,6 +432,7 @@ class DeviceGrantStore:
                 str(device_digest or "").strip(),
                 str(terminal_error or "access_denied"),
                 json.dumps(dict(receipt_data or {}), separators=(",", ":")),
+                max(0, int(receipt_ttl)),
             )
         )
         return {

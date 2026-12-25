@@ -470,6 +470,43 @@ async def test_real_redis_allows_exactly_one_device_code_consumer(receipt):
         await client.aclose()
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("decision", ["approve", "deny"])
+@pytest.mark.parametrize("receipt_ttl, lives", [(0, 60), (900, 900), (None, 172800)])
+async def test_real_redis_keeps_the_receipt_of_both_outcomes_for_its_time(decision, receipt_ttl, lives):
+    redis_url = os.environ.get("REDIS_URL") or ""
+    if not redis_url:
+        pytest.skip("REDIS_URL is not set; real-Redis device Lua is skipped")
+
+    import redis.asyncio as redis_asyncio
+
+    client = redis_asyncio.from_url(redis_url)
+    tenant = f"device-test-{uuid.uuid4().hex[:10]}"
+    prefix = f"{tenant}:project:kdcube:oauth:device:"
+    receipt = "c" * 64
+    try:
+        store = DeviceGrantStore(client, tenant, "project", request_ttl=60)
+        issue = await store.create(client_id="client-one", scopes=[], now=100)
+        lookup = await store.read_user_code(issue.user_code, attempt_key="browser-session", now=101)
+
+        async def decide(said: str) -> str:
+            return await getattr(store, decision)(
+                device_digest=lookup.device_digest, user_digest=lookup.user_digest, approving_subject="user-1", now=101,
+                receipt=receipt, receipt_data={"said": said}, **({"authorization": {"sub": "user-1"}} if decision == "approve" else {}),
+                **({} if receipt_ttl is None else {"receipt_ttl": receipt_ttl}))
+
+        outcomes = await asyncio.gather(decide("first"), decide("second"))
+        assert sorted(outcomes) == sorted(["approved" if decision == "approve" else "denied", "not_found"])
+        won = "second" if outcomes[0] == "not_found" else "first"
+        assert await store.approval_receipt(receipt) == {"said": won}
+        assert lives - 5 <= await client.ttl(store._key("approval_receipt", receipt)) <= lives
+    finally:
+        keys = [key async for key in client.scan_iter(match=f"{prefix}*")]
+        if keys:
+            await client.delete(*keys)
+        await client.aclose()
+
+
 # claude-app device authorization, 2026-09-25 22:04Z: the Card selected a
 # resource with no outer operation. Lua's cjson re-encoded [] as {}, and the
 # token step failed with "resource operation selection must be a list".
