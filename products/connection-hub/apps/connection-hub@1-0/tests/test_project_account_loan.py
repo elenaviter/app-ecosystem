@@ -97,7 +97,36 @@ def test_a_higher_level_needs_the_lender_and_a_lower_one_does_not(run):
         assert not covers(off, [READ])
         raised = await loans.allow(project_ref=LIBRARY, rights=[SEND], expected_revision=4, **ACCOUNT)
         assert raised["loan_id"] == loan["loan_id"]
-        assert (raised["rights"], raised["rights_allowed"]) == ((SEND,), (READ, EDIT, SEND))
+        assert (raised["rights"], raised["rights_allowed"]) == ((SEND,), (SEND,)), "the latest yes is the whole of it"
+    run(body)
+
+
+@pytest.mark.parametrize("ben_first", [False, True])
+def test_what_the_lender_took_back_no_other_admin_gives_again(run, ben_first):
+    async def body(loans):
+        loan = await loans.allow(project_ref=LIBRARY, rights=[READ, EDIT], **ACCOUNT)
+        one = {"project_ref": LIBRARY, "loan_id": loan["loan_id"]}
+        if ben_first:   # then her word changes nothing that counts, and is the limit all the same
+            loan = await loans.set_rights(rights=[READ], changed_by="ben", expected_revision=1, **one)
+        lower = await loans.set_rights(rights=[READ], changed_by="ana", expected_revision=loan["revision"], **one)
+        assert (lower["rights"], lower["rights_allowed"], lower["changed_by"]) == ((READ,), (READ,), "ana")
+        same = await loans.set_rights(rights=[READ], changed_by="ana", expected_revision=lower["revision"], **one)
+        assert same["revision"] == lower["revision"], "the same word again changes nothing"
+        off = await loans.set_rights(rights=[], changed_by="ana", expected_revision=same["revision"], **one)
+        assert (off["rights"], off["rights_allowed"]) == ((), ())
+        for who in ("ben", "ana"):   # she too raises it only on the page that asks her
+            await refuses("lender_must_allow", loans.set_rights(rights=[READ], changed_by=who, expected_revision=off["revision"], **one))
+        again = await loans.allow(project_ref=LIBRARY, rights=[READ], expected_revision=off["revision"], **ACCOUNT)
+        assert again["loan_id"] == loan["loan_id"] and covers(again, [READ])
+    run(body)
+
+
+@pytest.mark.parametrize("now", [{}, {"lender_term": "term-2"}, {"incarnation": "second"}])
+def test_an_earlier_yes_brings_nothing_back(run, now):
+    async def body(loans):
+        await loans.allow(project_ref=LIBRARY, rights=[READ, EDIT], **ACCOUNT)
+        new = await loans.allow(project_ref=LIBRARY, rights=[READ], expected_revision=1, **{**ACCOUNT, **now})
+        assert (new["rights"], new["rights_allowed"]) == ((READ,), (READ,))
     run(body)
 
 

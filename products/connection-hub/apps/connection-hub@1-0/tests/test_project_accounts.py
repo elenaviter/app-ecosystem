@@ -48,10 +48,12 @@ class Loans:
             saved.append(self.rows[loan_id])
         return saved
 
-    async def set_rights(self, *, loan_id, rights, **_):
+    async def set_rights(self, *, loan_id, rights, changed_by, **_):
         if not set(rights) <= set(self.rows[loan_id]["rights_allowed"]):
             raise ProjectAccountLoanError("lender_must_allow")
         self.rows[loan_id]["rights"] = tuple(rights)
+        if changed_by == self.rows[loan_id]["lender_subject"]:
+            self.rows[loan_id]["rights_allowed"] = tuple(rights)
         return self.rows[loan_id]
 
     async def end(self, *, loan_id, reason, **_):
@@ -235,6 +237,14 @@ def test_another_admin_lowers_and_ends_but_does_not_raise(world):
     assert world.do("end", "eva", **where)["status"] == 403
     assert world.do("end", "ben", **where)["ended"] is True
     assert world.loans.rows[loan_id]["end_reason"] == "ended_by_admin"
+
+
+def test_the_lenders_own_off_stays_off(world):
+    where = {"project_ref": LIBRARY, "loan_id": world.lent()}
+    assert world.do("lower", "ben", rights=[], **where)["ok"] and world.do("lower", "ben", rights=[READ], **where)["ok"]
+    assert world.do("lower", "ana", rights=[], **where)["ok"]
+    assert world.do("lower", "ben", rights=[READ], **where)["error"] == "lender_must_allow"
+    assert world.do("lower", "ana", rights=[READ], **where)["error"] == "lender_must_allow"
 
 
 def test_the_lender_ends_it_while_the_application_is_away(world, caplog):
