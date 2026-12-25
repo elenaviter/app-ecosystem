@@ -17,7 +17,7 @@ import { subscribeConnectionHubEvents } from '../../api/dataBus';
 import { DelegatedResourceCatalog, operationRows } from './DelegatedResourceCatalog';
 import { AgentCardConsentReview } from './AgentCardConsentReview';
 import { agentJoin, agentMay } from './agentJoin';
-import { projectAccountsOn, startsOn } from '../projectAccounts/cardSwitch';
+import { projectAccountsOn, saidNoBefore, startsOn } from '../projectAccounts/cardSwitch';
 import { chooseProjectAccounts } from '../projectAccounts/chooseProjectAccounts';
 import { ProjectAccountsSwitch } from '../projectAccounts/ProjectAccountsSwitch';
 import { decisionProblem } from './consentProblem';
@@ -2036,8 +2036,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     && !sameSet(oauthDraft!.oauth.requested_scopes || [], [MACHINE_PROFILE_SCOPE]);
   const newProjectAccounts = () => {
     if (createProjectAccounts !== null || !oauthDraft) return createProjectAccounts ?? true;
-    const before = items.find((item) => item.client_id === oauthDraft.client.client_id && projectAccountsOn(item) !== undefined);
-    if (before ? !projectAccountsOn(before) : projectAccountsTakenOut) return false;
+    if (saidNoBefore(items, oauthDraft.client.client_id, projectAccountsTakenOut)) return false;
     const managed = new Set(createResources.flatMap((option) => (option.operations || [])
       .filter((operation) => operation.managed).map((operation) => `${option.resource}\n${operation.name}`)));
     return startsOn(Object.fromEntries(Object.entries(oauthDraft.selection.resource_operations || {})
@@ -7053,7 +7052,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const agentPage = agent && (accessCards !== 'loaded'
     || (agentService && sameSet(Object.keys(effectiveResourceGrants), [agent.resource]))) ? agent : null;
   const projectAccountsChoice = offersProjectAccounts ? (
-    <ProjectAccountsSwitch on={newProjectAccounts()} disabled={oauthDecisionBusy} onChange={setCreateProjectAccounts} />
+    <ProjectAccountsSwitch approval on={newProjectAccounts()} disabled={oauthDecisionBusy} onChange={setCreateProjectAccounts} />
   ) : null;
   // A disabled Approve says what it waits for: the decision in flight, the access-cards list, or the application list
   // it is checked against.
