@@ -33,7 +33,7 @@ class World:
     def __init__(self):
         self.card = replace(host_tests._read_card(), control_card=ControlCardBinding(
             control_id="c", issuer_ref="library", issuer_kind="application"))
-        self.choice, self.offered = None, frozenset({READ})
+        self.choice, self.offered, self.away = None, frozenset({READ}), False
         self.loans = {A: self.loan(A, "acc-1")}
         self.accounts = {"acc-1": self.account("acc-1", "team@library.example"),
                          "acc-2": self.account("acc-2", "events@library.example"),
@@ -70,6 +70,8 @@ class World:
         return SimpleNamespace(caller_card=caller, control_card=control)
 
     async def chosen(self, card):
+        if self.away:
+            raise ConnectionError("db.library.example")
         return self.choice
 
     async def no(self, *_):
@@ -179,6 +181,21 @@ def test_listed_then_switched_off_the_call_is_refused(world):
         assert "read_google_document" not in (await world.named())[1]
     asyncio.run(test())
     assert not world.asked
+
+
+def test_a_switch_that_cannot_be_read_costs_the_agent_only_these_tools(world, caplog):
+    async def test():
+        binding, names = await world.named()
+        world.away = True
+        view = await binding.gateway._cards.read_current(binding.caller)
+        assert view is not None and tools.KIND not in {entry.kind for entry in view.resources}
+        assert view.resources   # its own services stay
+        with pytest.raises(DelegatedGatewayError) as caught:
+            await binding.gateway.call_tool(binding.caller, tool_name=names["read_google_document"],
+                                            arguments={"document": DOCUMENT}, invocation_id="one")
+        assert caught.value.reason == "tool_not_in_current_card"
+    asyncio.run(test())
+    assert not world.asked and "library.example" not in caplog.text
 
 
 def test_the_door_refuses_also_when_the_list_was_wrong(world):

@@ -229,7 +229,13 @@ class HostedCardReader:
             capabilities=self._capabilities,
         )
         # The accounts its project may use stand on no Card: an entry of their own, decided at each call.
-        entry = await self._project_accounts.entry_for(card) if self._project_accounts is not None else None
+        # Can't that be read now, the agent keeps all its other tools; the door refuses these by itself.
+        entry = None
+        if self._project_accounts is not None:
+            try:
+                entry = await self._project_accounts.entry_for(card)
+            except Exception as exc:  # noqa: BLE001 - only this entry is left out; its kind is logged
+                LOGGER.warning("[delegated-gateway] the project's accounts can't be read: %s", type(exc).__name__)
         return view if entry is None else replace(view, resources=(*view.resources, entry))
 
 
