@@ -55,6 +55,11 @@ class ProjectAccountsConfig:
     read_documents: bool = False   # agents read a document through this app itself
     projects: frozenset[str] = frozenset()   # the only projects this counts for, by their exact names; none without a list
 
+    @property
+    def anywhere(self) -> bool:
+        """Whether any project may use accounts here."""
+        return self.enabled and bool(self.projects)
+
     def counts_for(self, project_ref: str) -> bool:
         """Whether a project may use accounts here. Asked before a yes, for what is shown, and at each call.
 

@@ -123,3 +123,47 @@ test('cutting a Card down switches the accounts off with it, shown before Save, 
     await server.close()
   }
 })
+
+test("somebody's first agent: the approval offers the switch, and a Card cut down there keeps the agent out", async (t) => {
+  const browser = await launchBrowser()
+  if (!browser) {
+    t.skip('no Chromium available; set PLAYWRIGHT_CHROMIUM_EXECUTABLE to run the mounted page')
+    return
+  }
+  const server = await startFixtureServer()
+  const shots = process.env.PROJECT_ACCOUNTS_SHOTS
+  try {
+    const open = async (size = { width: 1280, height: 900 }) => {
+      const page = await browser.newPage({ viewport: size })
+      await page.route('**/csrf', (route) => route.fulfill({ status: 200, contentType: 'application/json',
+        body: '{"csrf_required":false}' }))
+      await page.goto(`${server.resolvedUrls.local[0]}tests/fixtures/consent-catalog-changed.html?agent=1`)
+      await page.getByTestId('project-accounts-switch').waitFor({ state: 'attached' })
+      await page.waitForFunction(() => !document.querySelector('[data-testid=approve-wait]'))
+      await page.evaluate(() => document.querySelectorAll('details').forEach((element) => { element.open = true }))
+      return page
+    }
+    const box = (page) => page.getByTestId('project-accounts-switch').getByRole('checkbox')
+    const approve = async (page) => {
+      await page.getByRole('button', { name: /^(Save card and connect|Approve|Allow)$/ }).click()
+      await page.waitForFunction(() => window.location.hash === '#approved')
+      return page.evaluate(() => window.__chosen)
+    }
+    const saved = (on) => [[0, { client_id: 'dcr-client', on }]]   // before the Card is given
+
+    const whole = await open()
+    assert.match(await whole.getByTestId('project-accounts-switch').innerText(), /Accounts of the project, if it uses any/)
+    assert.equal(await box(whole).isChecked(), true)
+    if (shots) await whole.screenshot({ path: `${shots}/first-computer.png`, fullPage: true })
+    assert.deepEqual(await approve(whole), saved(true))
+
+    const cut = await open({ width: 390, height: 800 })
+    await cut.locator('label.grant-chip[title="project.write"]').locator('input').click()
+    assert.equal(await box(cut).isChecked(), false)
+    if (shots) await cut.screenshot({ path: `${shots}/first-phone.png`, fullPage: true })
+    assert.deepEqual(await approve(cut), saved(false))
+  } finally {
+    await browser.close()
+    await server.close()
+  }
+})
