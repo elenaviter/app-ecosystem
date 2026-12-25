@@ -28,6 +28,9 @@ class DelegatedToKdcubeAdapter(ABC):
     token_url: str = ""
     oauth_default_scopes: tuple[str, ...] = ()
     access_settings_url: str = ""
+    # The same person in another workspace is another account there. Elsewhere the workspace may change by itself, as
+    # the organization of a LinkedIn person does.
+    workspace_is_account: bool = False
 
     @property
     def oauth_enabled(self) -> bool:

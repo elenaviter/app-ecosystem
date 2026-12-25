@@ -24,6 +24,7 @@ from connection_hub.delegated_to_kdcube.operations import (
     NothingGranted,
 )
 from connection_hub.delegated_to_kdcube.providers.google import GoogleOAuthAdapter
+from connection_hub.delegated_to_kdcube.providers.linkedin import LinkedInMemberAdapter
 from connection_hub.delegated_to_kdcube.providers.slack import SlackUserTokenAdapter
 from connection_hub.delegated_to_kdcube.store import DelegatedToKdcubeStore
 from test_github_app_provider import _MemoryBackend, _secret
@@ -190,12 +191,16 @@ async def test_replacing_what_an_account_may_do_asks_once(google):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("person", "workspace", "refused"), [
-    ("subject-ana", "library", False), ("subject-ana", "garden", True), ("subject-ben", "library", True), ("subject-ana", "", False)])
-async def test_the_same_person_in_another_workspace_is_another_account(monkeypatch, person, workspace, refused):
+@pytest.mark.parametrize(("service", "person", "workspace", "refused"), [
+    ("slack", "subject-ana", "library", False), ("slack", "subject-ana", "garden", True),
+    ("slack", "subject-ben", "library", True), ("slack", "subject-ana", "", False),
+    # at LinkedIn it is the first organization the person administers, and that can change
+    ("linkedin", "subject-ana", "garden", False), ("linkedin", "subject-ben", "library", True)])
+async def test_the_same_person_in_another_workspace_is_another_account_at_slack_alone(monkeypatch, service, person, workspace, refused):
+    adapter_id, adapter = {"slack": ("slack.oauth_user_token", SlackUserTokenAdapter), "linkedin": ("linkedin.oauth_member", LinkedInMemberAdapter)}[service]
     states, store = MemoryOAuthStateStore(), DelegatedToKdcubeStore(user_id="person-1", backend=_MemoryBackend())
-    config = DelegatedToKdcubeConfig.from_config({"enabled": True, "providers": {"slack": {
-        "adapter": "slack.oauth_user_token", "claims": CLAIMS["slack"],
+    config = DelegatedToKdcubeConfig.from_config({"enabled": True, "providers": {service: {
+        "adapter": adapter_id, "claims": CLAIMS["slack"],
         "connector_apps": {"app": {"client_id": "client", "allowed_claims": list(CLAIMS["slack"])}}}}})
     operations = DelegatedToKdcubeOperations(config=config, store=store)
 
@@ -206,10 +211,10 @@ async def test_the_same_person_in_another_workspace_is_another_account(monkeypat
         async def profile(_adapter: Any, **_: Any) -> dict[str, Any]:
             return {"external_subject": subject, "workspace": team, "display_name": subject}
 
-        monkeypatch.setattr(SlackUserTokenAdapter, "exchange_code", exchange)
-        monkeypatch.setattr(SlackUserTokenAdapter, "fetch_profile", profile)
+        monkeypatch.setattr(adapter, "exchange_code", exchange)
+        monkeypatch.setattr(adapter, "fetch_profile", profile)
         started = await operations.start_oauth(
-            {"provider_id": "slack", "connector_app_id": "app", "claims": ["read"], "account_id": account_id},
+            {"provider_id": service, "connector_app_id": "app", "claims": ["read"], "account_id": account_id},
             user_id="person-1", callback_url=BACK, state_store=states, state_secret="state-secret")
         state = parse_qs(urlsplit(started["authorize_url"]).query)["state"][0]
         await operations.complete_oauth(code="code", state=state, callback_url=BACK, state_store=states,
