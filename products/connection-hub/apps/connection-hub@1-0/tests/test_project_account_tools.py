@@ -231,7 +231,9 @@ def test_the_door_refuses_also_when_the_list_was_wrong(world):
             binding.caller, tool_name=names["read_google_document"],
             arguments={"document": DOCUMENT, "account": f"pa_{A}"}, invocation_id="one")
         assert done.result.is_error
-        assert done.result.structured_content["reason"] == "project_account_right_not_given"
+        said = done.result.structured_content   # a client knows the Hub's own refusal by "error" and reads why in "code"
+        assert (said["error"], said["code"], said["reason"]) == (
+            "delegated_mcp_gateway_denied", "project_account_right_not_given", "project_account_right_not_given")
     asyncio.run(test())
     assert not world.asked and world.rows == [(A, "read_google_document", "project_account_right_not_given")]
 
