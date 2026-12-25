@@ -15,8 +15,9 @@ Off by default. It needs an application that keeps projects and roles and answer
 
 An agent's owner has a switch beside the agent's Card, **Accounts of the project**. Only they can change it. An agent
 whose owner never said a word uses the accounts, also one that was in the project before. The owner can take out one
-agent, or all of theirs in a project, also those they add later; the last word counts. It starts off when they cut the
-Card down to single acts at its first approval. A Card that isn't an agent's needs an explicit "on".
+agent, or all of theirs in a project, also those they add later; the last word counts. When they cut
+the Card down to fewer acts, at its first approval or later, it goes off with that unless they set it themselves; the
+page shows it before they save. A Card that isn't an agent's needs an explicit "on".
 
 The choice is kept in a table of Connection Hub's app, not on the Card, so editing or renewing a Card can't lose it.
 When the owner takes the last right at such a service off a Card, the agent is switched off first, so taking more away

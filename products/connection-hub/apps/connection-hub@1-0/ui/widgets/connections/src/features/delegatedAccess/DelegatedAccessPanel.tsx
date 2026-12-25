@@ -1563,8 +1563,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const [editLabel, setEditLabel] = useState('');
   const [editCompositionMode, setEditCompositionMode] = useState<'and' | 'or'>('and');
   const [editConversationTargets, setEditConversationTargets] = useState<string[]>([]);
-  const [editProjectAccounts, setEditProjectAccounts] = useState(true);
-  // At the first approval: null until the person chose it themselves.
+  // In the editor and at the first approval: null until the person chose it themselves.
+  const [editProjectAccounts, setEditProjectAccounts] = useState<boolean | null>(null);
   const [createProjectAccounts, setCreateProjectAccounts] = useState<boolean | null>(null);
   const [editAgentCapabilities, setEditAgentCapabilities] = useState<Record<string, string[]>>({});
   const [editActionError, setEditActionError] = useState('');
@@ -2744,7 +2744,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         : item.composition_mode === 'or' ? 'or' : 'and',
     );
     setEditConversationTargets(cardConversationTargets(item.properties));
-    setEditProjectAccounts(projectAccountsOn(item) ?? true);
+    setEditProjectAccounts(null);
     setEditAgentCapabilities(agentCapabilitySelectionMap(
       item.source === 'control' && isAgentDescriptorControl(item.properties)
         ? cardAgentCapabilityDefaults(item.properties)
@@ -3488,7 +3488,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     setEditLabel('');
     setEditCompositionMode('and');
     setEditConversationTargets([]);
-    setEditProjectAccounts(true);
+    setEditProjectAccounts(null);
     setEditAgentCapabilities({});
     setEditActionError('');
     setEditSaveNotice('');
@@ -3618,6 +3618,15 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
    *  for removal, plus the ones being added. */
   const editResourceKeys = (item: DelegatedAccessRecord): string[] =>
     editedResourceKeys(Object.keys(item.resource_grants || {}), editAddedResources, editRemovedResources);
+
+  /** The switch for the project's accounts, as Save would leave it. Who cuts the Card down switches it off with that, as at
+   *  the first approval, unless they set it themselves. */
+  const editedProjectAccounts = (item: DelegatedAccessRecord): boolean => {
+    if (editProjectAccounts !== null) return editProjectAccounts;
+    const kept = new Set(editResourceKeys(item));
+    return projectAccountsOn(item) === true && startsOn(seedEditResourceOperations(defaultsSeedRecord(item)),
+      Object.fromEntries(Object.entries(editResourceOperations).filter(([resource]) => kept.has(resource))));
+  };
 
   /** The operations the card already grants on a resource. An added resource
    *  grants none yet, whatever equal names other resources carry. */
@@ -4055,10 +4064,11 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       return;
     }
     // The switch for the project's accounts stands beside the Card, so it is saved by a request of its own.
-    const switched = projectAccountsOn(item) !== undefined && editProjectAccounts !== projectAccountsOn(item);
+    const switched = projectAccountsOn(item) !== undefined
+      && (editProjectAccounts !== null || editedProjectAccounts(item) !== projectAccountsOn(item));
     if (switched) {
       try {
-        await chooseProjectAccounts(item.client_id || '', editProjectAccounts);
+        await chooseProjectAccounts(item.client_id || '', editedProjectAccounts(item));
       } catch {
         setEditActionError(`${isNothingToSave(updated) ? '' : 'The Card is saved. '}"Accounts of the project" is not changed. Try again.`);
         return;
@@ -5991,7 +6001,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       : null
   );
   const renderProjectAccounts = (item: DelegatedAccessRecord) => (projectAccountsOn(item) !== undefined
-    ? <ProjectAccountsSwitch on={editProjectAccounts} onChange={setEditProjectAccounts} /> : null);
+    ? <ProjectAccountsSwitch on={editedProjectAccounts(item)} onChange={setEditProjectAccounts} /> : null);
   // The workbench: the rail on the left lists every matched card and marks the
   // one being edited; the editor on the right is that card alone, with its
   // Save and Cancel pinned at the viewport bottom while it is in view.

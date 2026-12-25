@@ -56,3 +56,70 @@ test('one question, one answer, and the opening page hears only that it was answ
     await server.close()
   }
 })
+
+test('cutting a Card down switches the accounts off with it, shown before Save, unless the person says otherwise', async (t) => {
+  const browser = await launchBrowser()
+  if (!browser) {
+    t.skip('no Chromium available; set PLAYWRIGHT_CHROMIUM_EXECUTABLE to run the mounted page')
+    return
+  }
+  const server = await startFixtureServer()
+  const shots = process.env.PROJECT_ACCOUNTS_SHOTS
+  try {
+    const open = async (query, size = { width: 1280, height: 900 }) => {
+      const page = await browser.newPage({ viewport: size })
+      await page.route('**/csrf', (route) => route.fulfill({ status: 200, contentType: 'application/json',
+        body: '{"csrf_required":false}' }))
+      await page.goto(`${server.resolvedUrls.local[0]}tests/fixtures/w755-save.html${query}`)
+      await page.getByRole('button', { name: 'Edit', exact: true }).first().click()
+      await page.locator('.tool-choice').first().waitFor({ state: 'attached' })
+      await page.evaluate(() => document.querySelectorAll('details').forEach((element) => { element.open = true }))
+      return page
+    }
+    const box = (page) => page.getByTestId('project-accounts-switch').getByRole('checkbox')
+    const act = (page, name) => page.locator(`.tool-choice label.grant-chip[title="${name}"]`).locator('input')
+    const save = async (page) => {
+      await page.getByRole('button', { name: 'Save', exact: true }).click()
+      await page.waitForFunction(() => window.__calls.some((call) => call.operation === 'delegated_access_update'))
+      await page.waitForTimeout(400)
+      return page.evaluate(() => window.__calls.filter((call) => /_update$|switch_choose$/.test(call.operation))
+        .map((call) => [call.operation, call.data.on]))
+    }
+    const UPDATE = ['delegated_access_update', undefined]
+    const chosen = (on) => ['project_account_switch_choose', on]
+
+    const cut = await open('?project=on')
+    assert.equal(await box(cut).isChecked(), true)
+    if (shots) {
+      await box(cut).scrollIntoViewIfNeeded()
+      await cut.screenshot({ path: `${shots}/switch-computer.png` })
+    }
+    await act(cut, 'write').click()
+    assert.equal(await box(cut).isChecked(), false)
+    assert.deepEqual(await save(cut), [UPDATE, chosen(false)])
+
+    const put = await open('?project=on')   // taken away and put back: as before, nothing to say about the accounts
+    await act(put, 'write').click()
+    await act(put, 'write').click()
+    assert.equal(await box(put).isChecked(), true)
+    assert.deepEqual(await save(put), [UPDATE])
+
+    const own = await open('?project=on', { width: 390, height: 800 })
+    await act(own, 'write').click()
+    await box(own).click()
+    assert.equal(await box(own).isChecked(), true)
+    if (shots) {
+      await box(own).scrollIntoViewIfNeeded()
+      await own.screenshot({ path: `${shots}/switch-phone.png` })
+    }
+    assert.deepEqual(await save(own), [UPDATE, chosen(true)])
+
+    const off = await open('?project=off')
+    assert.equal(await box(off).isChecked(), false)
+    assert.deepEqual(await save(off), [UPDATE])
+    assert.equal(await box(await open('?')).count(), 0)
+  } finally {
+    await browser.close()
+    await server.close()
+  }
+})
