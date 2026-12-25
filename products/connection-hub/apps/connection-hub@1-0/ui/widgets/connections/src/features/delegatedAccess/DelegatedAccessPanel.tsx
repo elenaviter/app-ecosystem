@@ -5996,7 +5996,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       : null
   );
   const renderProjectAccounts = (item: DelegatedAccessRecord) => (projectAccountsOn(item) !== undefined
-    ? <ProjectAccountsSwitch on={editedProjectAccounts(item)} onChange={setEditProjectAccounts} /> : null);
+    ? <ProjectAccountsSwitch perhaps={item.project_accounts_none_now} on={editedProjectAccounts(item)} onChange={setEditProjectAccounts} /> : null);
   // The workbench: the rail on the left lists every matched card and marks the
   // one being edited; the editor on the right is that card alone, with its
   // Save and Cancel pinned at the viewport bottom while it is in view.
@@ -7052,7 +7052,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
   const agentPage = agent && (accessCards !== 'loaded'
     || (agentService && sameSet(Object.keys(effectiveResourceGrants), [agent.resource]))) ? agent : null;
   const projectAccountsChoice = offersProjectAccounts ? (
-    <ProjectAccountsSwitch approval on={newProjectAccounts()} disabled={oauthDecisionBusy} onChange={setCreateProjectAccounts} />
+    <ProjectAccountsSwitch perhaps on={newProjectAccounts()} disabled={oauthDecisionBusy} onChange={setCreateProjectAccounts} />
   ) : null;
   // A disabled Approve says what it waits for: the decision in flight, the access-cards list, or the application list
   // it is checked against.

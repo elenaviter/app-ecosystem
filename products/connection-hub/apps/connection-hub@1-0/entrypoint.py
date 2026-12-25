@@ -4437,11 +4437,12 @@ def _project_of_listed(item: Mapping[str, Any]) -> str:
 
 
 async def _with_project_account_switches(entrypoint: Any, listing: Dict[str, Any]) -> None:
-    """Each of the owner's agents in a project that may use accounts, with their choice about it.
+    """Each of the owner's agents that works in a project, with their choice about its accounts.
 
-    A new agent's approval offers the choice to everybody while any project may use accounts: which project the agent
-    joins isn't known then, and what is taken away there has to be kept from the start. An earlier no to an agent that is
-    approved again is told also where its project uses no accounts now, so the page can't turn it into a yes.
+    The choice is there while any project may use accounts, also where the agent's own project uses none now
+    (``project_accounts_none_now``): what an owner takes away from an agent has to hold when its project starts to. A new
+    agent's approval offers it to everybody for the same reason. An earlier no to an agent without a project is told, so
+    that approving it again can't turn it into a yes.
     """
     config = _project_accounts_config(entrypoint)
     if listing.get("ok") is not True or not config.anywhere or getattr(entrypoint, "pg_pool", None) is None:
@@ -4462,7 +4463,10 @@ async def _with_project_account_switches(entrypoint: Any, listing: Dict[str, Any
     listing["project_accounts_taken_out"] = taken_out
     for item in items:
         said = chosen.get(item.get("access_id"))
-        if config.counts_for(_project_of_listed(item)):
+        project_ref = _project_of_listed(item)
+        if project_ref:
+            if not config.counts_for(project_ref):
+                item["project_accounts_none_now"] = True
             item["project_accounts_on"] = switched_on(
                 card_kind=str(item.get("card_kind") or ""), source=str(item.get("source") or ""), chosen=said)
         elif said is False:

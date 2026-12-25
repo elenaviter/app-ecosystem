@@ -43,6 +43,7 @@ const card = {
   resource_grants: { [RES]: ['svc:read'] }, resource_operations: { [RES]: ['read', 'write'] }, account_scope: {},
   properties: {}, composition_mode: '',
   ...(params.has('project') ? { project_accounts_on: params.get('project') === 'on' } : {}),
+  ...(params.has('none-now') ? { project_accounts_none_now: true } : {}),
   ...(hosted ? {
     source: 'agent', card_kind: 'agent', client_id: 'kdcube-agent:assistant@1-0:worker',
     properties: { 'kdcube.agent_capability_selection': selection }, composition_mode: 'and',
