@@ -202,3 +202,31 @@ def test_a_profile_belongs_only_to_the_resource_that_declares_it():
         assert config.authorization_profile_tools(
             ["work:profile:worker"], resource=key
         ) == ()
+
+
+def test_a_profile_s_kind_is_passed_on_and_changes_no_right_and_no_digest():
+    from connection_hub.delegated_credentials.catalog.descriptors import resource_row_digest
+
+    url = "https://runtime.example.test/mcp/records"
+
+    def config(**kind):
+        return oauth_delegated_config_from_connections({"delegated_credentials": {"oauth": {
+            "enabled": True,
+            "capabilities": [{"grant": "records:read", "label": "Read"}],
+            "resources": [{
+                "resource": url,
+                "tools": {"records.list": {"grants": ["records:read"]}, "records.get": {"grants": ["records:read"]}},
+                "authorization_profiles": {"scanner": {"scope": "p:scanner", "operations": ["records.list"], **kind}},
+            }],
+        }}})
+
+    plain, declared = config(), config(kind="machine")
+    assert plain.authorization_profile("p:scanner").kind == ""
+    assert declared.authorization_profile("p:scanner").kind == "machine"
+    for unknown in (None, "", "robot", ["machine"], {"machine": True}, 7):
+        # left out, and the profile stays as it is
+        assert config(kind=unknown).authorization_profile("p:scanner") == plain.authorization_profile("p:scanner")
+    assert resource_row_digest(plain.resource_config(url)) == resource_row_digest(declared.resource_config(url))
+    for one in (plain, declared):
+        assert [tool.name for tool in one.authorization_profile_tools(["p:scanner"], resource=url)] == ["records.list"]
+        assert one.supported_scopes(url) == ("records:read", "p:scanner")

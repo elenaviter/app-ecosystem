@@ -90,6 +90,9 @@ class OAuthDelegatedAuthorizationProfileConfig:
     label: str
     description: str = ""
     operations: tuple[str, ...] = ()
+    # What the profile is for, "machine" or "agent": only a word on the approval's result page. A word nobody knows
+    # is left out and the profile stays. No right depends on it, and it stays out of every descriptor digest.
+    kind: str = ""
 
 
 @dataclass(frozen=True)
@@ -593,6 +596,7 @@ def _parse_authorization_profiles(
         if not name or not scope:
             continue
         operations = _coerce_string_tuple(item.get("operations"))
+        kind = _coerce_str(item.get("kind")) or ""
         out.append(
             OAuthDelegatedAuthorizationProfileConfig(
                 name=name,
@@ -600,6 +604,7 @@ def _parse_authorization_profiles(
                 label=_coerce_str(item.get("label")) or name,
                 description=_coerce_str(item.get("description")) or "",
                 operations=operations,
+                kind=kind if kind in ("machine", "agent") else "",
             )
         )
     return tuple(out)
