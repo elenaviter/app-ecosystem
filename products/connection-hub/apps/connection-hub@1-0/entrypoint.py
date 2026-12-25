@@ -5730,6 +5730,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         card = await access.card_for_access_id(
             grantor_subject=view.grantor_user_id,
             access_id=view.registry_access_id,
+            with_policies=False,
         )
         if card is None or card.client_id != view.client_id:
             return {"ok": False, "error": "agent_card_not_found", "status": 403}
