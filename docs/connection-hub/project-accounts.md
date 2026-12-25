@@ -94,7 +94,7 @@ All take the person from the browser's session, never from the request.
 | `project_account_loans_mine` `{}` | everybody, about their own accounts | `loans` with the project of each |
 | `project_account_loan_uses` `{project_ref, loan_id}` | the account's person, owners and admins | `uses`, newest first |
 | `project_account_loan_open` `{project_ref, loans: [{account_id, rights}]}` | owners and admins | `url` of the page |
-| `project_account_loan_lower` `{project_ref, loan_id, rights}` | owners and admins | the changed record; above what was allowed `lender_must_allow` |
+| `project_account_loan_lower` `{project_ref, loan_id, rights}` | owners and admins | the changed record; above what was allowed `lender_must_allow`. Set by the account's person it is the new limit: another admin can lower it, never raise it again |
 | `project_account_loan_end` `{project_ref, loan_id}` | the account's person, owners and admins | `ended` |
 | `project_account_question_read`, `project_account_question_answer` | this browser of this person, once, for ten minutes | used by the page itself |
 | `project_account_switch_choose` `{client_id, on}` or `{project_ref, on}` | the agent's owner | `on` |

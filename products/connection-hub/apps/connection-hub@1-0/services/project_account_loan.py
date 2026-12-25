@@ -4,8 +4,8 @@
 """One person's connected account that a project may use: the record of it.
 
 The account stays its person's own. A record names the application and its project, the lender, the account with its
-present connection, and two sets of rights: ``rights_allowed`` is what the lender said yes to, ``rights`` is
-what counts now and is never more. ``lender_term`` is the application's mark of the lender's role at their yes: another
+present connection, and two sets of rights: ``rights_allowed`` is the lender's latest word, whether a yes or a level they
+set themselves; ``rights`` is what counts now and is never more, so what a lender took back no other admin gives again. ``lender_term`` is the application's mark of the lender's role at their yes: another
 mark later means the role was written in between. It holds no key and no address. A record that ended never opens again; the same
 account chosen once more gets a new record.
 
@@ -128,8 +128,8 @@ class PostgresProjectAccountLoans:
     async def allow_all(self, answers: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         """The lender's own yes to several accounts at once: all are saved or none.
 
-        Each opens its record, or widens and sets the open one. ``expected_revision`` is the revision the lender saw,
-        0 when none was open. What they allowed before stays allowed; what counts now is exactly what this yes names.
+        Each opens its record or sets the open one. ``expected_revision`` is the revision the lender saw, 0 when none was
+        open. Allowed is exactly what this yes names: an earlier yes, perhaps of another term, brings nothing back.
         """
         rows = sorted((_checked_yes(**yes) for yes in answers), key=lambda row: row["key"])   # one order for the locks
         async with self._pool.acquire() as connection, connection.transaction():
@@ -150,16 +150,16 @@ class PostgresProjectAccountLoans:
                            incarnation, rights_allowed, rights, changed_by, application, lender_term)
                     VALUES ($1,$2,$3,$4,$5,$6,($7::text)::jsonb,($7::text)::jsonb,$3,$8,$9) RETURNING *""",
                 uuid.uuid4().hex, *key, incarnation, json.dumps(wanted), self._application, lender_term)
-        allowed = sorted({*_rights(row["rights_allowed"]), *wanted})
         return await connection.fetchrow(
-            f"""UPDATE {self._table} SET incarnation=$2, rights_allowed=($3::text)::jsonb, rights=($4::text)::jsonb,
-                       revision=revision+1, changed_at=NOW(), changed_by=$5, lender_term=$6
-                WHERE loan_id=$1 RETURNING *""",
-            row["loan_id"], incarnation, json.dumps(allowed), json.dumps(wanted), key[1], lender_term)
+            f"""UPDATE {self._table} SET incarnation=$2, rights_allowed=($3::text)::jsonb, rights=($3::text)::jsonb,
+                       revision=revision+1, changed_at=NOW(), changed_by=$4, lender_term=$5
+                WHERE loan_id=$1 RETURNING *""", row["loan_id"], incarnation, json.dumps(wanted), key[1], lender_term)
 
     async def set_rights(self, *, project_ref: str, loan_id: str, rights: Any, changed_by: str,
                          expected_revision: int) -> dict[str, Any]:
-        """Set what counts now, within what the lender allowed. More than that needs the lender's own yes."""
+        """Set what counts now, within what the lender allowed. More than that needs the lender's own yes.
+
+        Set by the lender it is also the new limit, even when nothing else changes: another admin may have lowered first."""
         wanted = normalized_rights(rights)
         _text(changed_by, "changed_by_invalid")
         async with self._pool.acquire() as connection, connection.transaction():
@@ -168,11 +168,13 @@ class PostgresProjectAccountLoans:
                 raise ProjectAccountLoanError("project_account_revision_conflict")
             if not set(wanted) <= set(_rights(row["rights_allowed"])):
                 raise ProjectAccountLoanError("lender_must_allow")
-            if wanted == _rights(row["rights"]):
+            allowed = wanted if changed_by == row["lender_subject"] else _rights(row["rights_allowed"])
+            if (wanted, allowed) == (_rights(row["rights"]), _rights(row["rights_allowed"])):
                 return _view(row)
             saved = await connection.fetchrow(
-                f"""UPDATE {self._table} SET rights=($2::text)::jsonb, revision=revision+1, changed_at=NOW(),
-                           changed_by=$3 WHERE loan_id=$1 RETURNING *""", loan_id, json.dumps(wanted), changed_by)
+                f"""UPDATE {self._table} SET rights=($2::text)::jsonb, rights_allowed=($4::text)::jsonb,
+                           revision=revision+1, changed_at=NOW(), changed_by=$3 WHERE loan_id=$1 RETURNING *""",
+                loan_id, json.dumps(wanted), changed_by, json.dumps(allowed))
         return _view(saved)
 
     async def end(self, *, project_ref: str, loan_id: str, ended_by: str, reason: str) -> dict[str, Any]:
