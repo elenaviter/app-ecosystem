@@ -370,12 +370,18 @@ def test_the_list_of_cards_says_what_each_call_will_say(monkeypatch):
     assert listing["project_accounts"] is True
     assert {item["access_id"]: item["project_accounts_on"] for item in cards if "project_accounts_on" in item} == {
         "present": True, "taken-out": False, "by-hand": False}
-    # A project that isn't listed: no switch, but the choice at an approval, and an earlier no is told.
+    assert not any("project_accounts_none_now" in item for item in cards)
+    # A project that isn't listed: the same switch, marked. Who works in no project has none, and an earlier no is told.
     listed[:] = ["choir"]
-    listing = {"ok": True, "platform_user_id": "ben", "items": [card("present"), card("taken-out")]}
+    listing = {"ok": True, "platform_user_id": "ben", "items": [
+        card("present"), card("taken-out"), card("no-project", control_card=None), card("of-ana", grantor_subject="ana")]}
     look = lambda: asyncio.run(_entrypoint._with_project_account_switches(SimpleNamespace(pg_pool=object()), listing))
     look()
-    assert listing["project_accounts"] is True and not any("project_accounts_on" in item for item in listing["items"])
+    assert listing["project_accounts"] is True
+    assert [(item.get("project_accounts_on"), item.get("project_accounts_none_now")) for item in listing["items"]] == [
+        (True, True), (False, True), (None, None), (None, None)]
+    listing = {"ok": True, "platform_user_id": "ben", "items": [card("present"), card("taken-out", control_card=None)]}
+    look()
     assert [item.get("project_accounts_no") for item in listing["items"]] == [None, True]
     listing = {"ok": True, "platform_user_id": "ben", "items": []}   # somebody's first agent
     look()
