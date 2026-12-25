@@ -94,7 +94,9 @@ async def agent_launch_consent(
                 if prepared.get("ok") is not True:
                     return prepared
                 selected_profile = {"resource": resource, "catalog_version": prepared["catalog_version"],
-                                    "permissions": prepared["permissions"]}
+                                    "permissions": prepared["permissions"],
+                                    # which profile it is for, and how the device is compared (``person_device_approval``)
+                                    **{key: prepared[key] for key in ("profile", "match") if key in prepared}}
         else:
             scope = None
         consent = await store.save(project_ref=project_ref, owner_subject=owner, scope=scope,
@@ -211,7 +213,7 @@ async def agent_launch_pool(
 
 
 # W2478: what a launch consent's approval profile actually grants, without prose.
-WORKER_PROFILE_SCOPE = "work:profile:worker"
+WORKER_PROFILE = "worker"
 
 
 # Fields that only say how a row is shown; every other field of a resource row, of its tools and profiles, and of the
@@ -231,8 +233,8 @@ def _without_presentation(value: Any) -> Any:
     return value
 
 
-def worker_profile_projection(connections: Any, resource: str) -> dict[str, Any] | None:
-    """The standard worker profile one catalog gives ``resource``, and everything about the row that decides admission.
+def worker_profile_projection(connections: Any, resource: str, profile: str = WORKER_PROFILE) -> dict[str, Any] | None:
+    """What one catalog gives ``resource`` by the profile of this name, and everything about the row that decides admission.
 
     ``None`` when that catalog declares no such resource or profile. Labels, descriptions and grouping are left out,
     so a wording change leaves it equal; an operation or grant added, removed or moved changes it, and so does any
@@ -250,11 +252,10 @@ def worker_profile_projection(connections: Any, resource: str) -> dict[str, Any]
     if not entry:
         return None
     definition = config.resource_config(entry)
-    if definition is None or not any(
-        profile.scope == WORKER_PROFILE_SCOPE for profile in getattr(definition, "authorization_profiles", ())
-    ):
+    scope = next((item.scope for item in getattr(definition, "authorization_profiles", ()) if item.name == profile), "")
+    if not scope:
         return None
-    proposal = requested_card_selection([WORKER_PROFILE_SCOPE], config=config, resource=entry, full_catalog=False)
+    proposal = requested_card_selection([scope], config=config, resource=entry, full_catalog=False)
     grants = sorted({str(item) for item in proposal["resource_grants"].get(entry) or ()})
     operations = sorted({str(item) for item in proposal["resource_operations"].get(entry) or ()})
     row = dataclasses.asdict(definition)
@@ -264,7 +265,7 @@ def worker_profile_projection(connections: Any, resource: str) -> dict[str, Any]
     # out here, of the profile only; anywhere else in the row a ``kind`` counts.
     row["authorization_profiles"] = [{key: value for key, value in profile.items() if key != "kind"}
                                      for profile in row.get("authorization_profiles") or ()
-                                     if profile.get("scope") == WORKER_PROFILE_SCOPE]
+                                     if profile.get("scope") == scope]
     capabilities = config.capability_map()
     canonical = lambda value: json.loads(json.dumps(_without_presentation(value), sort_keys=True, default=str))
     return {
@@ -278,7 +279,17 @@ def worker_profile_projection(connections: Any, resource: str) -> dict[str, Any]
     }
 
 
-def launch_profile_change(*, saved: Any, active: Any, resource: str, permissions: Any) -> dict[str, Any]:
+def launch_profile_whole(*, active: Any, resource: str, permissions: Any, profile: str = WORKER_PROFILE) -> dict[str, Any] | None:
+    """Everything the profile gives, as an upper limit: for a yes that nothing has changed under."""
+    now = worker_profile_projection(active, resource, profile)
+    grants = sorted(set(now["grants"]) & {str(item) for item in permissions or ()}) if now else []
+    return {"resource_operations": {now["resource"]: now["operations"]}, "resource_grants": {now["resource"]: grants},
+            "named_service_operations": now["named_service_operations"]} if grants and now["operations"] else None
+
+
+def launch_profile_change(
+    *, saved: Any, active: Any, resource: str, permissions: Any, profile: str = WORKER_PROFILE,
+) -> dict[str, Any]:
     """What changed for a consent saved under ``saved`` now that ``active`` serves; ``{}`` when nothing it grants did.
 
     ``saved`` and ``active`` are the two catalogs' ``connections``; ``saved`` is ``None`` when that version is gone.
@@ -287,8 +298,8 @@ def launch_profile_change(*, saved: Any, active: Any, resource: str, permissions
     """
     if saved is None:
         return {"reason": "baseline_missing"}
-    before = worker_profile_projection(saved, resource)
-    after = worker_profile_projection(active, resource)
+    before = worker_profile_projection(saved, resource, profile)
+    after = worker_profile_projection(active, resource, profile)
     if before is None or after is None:
         return {"reason": "worker_profile_missing"}
     consented = sorted({str(item) for item in permissions or ()})
@@ -323,7 +334,9 @@ def launch_profile_change(*, saved: Any, active: Any, resource: str, permissions
 _ROW_FIELDS_COMPARED_BY_RIGHT = frozenset({"grants", "tools", "authorization_profiles", "managed_grants", "named_services"})
 
 
-def launch_profile_within(*, saved: Any, active: Any, resource: str, permissions: Any) -> dict[str, Any] | None:
+def launch_profile_within(
+    *, saved: Any, active: Any, resource: str, permissions: Any, profile: str = WORKER_PROFILE,
+) -> dict[str, Any] | None:
     """What of an approval given under ``saved`` still stands under ``active``: the upper limit of a new Card.
 
     An operation stays when it was approved, still belongs to the profile, is defined as it was, and needs only grants
@@ -331,8 +344,8 @@ def launch_profile_within(*, saved: Any, active: Any, resource: str, permissions
     that is gone, and one whose definition moved, because how much more it covers cannot be told. ``None`` when nothing
     can be told or nothing remains; the caller then refuses.
     """
-    before = worker_profile_projection(saved, resource) if saved is not None else None
-    after = worker_profile_projection(active, resource)
+    before = worker_profile_projection(saved, resource, profile) if saved is not None else None
+    after = worker_profile_projection(active, resource, profile)
     if before is None or after is None or before["resource"] != after["resource"]:
         return None
     old, new = before["row"], after["row"]

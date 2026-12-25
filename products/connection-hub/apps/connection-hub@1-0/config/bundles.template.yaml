@@ -286,6 +286,21 @@ bundles:
               #     provider_id: "<platform_provider_id>"
               #     entrypoint: "consent"
             issuer: ""
+            # Which application may approve a waiting device for a person who
+            # allowed it before, for which resource and authorization profile,
+            # and what the device must say about itself. Empty: none may. It is
+            # read here only, never from an application's delegated_catalog.
+            # Your project host starts agents for people with an entry like
+            # this one, with these four facts by these names:
+            # - application: "projects@1-0"
+            #   resource: "projects:desk"
+            #   profile: "worker"
+            #   match:
+            #     machine: {field: kdcube_machine_id}
+            #     runtime: {field: kdcube_agent_provider}
+            #     runtime_session_id: {field: kdcube_agent_session_id}
+            #     account_fingerprint: {field: kdcube_agent_account.email, compare: sha256}
+            device_approvals: []
             public_clients:
             - client_id: "claude"
               grant_types:

@@ -27,6 +27,15 @@ BUNDLE_ROOT = Path(__file__).resolve().parents[1]
 OPERATIONS = ("project_agent_card_get", "project_agent_card_update", "project_agent_card_apply_profile")
 
 
+@pytest.fixture(autouse=True)
+def _earlier_platform(monkeypatch):
+    """Here the platform has no general approval yet; with it: ``test_person_device_approval.py``."""
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+
+    for name in ("prepare_device_approval", "approve_device_for_person"):
+        monkeypatch.delattr(routes, name, raising=False)
+
+
 def _entrypoint_module():
     _name, module = load_dynamic_module_for_path(BUNDLE_ROOT / "entrypoint.py")
     return module
