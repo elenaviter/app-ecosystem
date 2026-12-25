@@ -45,15 +45,23 @@ bundles:
                 visibility: *default_visibility
               delegated_access_list:
                 visibility: *default_visibility
+              action_confirmation_read:
+                visibility: *default_visibility
+              action_confirmation_decide:
+                visibility: *default_visibility
               delegated_access_create:
                 visibility: *default_visibility
               project_operation_authorize:
+                visibility: *default_visibility
+              project_agent_launch_consent:
                 visibility: *default_visibility
               delegated_access_update:
                 visibility: *default_visibility
               delegated_access_apply_profile:
                 visibility: *default_visibility
               delegated_invocation_policy_set:
+                visibility: *default_visibility
+              delegated_invocation_policies_read:
                 visibility: *default_visibility
               delegated_access_renew:
                 visibility: *default_visibility
@@ -95,6 +103,20 @@ bundles:
                 visibility: *default_visibility
               remote_mcp_connector_delete:
                 visibility: *default_visibility
+              remote_a2a_connectors_list:
+                visibility: *default_visibility
+              remote_a2a_connector_create:
+                visibility: *default_visibility
+              remote_a2a_connector_refresh:
+                visibility: *default_visibility
+              remote_a2a_connector_accept_descriptor:
+                visibility: *default_visibility
+              remote_a2a_connector_set_enabled:
+                visibility: *default_visibility
+              remote_a2a_connector_update_credential:
+                visibility: *default_visibility
+              remote_a2a_connector_delete:
+                visibility: *default_visibility
               delegated_mcp_gateway_access:
                 visibility: *default_visibility
           mcp:
@@ -110,27 +132,53 @@ bundles:
             connections_settings:
               visibility: *default_visibility
 
-      project_membership:
-        provider:
+      # W374: who Connection Hub asks, configured by name. Each authority is an
+      # in-platform app operation (kind app_operation: bundle_id + operation,
+      # both required); kind https is reserved and refused by name until it is
+      # implemented. A name left out is unconfigured, and its port refuses by
+      # name. See docs/connection-hub/package/delegated-cards.md.
+      authorities:
+        membership:
+          kind: app_operation
           bundle_id: "problem-board@1-0"
           operation: "project_membership_resolve"
-          # W319: "may this person open or change this agent's Card", asked
-          # of the same host under the person's session.
-          agent_card_operation: "project_agent_card_authorize"
-          # W260: "may this person read or change this project's Control Card",
-          # asked of the same host under the person's session; the host names
-          # the Card's creator, under whose key the Card is stored.
-          control_card_operation: "project_control_card_authorize"
-          # W371: "may this agent use GitHub for this repository", asked for
-          # an agent (no person session), so Connection Hub signs it with a
-          # secret shared with the host alone (bundles.secrets:
-          # project_membership.peer_proof_secret). Without it, GitHub tokens
-          # are refused by name.
-          github_authorize_operation: "project_agent_github_authorize"
+          administrative_roles: [owner, admin]
+        # W319: "may this person open or change this agent's Card", asked of
+        # the same host under the person's session.
+        agent_card:
+          kind: app_operation
+          bundle_id: "problem-board@1-0"
+          operation: "project_agent_card_authorize"
+        # W260: "may this person read or change this project's Control Card",
+        # asked of the same host under the person's session; the host names
+        # the Card's creator, under whose key the Card is stored.
+        control_card:
+          kind: app_operation
+          bundle_id: "problem-board@1-0"
+          operation: "project_control_card_authorize"
+        # W371: "may this agent use GitHub for this repository", asked for an
+        # agent (no person session), so Connection Hub signs it with a secret
+        # shared with the host alone (bundles.secrets:
+        # project_membership.peer_proof_secret). Without it, GitHub tokens are
+        # refused by name.
+        credential_release:
+          kind: app_operation
+          bundle_id: "problem-board@1-0"
+          operation: "project_agent_github_authorize"
           peer_proof_secret_ref: "project_membership.peer_proof_secret"
-        administrative_roles:
-        - owner
-        - admin
+      # Deprecated (W374): the legacy block. It is still read, exactly as
+      # before, but only when the descriptor has no `authorities` block; the
+      # two are never mixed. New descriptors use `authorities` above.
+      #
+      # project_membership:
+      #   provider:
+      #     bundle_id: "problem-board@1-0"
+      #     operation: "project_membership_resolve"
+      #     agent_card_operation: "project_agent_card_authorize"
+      #     control_card_operation: "project_control_card_authorize"
+      #     github_authorize_operation: "project_agent_github_authorize"
+      #     peer_proof_secret_ref: "project_membership.peer_proof_secret"
+      #   administrative_roles: [owner, admin]
 
       project_invitation_binding:
         provider:
@@ -138,12 +186,66 @@ bundles:
           operation: "project_invitation_binding_resolve"
 
       connections:
+        card_transactions:
+          candidate_registration_enabled: false
+          # A dedicated Hub-only secret provider reference. Keep it out of all peer descriptors.
+          candidate_registration_attestation_secret_ref: ""
         oauth:
             # Public base for Connection Hub browser callbacks when a flow does
             # not have a more specific public_base_url.
             # Empty -> derived from the request host at runtime.
           public_base_url: "https://<PUBLIC_HOST>"
         delegated_credentials:
+          # W918: what a project's External MCP switch may admit of its
+          # members' own connectors (urn:connection-hub:remote-mcp:<id>).
+          # The project Control holds only the on/off switch; this is the
+          # deployment's ceiling. Remove it, or leave it invalid, and every
+          # project's switch stays closed.
+          # How the references of your project host's projects begin. Another
+          # application's Controls then keep folding like any other. Empty:
+          # every application's Control is read as a project's own. Check it
+          # against a real reference: with a prefix that matches none, a
+          # project's switch that is on lets no connector pass.
+          project_reference_prefix: ""
+          project_resource_families:
+          - id: user_external_mcp
+            resource_kinds: [remote_mcp]
+            authority_sources: [delegated_card]
+            resource_patterns: ["urn:connection-hub:remote-mcp:*"]
+            allowed_tools: ["*"]
+            max_resources: 8
+            max_tools_per_resource: 64
+          # W937: the same for members' own A2A connectors
+          # (urn:connection-hub:remote-a2a:<id>), behind the project's A2A
+          # switch (a2a_family), which is off unless the project sets it.
+          - id: user_external_a2a
+            resource_kinds: [remote_a2a]
+            authority_sources: [delegated_card]
+            resource_patterns: ["urn:connection-hub:remote-a2a:*"]
+            allowed_tools: ["*"]
+            max_resources: 8
+            max_tools_per_resource: 36
+          # Opaque external issuer ports; no policy or secret values here.
+          # Missing required issuer providers fail closed. Enable only after
+          # both peers, nonce/reservation stores and existing secret refs qualify.
+          issuer_authorities: {}
+          # Example row (deployment-owned strings, not built-in operation names):
+          # issuer_authorities:
+          #   external-authority:
+          #     bundle_id: "authority-app@1-0"
+          #     operation: "opaque_issuer_decide"
+          #     prepare_operation: "opaque_issuer_prepare"
+          #     finalize_operation: "opaque_issuer_finalize"
+          #     read_operation: "opaque_issuer_identity_read"
+          #     full_snapshot_operation: "opaque_issuer_full_snapshot"
+          # Read and full export are separate capabilities, never implied by
+          # the write operation. Full snapshots are internal personal data.
+          # Exact widening updates use the configured write issuer and an
+          # issuer-owned immutable context. Their internal orchestration scope
+          # is not a request/descriptor grant and does not approve a mutation.
+          #     service_id: "connection-hub"
+          #     peer_proof_secret_ref: "existing.approved.peer_secret"
+          #     adapter_id: "authority-app:issuer-v1"
           # The source stays selected until a reviewed cutover writes its
           # activation receipt. After apply, select postgresql and add the
           # exact generation_id returned by that receipt.
@@ -171,6 +273,10 @@ bundles:
           oauth:
             enabled: false
             brand: "KDCube"
+            original_exchange:
+              # Created once by the KDCube local installer in its selected
+              # secret provider; preserve while refresh credentials remain valid.
+              refresh_signing_secret_ref: "oauth_original.refresh_signing_secret"
               # Optional: render delegated credential consent in a bundle-hosted
               # UI declared on an authority provider. Connection Hub still owns
               # approve/deny validation and token issuance.
@@ -256,6 +362,10 @@ bundles:
               label: "Delete KDCube secret"
               description: "Delete one exact deployment or application secret through the configured provider."
               delegable_roles: ["kdcube:role:super-admin"]
+            - grant: "kdcube.management.user_props.import"
+              label: "Import KDCube user props"
+              description: "Insert exported user props into the deployment, never overwriting a stored one."
+              delegable_roles: ["kdcube:role:super-admin"]
             - grant: "conversations:read"
               label: "Read your conversations"
               description: "Read the approving user's own KDCube conversations through delegated named-service tools."
@@ -296,6 +406,14 @@ bundles:
             - grant: "external_mcp:use"
               label: "Use connected external MCP tools"
               description: "Call only the external MCP tools selected on this delegated access card."
+              delegable_roles:
+              - "kdcube:role:registered"
+              - "kdcube:role:paid"
+              - "kdcube:role:privileged"
+              - "kdcube:role:super-admin"
+            - grant: "external_a2a:use"
+              label: "Use connected external agents"
+              description: "Send tasks only to the external A2A agents and skills selected on this delegated access card."
               delegable_roles:
               - "kdcube:role:registered"
               - "kdcube:role:paid"
@@ -478,6 +596,16 @@ bundles:
                   label: "Delete secret"
                   description: "Delete the exact secret through the configured provider."
                   grants: ["kdcube.management.secret.delete"]
+            - resource: "urn:kdcube:management:user-props:*:*"
+              label: "KDCube user props"
+              description: "Import exported user props into the deployment (W890)."
+              admin_only: true
+              resource_selection: true
+              operations:
+                kdcube.management.user_props.import:
+                  label: "Import user props"
+                  description: "Insert exported user props, never overwriting; counts only."
+                  grants: ["kdcube.management.user_props.import"]
             - resource: "*/api/integrations/bundles/*/*/user-memories@2026-06-26/public/mcp/memories*"
               label: "User memories MCP"
               identity_scope: "grantor_identity_family"
@@ -1588,6 +1716,15 @@ bundles:
                             grants:
                             - "named_services:use"
                             - "linkedin:org:read"
+            - resource: "*/api/integrations/bundles/*/*/connection-hub@1-0/public/project_agent_github_token_issue"
+              label: "Project GitHub key issuance"
+              description: "Request the owner's key for an approved repository on a project the agent attends."
+              resource_selection: true
+              operations:
+                project_agent_github_token_issue:
+                  label: "Request a project GitHub key"
+                  description: "The project host checks attendance, Use GitHub, and the requested repository."
+                  grants: ["kdcube:role:registered"]
             - resource: "*/api/integrations/bundles/*/*/connection-hub@1-0/public/mcp/delegated_mcp_gateway*"
               label: "Connection Hub delegated MCP gateway"
               identity_scope: "grantor"
@@ -1615,9 +1752,27 @@ bundles:
                 resources:
                 - "urn:kdcube:management:deployment:*:*"
                 - "urn:kdcube:management:secret:*:*:*:*:*"
+                - "urn:kdcube:management:user-props:*:*"
                 request_bound_operations:
                 - "kdcube.management.application.reload"
+                - "kdcube.management.user_props.import"
                 request_permit_ttl_seconds: 600
+              # W609: Problem Board reads one Telegram subject per platform user
+              # (identity_provider_subject_resolve) to post its notifications.
+              # W615: it also asks project_operation_authorize_for_person for a
+              # Telegram reply's sender, proven through that person's Telegram
+              # edge. Its OWN signing secret (never another service's); each
+              # resource names one provider and one purpose.
+              problem-board:
+                label: "Problem Board"
+                enabled: true
+                secret_ref: "connections.delegated_credentials.admission.services.problem-board.signing_secret"
+                resources:
+                - "urn:kdcube:identity:provider-subject:telegram"
+                - "urn:kdcube:project-operation:telegram"
+                # W1874: it asks the project's owner to confirm a Reveal on their
+                # own device (action_confirmation_create and _poll); Hub issues nothing.
+                - "urn:kdcube:action-confirmation"
           # Legacy connection-provider app registry. New per-user delegated
           # external credentials live under delegated_to_kdcube below.
         providers: {}
@@ -1905,6 +2060,19 @@ bundles:
           outbound:
             # Public HTTPS endpoints are accepted by default. Development
             # deployments can explicitly allow a local fixture host.
+            allow_http: false
+            allow_private_networks: false
+            allowed_hosts: []
+        remote_a2a:
+          # W937: outbound A2A connectors. The credential lives in the user's
+          # secret store; the connector record keeps an opaque reference.
+          read_timeout_seconds: 30
+          max_response_bytes: 1048576
+          # The credential goes to the card's JSON-RPC endpoint. An endpoint on
+          # another origin than the card URL is refused at registration
+          # (card_endpoint_cross_origin) until this is set.
+          allow_cross_origin_endpoint: false
+          outbound:
             allow_http: false
             allow_private_networks: false
             allowed_hosts: []

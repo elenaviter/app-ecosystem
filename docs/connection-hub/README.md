@@ -12,6 +12,7 @@ keywords:
 see_also:
   - ./quick-start-local.md
   - ./custom-mcp-connector.md
+  - ./remote-a2a-connector.md
   - ./local-client-helper.md
   - ./macos-user-presence-helper.md
   - ./configuration-and-capabilities.md
@@ -84,12 +85,17 @@ The package contracts are:
 - [Protect KDCube management on macOS with user presence](macos-user-presence-helper.md)
 - [Connection Hub architecture and semantic requirements](connection-hub-architecture.md)
 - [Delegated authority and admission](package/delegated-authority-and-admission.md)
+- [Identity provider-subject lookup, service-only](identity-provider-subject-lookup.md) (W609: which Telegram account a platform user linked)
+- [Action confirmation, service-only](action-confirmation.md): one named person approves or denies a few sentences on their own device
+- [Project operation for a proven person, service-only](project-operation-for-person.md) (W615: a Telegram reply decided by its sender's own Cards)
 - [Durable PostgreSQL authority generations](package/durable-authority-generations.md)
-- [Refresh retry after a lost token response](package/refresh-retry-after-lost-response.md) (proposed, W408)
+- [Refresh retry after a lost token response](package/refresh-retry-after-lost-response.md) (current policy, approved 2026-09-30, W408)
 - [Delegated secret administration](package/delegated-secret-administration.md)
 - [Aggregate delegated MCP gateway](package/delegated-mcp-gateway.md)
 - [Custom MCP connectors and governed invocation](custom-mcp-connector.md)
+- [Remote A2A connectors: asking an outside agent](remote-a2a-connector.md)
 - [Delegated access cards](package/delegated-cards.md)
+- [Card transactions (W502)](package/card-transactions.md)
 - [OAuth delegated credential protocol](package/oauth-delegated-credential-protocol.md)
 - [Connection Hub and governed MCP end-to-end acceptance](testing/end-to-end-acceptance.md)
 - [Protect an external backend with Connection Hub](recipes/direct-protected-service.md)

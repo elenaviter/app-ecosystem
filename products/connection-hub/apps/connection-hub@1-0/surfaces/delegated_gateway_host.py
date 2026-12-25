@@ -52,6 +52,8 @@ from connection_hub.invocation_policy import (
     SURFACE_OUTER,
     InvocationAuthority,
 )
+from connection_hub.delegated_gateway.providers.external_a2a import ExternalRemoteA2AProvider
+from connection_hub.remote_a2a import connector_id_from_resource as a2a_connector_id_from_resource
 from connection_hub.remote_mcp import connector_id_from_resource
 
 
@@ -140,6 +142,13 @@ def gateway_resource_metadata(
             "resource_disabled",
         )
     )
+    a2a_connector_id = a2a_connector_id_from_resource(resource.resource)
+    if a2a_connector_id:
+        return GatewayResourceMetadata(
+            endpoint_relation="connection_hub_remote_a2a",
+            recovery=recovery,
+            provider_metadata={"gateway_compatible": True, "connector_id": a2a_connector_id},
+        )
     connector_id = connector_id_from_resource(resource.resource)
     if connector_id:
         return GatewayResourceMetadata(
@@ -201,7 +210,7 @@ class HostedCardReader:
     async def read_current(self, caller: GatewayCaller) -> DelegatedCardView | None:
         if caller.access_id != self._access_id:
             return None
-        card = await self._access_service.card_for_access_id(
+        card = await self._access_service.effective_card_for_access_id(
             grantor_subject=self._grantor_subject,
             access_id=self._access_id,
         )
@@ -606,6 +615,7 @@ async def build_hosted_gateway_binding(
     access_service: Any,
     remote_mcp_service: Any,
     invocation_policy_service: Any,
+    remote_a2a_service: Any = None,
     tenant: str,
     project: str,
     connections: Mapping[str, Any],
@@ -619,10 +629,19 @@ async def build_hosted_gateway_binding(
         or not view.client_id
     ):
         raise DelegatedGatewayError("gateway_caller_credential_missing")
-    card = await access_service.card_for_access_id(
-        grantor_subject=view.grantor_user_id,
-        access_id=view.registry_access_id,
-    )
+    try:
+        card = await access_service.effective_card_for_access_id(
+            grantor_subject=view.grantor_user_id,
+            access_id=view.registry_access_id,
+        )
+    except DelegatedGatewayError:
+        raise
+    except Exception:  # noqa: BLE001 - an unresolvable Control or Card store: one fixed code (W981)
+        raise DelegatedGatewayError(
+            "card_authority_unavailable",
+            access_id=view.registry_access_id,
+            retryable=True,
+        ) from None
     if card is None:
         raise DelegatedGatewayError(
             "card_not_found", access_id=view.registry_access_id
@@ -653,17 +672,31 @@ async def build_hosted_gateway_binding(
     providers = DelegatedMCPProviderRegistry(
         (
             ExternalRemoteMCPProvider(remote_mcp_service),
+            *((ExternalRemoteA2AProvider(remote_a2a_service),) if remote_a2a_service is not None else ()),
             ManagedKDCubeMCPProvider(
                 managed_host,
                 resource_kinds=("catalog", "managed_kdcube_mcp"),
             ),
         )
     )
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.current_grantor import (
+        current_grantor_authority,
+    )
+
+    cast = current_grantor_authority(request)
+    if (
+        cast is None or cast.subject != view.grantor_user_id
+        or cast.edge_id != view.registry_access_id
+        or cast.edge_revision != view.card_revision
+        or cast.edge_revision != card.card_revision
+    ):
+        raise DelegatedGatewayError("target_authority_identity_unresolved")
     requestable = HostedRequestableResources(
         access_service=access_service,
         grantor_user={
             "user_id": view.grantor_user_id,
-            "roles": list(view.grantor_roles),
+            "roles": list(cast.roles),
+            "permissions": list(cast.permissions),
         },
         tenant=tenant,
         project=project,

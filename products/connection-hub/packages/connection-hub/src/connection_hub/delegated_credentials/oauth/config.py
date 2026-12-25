@@ -128,11 +128,31 @@ class OAuthDelegatedResourceConfig:
     named_services: Mapping[str, Any] = field(default_factory=dict)
     admin_only: bool = False
     resource_selection: bool = False
+    # W937: a Card holding this row is admitted only at or under its own entry_resource
+    # (entry_binding). Authorization, so inside the catalog digest.
+    entry_bound: bool = False
     selector_type: str = ""
     authorization_profiles: tuple[OAuthDelegatedAuthorizationProfileConfig, ...] = ()
     # How this resource's operations are grouped for a Card editor (see
     # parse_operation_groups); presentation only, outside every digest.
     operation_groups: tuple[Mapping[str, Any], ...] = ()
+    # Grants of this resource that only the owning application sets, through its own
+    # operations. A Card editor shows them but cannot change them, and a client Card
+    # upsert that adds or removes one is refused (managed_grant_not_editable).
+    managed_grants: tuple[str, ...] = ()
+    # The operations a PERSON's Card decides for this resource, as the application declares
+    # them (W667). A person's Card editor shows only these (minus person_card: false); every
+    # other operation is hidden there, never edited. Empty: not declared, every operation shown.
+    # Presentation only, outside every digest.
+    person_card_operations: tuple[str, ...] = ()
+    # W748: the operations every member of the application's scope (a project) holds by membership,
+    # whatever their Card holds. A person's Card editor shows them ticked ("in effect for you"),
+    # disabled; any other operation no person Card decides shows unticked. Presentation only.
+    person_member_operations: tuple[str, ...] = ()
+    # W775: the operations only an agent's own channel calls (the application's declaration). A person's Card
+    # editor folds them away under "Agent-only tools (not for people)" with no Control warning; an agent's
+    # Card is unchanged. Presentation only, outside every digest; never a selection or save rule.
+    person_agent_operations: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -602,6 +622,32 @@ def _nested_named_service_grants(raw: Any) -> tuple[str, ...]:
     return _ordered_union(grants)
 
 
+def _person_card_operations(raw: Any, tools: tuple[Any, ...]) -> tuple[str, ...]:
+    """The declared person-Card operations, in catalog order and only among the resource's own tools."""
+    declared = set(_coerce_string_tuple(raw))
+    return tuple(tool.name for tool in tools if tool.name in declared)
+
+
+def _person_member_operations(raw: Any, tools: tuple[Any, ...], decided: tuple[str, ...]) -> tuple[str, ...]:
+    """W748: the declared membership operations, in catalog order, among the resource's own tools and never
+    one a person's Card decides (that one's tick is the Card's own)."""
+    declared = set(_coerce_string_tuple(raw)) - set(decided)
+    return tuple(tool.name for tool in tools if tool.name in declared)
+
+
+def _person_agent_operations(raw: Any, tools: tuple[Any, ...], person: tuple[str, ...]) -> tuple[str, ...]:
+    """W775: the declared agent-only operations, in catalog order, among the resource's own tools and never one
+    a person's Card decides or a member holds (an operation a person may call is never folded away)."""
+    declared = set(_coerce_string_tuple(raw)) - set(person)
+    return tuple(tool.name for tool in tools if tool.name in declared)
+
+
+def _managed_grants(raw: Any, grants: tuple[str, ...]) -> tuple[str, ...]:
+    """A resource's application-managed grants: declared, and only among the resource's own grants."""
+    declared = set(_coerce_string_tuple(raw))
+    return tuple(grant for grant in grants if grant in declared)
+
+
 def _parse_resources(raw: Any) -> tuple[OAuthDelegatedResourceConfig, ...]:
     if raw is None:
         return ()
@@ -659,6 +705,10 @@ def _parse_resources(raw: Any) -> tuple[OAuthDelegatedResourceConfig, ...]:
                     item.get("resource_selection") or item.get("resourceSelection"),
                     default=False,
                 ),
+                entry_bound=_coerce_bool(
+                    item.get("entry_bound") or item.get("entryBound"),
+                    default=False,
+                ),
                 selector_type=_coerce_str(
                     item.get("selector_type") or item.get("selectorType")
                 )
@@ -668,6 +718,16 @@ def _parse_resources(raw: Any) -> tuple[OAuthDelegatedResourceConfig, ...]:
                     or item.get("authorizationProfiles")
                 ),
                 operation_groups=parse_operation_groups(item.get("operation_groups")),
+                managed_grants=_managed_grants(item.get("managed_grants"), explicit_grants or _ordered_union(
+                    [*(grant for tool in tools for grant in tool.grants), *namespace_grants])),
+                person_card_operations=_person_card_operations(item.get("person_card_operations"), tools),
+                person_member_operations=_person_member_operations(
+                    item.get("person_member_operations"), tools,
+                    _person_card_operations(item.get("person_card_operations"), tools)),
+                person_agent_operations=_person_agent_operations(
+                    item.get("person_agent_operations"), tools,
+                    (*_person_card_operations(item.get("person_card_operations"), tools),
+                     *_coerce_string_tuple(item.get("person_member_operations")))),
             )
         )
     return tuple(out)

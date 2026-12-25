@@ -245,8 +245,41 @@ def test_a_decision_is_read_strictly():
 
 def _real_card():
     from test_agent_capability_control_sync import NAMED_RESOURCE, _service
+    from datetime import datetime, timedelta, timezone
+    from connection_hub.delegated_credentials.issuer_gate import IssuerRegistry
 
     service, _ = _service(named_services=True)
+    # This legacy domain-port fixture now also supplies the independent generic
+    # issuer capability required for externally managed credentialless writes.
+    # Its fake store has no suspension between the revision check, gate and write;
+    # the real shared-lock/no-effect behavior is tested in test_issuer_mutations.
+    persistence = service._cards()
+
+    async def persist_guarded(authority, handles, *, subject_hash, expected_revision, before_commit):
+        current = await persistence.current_revision(authority.access_id, subject_hash=subject_hash)
+        if current != expected_revision:
+            from connection_hub.delegated_credentials.cards.service import CardConflict
+            raise CardConflict("card_revision_moved", current_revision=current)
+        await before_commit()
+        await persistence.persist(authority, handles, subject_hash=subject_hash, expected_revision=expected_revision)
+
+    persistence.persist_guarded = persist_guarded
+
+    class FixtureIssuer:
+        issuer_kind = "project"
+        adapter_id = "independent-fixture-issuer"
+
+        async def prepare_context(self, request, **kwargs):
+            return "fixture-exact-request-context"
+
+        async def decide(self, request):
+            return True, "fixture", "fixture-policy-v1", datetime.now(timezone.utc) + timedelta(seconds=30)
+
+        async def finalize_context(self, request, *, outcome):
+            return True
+
+    service._issuers = IssuerRegistry()
+    service._issuers.register(FixtureIssuer())
     creator = {"user_id": CREATOR, "roles": ["kdcube:role:super-admin"], "permissions": []}
     made = asyncio.run(service.control_card_create(
         creator, issuer_ref=PROJECT, issuer_kind="project", issuer_label="One",
@@ -310,9 +343,12 @@ def test_an_editor_with_fewer_grants_than_the_card_saves_an_unrelated_change_but
     """
 
     service, creator, control_id, resource = _real_card()
-    asyncio.run(service.control_card_update(
-        creator, control_id=control_id, resource_grants={resource: ["named_services:use", "slack:read"]},
+    # W562 F3: the creator widens a project's Control Card through the project too.
+    widened = asyncio.run(ProjectControlCardAccess(service, _real_port(control_id, via="owner")).update(
+        creator, control_id=control_id, project_ref=PROJECT, request_id="req-widen",
+        resource_grants={resource: ["named_services:use", "slack:read"]},
     ))
+    assert widened.get("ok") is True, widened
     ada = {"user_id": "ada", "roles": ["kdcube:role:registered"], "permissions": []}
     access = ProjectControlCardAccess(service, _real_port(control_id))
     renamed = asyncio.run(access.update(
@@ -352,3 +388,31 @@ def test_a_control_card_not_held_by_a_project_stays_editable_by_its_creator():
     opened = asyncio.run(service.control_card_get(creator, control_id=control_id))
     assert opened["access"]["resource_grants"][NAMED_RESOURCE] == ["named_services:use", "slack:read"]
     assert "viewer" not in opened, "no project read-only view on a Card no project holds"
+
+
+@pytest.mark.parametrize("via, can_edit", [("project_admin", True), ("project_member", False)])
+def test_a_non_creator_without_platform_roles_reads_the_project_control_card_only_through_the_project(via, can_edit):
+    # W920 (live 2026-10-21): "Open <project>" on an agent Card asked the creator-only path and an ordinary
+    # project admin got control_card_not_found. Reading must not depend on who created the Card, nor on a
+    # platform role: the project's answer alone lets this person in.
+    service, creator, control_id, resource = _real_card()
+    person = {"user_id": "plain-admin", "roles": ["kdcube:role:registered"], "permissions": []}
+    assert asyncio.run(service.control_card_get(person, control_id=control_id))["error"] == "control_card_not_found"
+
+    port = Port({"read": _allow(via, "read", {"control_id": control_id})})
+    opened = asyncio.run(ProjectControlCardAccess(service, port).get(person, control_id=control_id, project_ref=PROJECT))
+    assert opened["ok"] is True, opened
+    assert opened["access"]["access_id"] == control_id
+    assert opened["access"]["grantor_subject"] == CREATOR, "read under the creator's key, not the reader's"
+    assert opened["access"]["via"] == via and opened["access"]["can_edit"] is can_edit
+    # An editor is answered by the read alone; for a member the project is also asked about writing, and refuses.
+    assert [call["action"] for call in port.calls] == (["read"] if can_edit else ["read", "write"])
+
+
+def test_a_project_that_refuses_the_reader_opens_nothing_even_for_an_existing_card():
+    # The project path is the only door for a non-creator: a refusal is a refusal, never a creator-path fallback.
+    service, creator, control_id, resource = _real_card()
+    person = {"user_id": "outsider", "roles": ["kdcube:role:registered"], "permissions": []}
+    refused = asyncio.run(ProjectControlCardAccess(service, Port()).get(person, control_id=control_id, project_ref=PROJECT))
+    assert refused["ok"] is False and refused["error"] == "work_project_control_card_read_denied"
+    assert "access" not in refused and "control_card" not in refused

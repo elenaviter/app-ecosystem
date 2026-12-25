@@ -13,6 +13,8 @@ import keyring
 from keyring.backend import KeyringBackend
 from keyring.errors import PasswordDeleteError
 
+from app_foundation.secrets.macos_security import MAX_SECURITY_COMMAND_BYTES, MacOSSecurityToolBackend
+
 _BACKENDS = {
     "Darwin": ("keyring.backends.macOS", "Keyring", "macOS Keychain"),
     "Windows": (
@@ -29,8 +31,52 @@ _BACKENDS = {
 _MANIFEST_PREFIX = "app-foundation.native-secret.v1:"
 _MANIFEST_FORMAT = "app_foundation.native_secret.v1"
 _WINDOWS_CHUNK_BYTES = 768
+# The security tool reads one line of at most MAX_SECURITY_COMMAND_BYTES: a chunk of 2048 bytes is 2732 base64
+# characters, which leaves room on that line for the service, the chunk key and the quoting.
+_SECURITY_TOOL_CHUNK_BYTES = 2048
 MAX_NATIVE_SECRET_VALUE_BYTES = 288 * 1024
 _MAX_CHUNKS = 512
+
+
+def secret_service_lock_state(backend: KeyringBackend) -> str:
+    """"unlocked", "locked", "missing" or "unknown" for a Secret Service backend, never prompting.
+
+    W558 (host mint, 2026-10-05): keyring's Secret Service backend unlocks a
+    locked collection before every call, and secretstorage creates a missing
+    default one; over SSH both wait for a prompt nobody sees. A relay that
+    started while the store was locked blocked its one custody thread forever.
+    This reads the collection's lock state only. Any other backend, or a
+    Secret Service this cannot ask, is "unknown" and keeps the former path.
+    """
+
+    if not callable(getattr(backend, "get_preferred_collection", None)):
+        return "unknown"
+    try:
+        import secretstorage  # noqa: PLC0415 - installed with keyring on Linux
+        from secretstorage.collection import Collection  # noqa: PLC0415
+        from secretstorage.exceptions import ItemNotFoundException  # noqa: PLC0415
+    except Exception:  # noqa: BLE001
+        return "unknown"
+    try:
+        connection = secretstorage.dbus_init()
+    except Exception:  # noqa: BLE001
+        return "unknown"
+    try:
+        preferred = getattr(backend, "preferred_collection", None)
+        try:
+            collection = Collection(connection, preferred) if preferred else Collection(connection)
+        except ItemNotFoundException:
+            return "missing"
+        return "locked" if collection.is_locked() else "unlocked"
+    except Exception:  # noqa: BLE001
+        return "unknown"
+    finally:
+        close = getattr(connection, "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 class NativeSecretError(RuntimeError):
@@ -132,7 +178,7 @@ class NativeSecretValueStore:
         self,
         *,
         service: str,
-        backend: KeyringBackend | None = None,
+        backend: KeyringBackend | MacOSSecurityToolBackend | None = None,
         platform_name: str | None = None,
         enforce_native_backend: bool = True,
         max_value_bytes: int = MAX_NATIVE_SECRET_VALUE_BYTES,
@@ -148,7 +194,9 @@ class NativeSecretValueStore:
                 self._unavailable_message(),
             ) from None
         backend_type = type(self._backend)
-        if enforce_native_backend and (
+        # The macOS security-tool backend is the one reviewed alternative; a caller state selects it explicitly.
+        selected_alternative = self._platform == "Darwin" and backend_type is MacOSSecurityToolBackend
+        if enforce_native_backend and not selected_alternative and (
             backend_type.__module__,
             backend_type.__qualname__,
         ) != (accepted_module, accepted_class):
@@ -176,7 +224,7 @@ class NativeSecretValueStore:
         return self._platform
 
     @property
-    def native_backend(self) -> KeyringBackend:
+    def native_backend(self) -> KeyringBackend | MacOSSecurityToolBackend:
         """Return the selected adapter for composing isolated service namespaces."""
 
         return self._backend
@@ -208,10 +256,30 @@ class NativeSecretValueStore:
     def replace(self, account: str, value: str) -> None:
         key = self._validate_key(account, field="account")
         encoded = self._validate_value(value)
-        if self._platform != "Windows":
+        if self._platform == "Windows":
+            self._replace_chunked(key, encoded, _WINDOWS_CHUNK_BYTES)
+        elif not self._security_tool():
             self._set(key, value)
-            return
-        self._replace_windows(key, encoded)
+        elif self._fits_one_line(key, value):
+            self._replace_whole(key, value)
+        else:
+            self._replace_chunked(key, encoded, _SECURITY_TOOL_CHUNK_BYTES)
+
+    def items_for(self, account: str, value: str) -> int:
+        """How many store items ``replace`` would write for this value: 1, or its chunks and the manifest.
+
+        Nothing is read or written; a caller reports the count, never the value.
+        """
+
+        key = self._validate_key(account, field="account")
+        encoded = self._validate_value(value)
+        if self._platform == "Windows":
+            chunk_bytes = _WINDOWS_CHUNK_BYTES
+        elif not self._security_tool() or self._fits_one_line(key, value):
+            return 1
+        else:
+            chunk_bytes = _SECURITY_TOOL_CHUNK_BYTES
+        return max(1, -(-len(encoded) // chunk_bytes)) + 1
 
     def get(self, account: str) -> str | None:
         key = self._validate_key(account, field="account")
@@ -225,7 +293,7 @@ class NativeSecretValueStore:
 
     def remove(self, account: str) -> bool:
         key = self._validate_key(account, field="account")
-        if self._platform != "Windows":
+        if self._platform != "Windows" and not self._security_tool():
             return self._delete(key)
         raw = self._get(key)
         if raw is None:
@@ -262,15 +330,45 @@ class NativeSecretValueStore:
                     "The disposable native credential-store value was not removed.",
                 )
 
-    def _replace_windows(self, account: str, encoded: bytes) -> None:
+    def _security_tool(self) -> bool:
+        return isinstance(self._backend, MacOSSecurityToolBackend)
+
+    def _fits_one_line(self, account: str, value: str) -> bool:
+        """Whether the security tool takes the value raw, on one line it reads back unchanged.
+
+        A value it would refuse or read back as hex (a control character, non-ASCII text) and a value too long
+        for one line are stored as chunks instead: their base64 always fits.
+        """
+
+        if not value.isascii() or any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+            return False
+        return self._backend.command_bytes(self._service, account, value) <= MAX_SECURITY_COMMAND_BYTES
+
+    def _replace_whole(self, account: str, value: str) -> None:
+        """Write the value raw; a chunked value it replaces is removed after, as the chunked write does."""
+
+        previous_raw = self._get(account)
+        previous_manifest = (
+            _Manifest.parse(previous_raw) if previous_raw is not None else None
+        )
+        self._set(account, value)
+        if previous_manifest is not None and not self._delete_generation(
+            account, previous_manifest
+        ):
+            raise NativeSecretError(
+                "native_secret_cleanup_failed",
+                "The new native credential-store value is active, but the previous generation could not be fully removed.",
+            )
+
+    def _replace_chunked(self, account: str, encoded: bytes, chunk_bytes: int) -> None:
         previous_raw = self._get(account)
         previous_manifest = (
             _Manifest.parse(previous_raw) if previous_raw is not None else None
         )
         generation = secrets.token_hex(16)
         chunks = [
-            encoded[offset : offset + _WINDOWS_CHUNK_BYTES]
-            for offset in range(0, len(encoded), _WINDOWS_CHUNK_BYTES)
+            encoded[offset : offset + chunk_bytes]
+            for offset in range(0, len(encoded), chunk_bytes)
         ] or [b""]
         if len(chunks) > _MAX_CHUNKS:
             raise NativeSecretError(
@@ -390,7 +488,29 @@ class NativeSecretValueStore:
                 complete = False
         return complete
 
+    def _require_unlocked(self) -> None:
+        """Refuse at once when the Secret Service store is locked or missing (W558).
+
+        The backend would otherwise ask for an unlock or a new store with a
+        prompt, which waits forever without a screen.
+        """
+
+        if self._platform != "Linux":
+            return
+        state = secret_service_lock_state(self._backend)
+        if state == "locked":
+            raise NativeSecretError(
+                "native_secret_store_locked",
+                f"{self.store_name} is locked; unlock it (pb status prints the line) and retry.",
+            )
+        if state == "missing":
+            raise NativeSecretError(
+                "native_secret_store_missing",
+                f"{self.store_name} has no default store yet; create it by unlocking (pb status prints the line).",
+            )
+
     def _set(self, account: str, value: str) -> None:
+        self._require_unlocked()
         try:
             self._backend.set_password(self._service, account, value)
         except Exception:  # noqa: BLE001
@@ -400,6 +520,7 @@ class NativeSecretValueStore:
             ) from None
 
     def _get(self, account: str) -> str | None:
+        self._require_unlocked()
         try:
             value = self._backend.get_password(self._service, account)
         except Exception:  # noqa: BLE001
@@ -415,6 +536,7 @@ class NativeSecretValueStore:
         return value
 
     def _delete(self, account: str) -> bool:
+        self._require_unlocked()
         try:
             self._backend.delete_password(self._service, account)
         except PasswordDeleteError:
@@ -480,4 +602,5 @@ __all__ = [
     "NativeSecretError",
     "NativeSecretValueStore",
     "accepted_native_backend",
+    "secret_service_lock_state",
 ]

@@ -195,6 +195,12 @@ class ProjectAgentCardAccess:
                     "reason": "decision_via_cannot_edit", "status": 403}
         return decision
 
+    async def authorize_write(
+        self, user: Mapping[str, Any], *, access_id: str, project_ref: str,
+    ) -> AgentCardDecision | dict[str, Any]:
+        """W727: the project's answer for a write to this agent Card by this person (a refusal is a dict)."""
+        return await self._authorize(user, access_id=access_id, project_ref=project_ref, action=AGENT_CARD_WRITE)
+
     async def _share(self, actor: str, access_id: str) -> Mapping[str, Any] | None:
         if self._shares is None:
             return None
@@ -296,6 +302,17 @@ class ProjectAgentCardAccess:
         decision = await self._authorize(user, access_id=access_id, project_ref=project_ref, action=AGENT_CARD_WRITE)
         if isinstance(decision, dict):
             return decision
+        host = self._host
+        if (callable(getattr(host, "_forward_agent_card_edit", None))
+                and host._managed_direct_write_refused() is not None):
+            # W638: while Card transactions are on, a bound agent Card is edited
+            # by the project's own transaction, never written directly here.
+            record = await host._load_record(clean_text(access_id), grantor_subject=decision.grantor_subject)
+            if record is not None and record.control_card is not None:
+                forwarded = await host._forward_agent_card_edit(user, record=record,
+                    project_ref=clean_text(project_ref), request_id=request_id, changes=changes)
+                if forwarded is not None:
+                    return forwarded
         delegable = await self._actor_delegable_grants(user, decision.grantor_subject)
         return await self._host.update_access(
             self._owner_user(decision),
@@ -303,6 +320,8 @@ class ProjectAgentCardAccess:
             _delegable_grants=delegable,
             _platform_admin=_platform_admin(user),
             _record_transform=self._audit(user, decision, action="updated", request_id=request_id),
+            # W578: the gate decides for the authenticated requester, not the storage owner.
+            _caller_actor_subject=_subject(user),
             **changes,
         )
 
@@ -342,6 +361,7 @@ class ProjectAgentCardAccess:
         profile: str,
         expected_card_revision: int | None = None,
         request_id: str = "",
+        resources: Any = None,
     ) -> dict[str, Any]:
         decision = await self._authorize(user, access_id=access_id, project_ref=project_ref, action=AGENT_CARD_WRITE)
         if isinstance(decision, dict):
@@ -352,6 +372,7 @@ class ProjectAgentCardAccess:
             profile=profile,
             expected_card_revision=expected_card_revision,
             request_id=request_id,
+            resources=resources,
             _actor_subject=_subject(user),
             _delegable_grants=await self._actor_delegable_grants(user, decision.grantor_subject),
             _actor_platform_admin=_platform_admin(user),

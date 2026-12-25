@@ -26,6 +26,12 @@ from connection_hub.delegated_credentials.catalog.hashing import (
 )
 from connection_hub.delegated_credentials.catalog.models import (
     CatalogDocument,
+    CatalogNotWireSafe,
+    wire_safe_connections,
+)
+from connection_hub.delegated_credentials.catalog.reservations import (
+    CatalogReservationRefused,
+    CatalogReservations,
 )
 from connection_hub.delegated_credentials.catalog.runtime_cache import (
     DelegatedCatalogRuntimeCache,
@@ -43,7 +49,11 @@ SharedStorageOperationRunner = Callable[..., Awaitable[Any]]
 
 
 class CatalogPublicationError(RuntimeError):
-    """The catalog could not be published for this app generation."""
+    """The catalog could not be published for this app generation.
+
+    ``catalog_reserved`` is retryable: a Card transaction holds the active
+    version until it is decided (W502).
+    """
 
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
@@ -55,6 +65,16 @@ class CatalogPublicationResult:
     version: str
     content_hash: str
     created: bool
+
+
+def _wire_safe(connections: Mapping[str, Any]) -> dict[str, Any]:
+    """The connections as the catalog stores them; a value no signed answer can carry refuses publication."""
+    try:
+        return wire_safe_connections(connections)
+    except CatalogNotWireSafe as exc:
+        _LOGGER.error("[connection-hub.delegated-catalog] catalog not published: a value at %s cannot be "
+                      "carried by a signed participant answer (only integral numbers can)", exc.path)
+        raise CatalogPublicationError("connections_not_wire_safe") from exc
 
 
 async def ensure_delegated_catalog(
@@ -83,6 +103,7 @@ async def ensure_delegated_catalog(
     it the captured value is published as-is.
     """
     residency = (settings or DelegatedCacheSettings()).catalog
+    connections = _wire_safe(connections)
     try:
         expected_hash = connections_content_hash(connections)
     except (TypeError, ValueError) as exc:
@@ -95,8 +116,12 @@ async def ensure_delegated_catalog(
     registered = {"connections": connections, "hash": expected_hash}
 
     async def _publish() -> None:
+        # Publishers are serialized here, so a marker found now was left by one
+        # that died mid-publication; clear it so reservations resume (EMain #609).
+        if await CatalogReservations(store).clear_dead_publication():
+            _LOGGER.warning("[connection-hub.delegated-catalog] cleared a dead publication marker reason=%s", reason)
         if reread is not None:
-            fresh = await reread()
+            fresh = _wire_safe(await reread())
             try:
                 fresh_hash = connections_content_hash(fresh)
             except (TypeError, ValueError) as exc:
@@ -122,13 +147,44 @@ async def ensure_delegated_catalog(
             if not await store.version_exists(document.version):
                 await store.write_version(document)
         else:
-            await store.write_version(document)
-            await store.publish_active(document)
+            # W502: never publish over a Card transaction that reserved the
+            # active version (catalog/reservations.py has the ordering).
+            reservations = CatalogReservations(store)
+            marker = await reservations.begin_publication(document)
+            try:
+                await reservations.assert_publishable(document)
+                if await reservations.reassert_publication(marker):
+                    await reservations.assert_publishable(document)
+                await store.write_version(document)
+                # W469: the previous catalog stops serving before the new one is durable. When this fails the
+                # publication stops here, before anything changed, so Redis and the durable copy still agree.
+                await cache.discard_active()
+                await store.publish_active(document)
+            except CatalogReservationRefused as exc:
+                _LOGGER.warning(
+                    "[connection-hub.delegated-catalog] catalog publication waiting on transaction %s "
+                    "version=%s reason=%s",
+                    ",".join(exc.holders), document.version, reason,
+                )
+                raise CatalogPublicationError(exc.reason) from None
+            finally:
+                await reservations.end_publication()
 
         await cache.cache_version(document, ttl_seconds=residency.version_cache_seconds)
-        if not await cache.publish_active(
-            document, ttl_seconds=residency.active_cache_seconds
-        ):
+        try:
+            installed = await cache.publish_active(document, ttl_seconds=residency.active_cache_seconds)
+        except Exception:
+            # W469: a failed install must not leave a previous catalog serving until its TTL. A reader that
+            # restored one between the discard above and the durable publish is removed here; the next read
+            # goes to the durable copy, which is this catalog.
+            try:
+                await cache.discard_active()
+            except Exception:
+                _LOGGER.warning(
+                    "[connection-hub.delegated-catalog] serving entry not dropped after a failed install "
+                    "version=%s reason=%s", document.version, reason, exc_info=True)
+            raise
+        if not installed:
             # A newer generation already owns the serving entry; that catalog is
             # the one requests must use, so this generation is still ready.
             _LOGGER.info(

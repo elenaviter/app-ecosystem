@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { openPendingAuthorizationWindow } from '../oauthWindow';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { AccountRow, type AccountStatusTone } from '../../components/AccountRow';
 import { PaneGroup } from '../../components/Pane';
@@ -233,7 +234,7 @@ function Info({ tip }: { tip: string }) {
 
 export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<string, string> } = {}) {
   const dispatch = useAppDispatch();
-  const { enabled, providers, accounts, busy } = useAppSelector((s) => s.delegatedToKdcube);
+  const { enabled, providers, accounts, busy, accessLeft } = useAppSelector((s) => s.delegatedToKdcube);
   const providerList = useMemo(
     () => Object.values(providers).filter((provider) => provider.enabled !== false).sort((a, b) => providerLabel(a).localeCompare(providerLabel(b))),
     [providers],
@@ -287,6 +288,8 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
       provider: targetProviderId, connectorApp: targetConnectorAppId,
       claims: targetClaims, accountId: opts?.accountId || '', claimsMode: opts?.claimsMode || '',
     });
+    // Opened now, inside the click: Safari blocks a tab opened after the await below.
+    const signIn = openPendingAuthorizationWindow();
     const result = await dispatch(startDelegatedToKdcubeOAuth({
       providerId: targetProviderId,
       connectorAppId: targetConnectorAppId,
@@ -303,8 +306,9 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
       // Arms the return watch in App: the one-shot focus refresh and a
       // bounded re-read until the accounts change (oauthReturn.ts).
       armOAuthReturn();
-      window.open(result.authorize_url, '_blank', 'noopener,noreferrer');
+      if (!signIn.go(result.authorize_url)) console.warn('[connect-route] the browser blocked the provider tab');
     } else {
+      signIn.cancel();
       console.warn('[connect-route] launchOAuth got NO authorize_url — nothing opened', {
         provider: targetProviderId, connectorApp: targetConnectorAppId, result,
       });
@@ -601,6 +605,11 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
   const connectPaneOpen = connectOpen || Boolean(managedAccount);
   const existingPane = (
     <section className="card">
+      {accessLeft ? (
+        <div className="notice warning" role="alert">
+          {accessLeft.message} <a href={accessLeft.url} target="_blank" rel="noopener noreferrer">Open the settings</a>
+        </div>
+      ) : null}
       <div className="card-head card-head--row">
         <span className="whose-list">
           <span className="whose-list-label">{accounts.length} account{accounts.length === 1 ? '' : 's'} on {providerList.length} provider{providerList.length === 1 ? '' : 's'}</span>

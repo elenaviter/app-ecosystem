@@ -158,3 +158,20 @@ async def test_catalog_store_reports_corrupt_content_distinctly_from_absence(tmp
     path.write_text("{not json", encoding="utf-8")
     with pytest.raises(DurableDecodeError):
         await store.read_active()
+
+
+def test_an_owned_payload_is_kept_and_any_other_is_copied():
+    payload = CatalogDocument.build(CONNECTIONS).to_dict()
+    copied = CatalogDocument.from_mapping(payload)
+    owned = CatalogDocument.from_mapping(payload, owned=True)
+    assert copied == owned
+    assert copied.connections["delegated_credentials"] is not payload["connections"]["delegated_credentials"]
+    assert owned.connections["delegated_credentials"] is payload["connections"]["delegated_credentials"]
+
+
+def test_an_owned_payload_is_still_verified():
+    payload = CatalogDocument.build(CONNECTIONS).to_dict()
+    payload["connections"]["delegated_credentials"]["oauth"]["enabled"] = False
+    with pytest.raises(CatalogDocumentError) as exc:
+        CatalogDocument.from_mapping(payload, owned=True)
+    assert exc.value.reason == "content_hash_mismatch"

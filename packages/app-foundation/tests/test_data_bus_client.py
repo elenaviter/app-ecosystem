@@ -4,6 +4,7 @@ import asyncio
 import inspect
 import socket
 import time
+import uuid
 from contextlib import asynccontextmanager
 from typing import Any, Callable
 
@@ -20,6 +21,7 @@ from app_foundation.data_bus import (
     DataBusOutcomeUnknown,
     FederatedDataBusClient,
     HandshakeAttempt,
+    RequestTimingPhase,
 )
 
 
@@ -339,6 +341,48 @@ async def test_request_reports_ingress_rejection_without_waiting_for_outcome() -
             message_id="message-1",
         )
     await client.close()
+
+
+@pytest.mark.asyncio
+async def test_ingress_rejection_keeps_the_wait_the_server_named() -> None:
+    """W1341: a refusal that says when to come back (the gateway's breaker, a publish limit) keeps that wait, so the
+    caller retries when the server says instead of doubling a backoff past it."""
+
+    socket = _Socket()
+    socket.ack = {
+        "status": "rejected",
+        "accepted": [],
+        "rejected": [
+            {"message_id": "message-1", "error": "data bus publish messages rate exceeded",
+             "error_type": "data_bus_limit", "status": 429, "retry_after": 12}
+        ],
+    }
+    client = await _client(socket)
+
+    with pytest.raises(DataBusIngressRejected) as captured:
+        await client.request(
+            subject="problem_board.command.v1",
+            object_ref="work:worker-stream:abc",
+            payload={},
+            idempotency_key="request-1",
+            message_id="message-1",
+        )
+
+    assert captured.value.details["retry_after_seconds"] == 12.0
+    assert captured.value.details["status"] == 429
+    await client.close()
+
+
+def test_a_connect_refusal_keeps_the_wait_the_server_named() -> None:
+    from app_foundation.data_bus import client as client_module
+
+    breaker = {"error_type": "circuit_breaker", "status": 503, "message": "Service temporarily unavailable",
+               "retry_after": 31}
+    payload = client_module._refusal_payload(breaker)  # noqa: SLF001 - the connect refusal's shape
+    assert payload["code"] == "circuit_breaker" and payload["status"] == 503
+    assert payload["retry_after_seconds"] == 31.0
+    assert "retry_after_seconds" not in client_module._refusal_payload({"error_type": "x", "retry_after": True})  # noqa: SLF001
+    assert client_module._refusal_payload({"data": {"code": "x", "retry_after": "7"}})["retry_after_seconds"] == 7.0  # noqa: SLF001
 
 
 @pytest.mark.asyncio
@@ -1247,3 +1291,165 @@ def test_the_default_socket_leaves_reconnect_ownership_to_app_foundation() -> No
     socket = _default_socket_factory()
 
     assert socket.reconnection is False
+
+
+class _DnsFailingSocket(_Socket):
+    """A transport failure whose real cause (DNS) sits under python-socketio's generic error."""
+
+    async def connect(self, *args: Any, **kwargs: Any) -> None:
+        import engineio.exceptions
+        from socketio.exceptions import ConnectionError as SocketIOConnectionError
+
+        try:
+            try:
+                raise socket.gaierror(8, "nodename nor servname provided for https://secret-host.example/socket.io?token=CANARY")
+            except socket.gaierror as dns:
+                raise engineio.exceptions.ConnectionError("Connection error") from dns
+        except engineio.exceptions.ConnectionError as exc:
+            await self.handlers["connect_error"](exc.args[0])
+            raise SocketIOConnectionError(exc.args[0]) from exc
+
+
+@pytest.mark.asyncio
+async def test_a_transport_failure_logs_its_exception_chain_without_urls(caplog) -> None:
+    # W461: "reason=Connection error" alone could not tell DNS, TCP, TLS,
+    # a timeout or an ingress status apart.
+    import logging
+
+    from socketio.exceptions import ConnectionError as SocketIOConnectionError
+
+    failing = _DnsFailingSocket()
+    client = FederatedDataBusClient(
+        platform_url="https://platform.example", credential=_claim(), socket_factory=lambda: failing
+    )
+
+    with caplog.at_level(logging.WARNING, logger="app_foundation.data_bus.client"):
+        with pytest.raises(SocketIOConnectionError):
+            await client.connect()
+
+    (line,) = [r.getMessage() for r in caplog.records if "event=connect_failed" in r.getMessage()]
+    assert "transport_failed=true" in line
+    assert "error_chain=socketio.ConnectionError>engineio.ConnectionError>socket.gaierror" in line
+    assert "error_errno=8 error_status=-" in line
+    assert "secret-host" not in line and "CANARY" not in line and "nodename" not in line
+
+
+class _SecretEchoSocket(_Socket):
+    """An ingress answer whose text carries a credential and a body."""
+
+    async def connect(self, *args: Any, **kwargs: Any) -> None:
+        import engineio.exceptions
+        from socketio.exceptions import ConnectionError as SocketIOConnectionError
+
+        secret = 'Unexpected status code 401 in server response Authorization: Bearer synthetic-secret-canary {"access_token": "tok-canary"}'
+        try:
+            raise engineio.exceptions.ConnectionError(secret)
+        except engineio.exceptions.ConnectionError as exc:
+            await self.handlers["connect_error"]("Connection error")
+            raise SocketIOConnectionError("Connection error") from exc
+
+
+@pytest.mark.asyncio
+async def test_failure_text_is_never_copied_only_the_status_digits(caplog) -> None:
+    import logging
+
+    from socketio.exceptions import ConnectionError as SocketIOConnectionError
+
+    echo = _SecretEchoSocket()
+    client = FederatedDataBusClient(
+        platform_url="https://platform.example", credential=_claim(), socket_factory=lambda: echo
+    )
+    with caplog.at_level(logging.WARNING, logger="app_foundation.data_bus.client"):
+        with pytest.raises(SocketIOConnectionError):
+            await client.connect()
+    text = "\n".join(r.getMessage() for r in caplog.records)
+    assert "error_status=401" in text
+    for canary in ("synthetic-secret-canary", "tok-canary", "Authorization", "access_token"):
+        assert canary not in text
+
+
+class _TimingSocket(_Socket):
+    async def call(self, event, data, timeout):
+        request_id = data["messages"][0]["message_id"]
+        await asyncio.sleep(0)
+        await self.emit_service({
+            "type": "kdcube.data_bus.result",
+            "data": {"message_id": request_id, "subject": "subject", "data": {"ok": True}},
+        })
+        return {"status": "accepted", "accepted": [{"message_id": request_id}]}
+
+
+@pytest.mark.asyncio
+async def test_timing_observers_are_per_request_and_payload_free():
+    from dataclasses import asdict
+
+    client = await _client(_TimingSocket())
+    ids = [str(uuid.uuid4()) for _ in range(8)]
+    observations = {request_id: [] for request_id in ids}
+    try:
+        results = await asyncio.gather(*[
+            client.request(subject="subject", object_ref="object-marker", payload={"marker": "payload-marker"},
+                           idempotency_key="idempotency-marker", message_id=request_id,
+                           timing_observer=observations[request_id].append)
+            for request_id in ids
+        ])
+        assert all(result.message_id in ids for result in results)
+        for request_id, events in observations.items():
+            assert [value.phase for value in events] == [RequestTimingPhase.START, RequestTimingPhase.SEND, RequestTimingPhase.ACK, RequestTimingPhase.OUTCOME, RequestTimingPhase.FINISH]
+            assert all(value.message_id == request_id for value in events)
+            assert [value.elapsed_seconds for value in events] == sorted(value.elapsed_seconds for value in events)
+            assert all(set(asdict(value)) == {"message_id", "phase", "utc", "elapsed_seconds"} for value in events)
+            assert "marker" not in repr(events)
+        assert not client._pending
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exception", [RuntimeError("observer-marker"), asyncio.CancelledError()])
+async def test_timing_observer_failure_does_not_change_success(exception):
+    def observe(value):
+        raise exception
+
+    client = await _client(_TimingSocket())
+    try:
+        result = await client.request(subject="subject", object_ref="object", payload={}, idempotency_key="key", message_id=str(uuid.uuid4()), timing_observer=observe)
+        assert result.data == {"ok": True}
+        assert not client._pending
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_timing_preserves_real_cancellation_and_cleanup():
+    entered = asyncio.Event()
+
+    class Waiting(_Socket):
+        async def call(self, event, data, timeout):
+            entered.set()
+            await asyncio.Event().wait()
+
+    client = await _client(Waiting())
+    events = []
+    request = asyncio.create_task(client.request(subject="subject", object_ref="object", payload={}, idempotency_key="key", message_id=str(uuid.uuid4()), timing_observer=events.append))
+    try:
+        await entered.wait()
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        assert [value.phase for value in events][-2:] == [RequestTimingPhase.CANCELLED, RequestTimingPhase.FINISH]
+        assert not client._pending
+    finally:
+        await client.close()
+
+
+@pytest.mark.asyncio
+async def test_non_uuid_requests_are_unchanged_but_not_observed():
+    client = await _client(_TimingSocket())
+    events = []
+    try:
+        result = await client.request(subject="subject", object_ref="object", payload={}, idempotency_key="key", message_id="legacy-id", timing_observer=events.append)
+        assert result.message_id == "legacy-id"
+        assert not events
+    finally:
+        await client.close()

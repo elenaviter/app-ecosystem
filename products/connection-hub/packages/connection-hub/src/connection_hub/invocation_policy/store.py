@@ -89,6 +89,10 @@ class InvocationPolicyStore(Protocol):
         self, *, owner_hash: str, change: InvocationPolicyChange
     ) -> None: ...
 
+    async def delete_policy_change(
+        self, *, owner_hash: str, authority: InvocationAuthority
+    ) -> None: ...
+
     async def read_invocation(
         self,
         *,
@@ -116,6 +120,10 @@ class InvocationPolicyStore(Protocol):
     async def list_policies(
         self, *, owner_hash: str, access_id: str
     ) -> list[InvocationPolicy]: ...
+
+    async def list_card_ids_with_policies(self, *, owner_hash: str) -> set[str]:
+        """Access ids that have a policy folder under this owner, in one listing."""
+        ...
 
 
 class BundleStorageInvocationPolicyStore:
@@ -217,6 +225,14 @@ class BundleStorageInvocationPolicyStore:
             change.to_dict(),
         )
 
+    async def delete_policy_change(
+        self, *, owner_hash: str, authority: InvocationAuthority
+    ) -> None:
+        try:
+            self.policy_change_path(owner_hash=owner_hash, authority=authority).unlink(missing_ok=True)
+        except OSError as exc:
+            raise InvocationPolicyRecordError("policy_change_release_failed") from exc
+
     async def read_invocation(
         self,
         *,
@@ -299,6 +315,15 @@ class BundleStorageInvocationPolicyStore:
             ),
             permit.to_dict(),
         )
+
+    async def list_card_ids_with_policies(self, *, owner_hash: str) -> set[str]:
+        root = (
+            self._root
+            / GRANTORS_DIRNAME
+            / _validated_hash(owner_hash, "owner_hash_invalid")
+            / CARDS_DIRNAME
+        )
+        return set(await list_child_names(root))
 
     async def list_policies(
         self, *, owner_hash: str, access_id: str

@@ -107,8 +107,6 @@ class ProjectPersonControlIdentity:
             raise ProjectPersonControlError("project_person_control_issuer_kind_mismatch")
         if authority.issuer_ref != identity.project_ref:
             raise ProjectPersonControlError("project_person_control_issuer_ref_mismatch")
-        if authority.composition_mode != CONTROL_COMPOSITION_AND:
-            raise ProjectPersonControlError("project_person_control_requires_and")
         return identity
 
     def to_property(self) -> dict[str, str]:
@@ -150,6 +148,11 @@ def project_person_control_snapshot(authority: CardAuthority) -> dict[str, Any]:
             for provider, accounts in sorted(authority.account_scope.items())
         },
         "properties": _public_properties(authority),
+        # W587 follow-up (EMain 15:13): accepting a reviewed catalog change is
+        # an authorization change too; without these an accept-only save was
+        # refused as "nothing changed" and the drift could never be accepted.
+        "catalog_version": authority.catalog_version,
+        "resource_acceptance": copy.deepcopy(authority.to_dict().get("resource_acceptance") or {}),
     }
 
 
@@ -183,7 +186,9 @@ class ProjectPersonControlAudit:
     occurred_at: int
     before_revision: int
     after_revision: int
-    changes: Mapping[str, Mapping[str, Any]]
+    # W661 (operator, 10 Oct: "each card version -> one record"): the audit names WHICH fields changed,
+    # never their old or new values; the values live once, in the Card versions themselves.
+    changed_fields: tuple[str, ...]
 
     @classmethod
     def build(
@@ -215,7 +220,7 @@ class ProjectPersonControlAudit:
             occurred_at=timestamp,
             before_revision=int(before.card_revision) if before is not None else 0,
             after_revision=int(after.card_revision),
-            changes=changes,
+            changed_fields=tuple(sorted(changes)),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -231,7 +236,7 @@ class ProjectPersonControlAudit:
             "occurred_at_epoch": self.occurred_at,
             "before_revision": self.before_revision,
             "after_revision": self.after_revision,
-            "changes": copy.deepcopy(dict(self.changes)),
+            "changed_fields": list(self.changed_fields),
         }
 
 

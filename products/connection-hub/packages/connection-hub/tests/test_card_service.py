@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import os
 import hashlib
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -23,6 +24,7 @@ from connection_hub.delegated_credentials.cards.model import (
     NamedServiceSelection,
     card_authority_payload_hash,
     card_revision_name,
+    only_renews,
 )
 from connection_hub.delegated_credentials.cards.service import (
     CARD_LOCK_WAIT_SECONDS,
@@ -110,6 +112,51 @@ def test_state_change_preserves_entry_door_and_client_metadata() -> None:
     assert revoked.client_metadata == authority.client_metadata
 
 
+@pytest.mark.parametrize(("saved", "renews"), [
+    ({"expires_at": NOW + 7200, "last_issued_at": NOW + 60, "last_four": "9f2c"}, True),
+    ({"expires_at": NOW + 3600, "last_four": "9f2c"}, True),
+    ({"expires_at": NOW + 1800}, False),
+    ({"expires_at": NOW + 7200, "state": "revoked"}, False),
+    ({"expires_at": NOW + 7200, "label": "another name"}, False),
+    ({"expires_at": NOW + 7200, "resource_grants": {"https://example.test/mcp": ["messages:read", "messages:send"]}}, False),
+    ({"expires_at": NOW + 7200, "resource_operations": {"https://example.test/mcp": []}}, False),
+    ({"expires_at": NOW + 7200, "properties": {"role": "worker"}}, False),
+])
+@pytest.mark.asyncio
+async def test_only_a_new_key_and_a_later_end_is_a_renewal(tmp_path, saved, renews):
+    """W2538: a save that changes any right, name or state is a change, and is announced as before."""
+    said = []
+
+    class _Hearing(_Cache):
+        async def claim_transition(self, *args, renewed=False, **kwargs) -> bool:
+            said.append(renewed)
+            return True
+
+        async def commit_projection(self, *args, renewed=False, **kwargs) -> bool:
+            said.append(renewed)
+            return True
+
+    @asynccontextmanager
+    async def mutation_lock(**_kwargs):
+        yield {}
+
+    service = DelegatedCardService(store=BundleStorageDelegatedCardStore(tmp_path), cache=_Hearing(),
+                                   mutation_lock=mutation_lock)
+    await service.commit(_authority(), subject_hash=SUBJECT_HASH, expected_revision=0, now=NOW)
+    after = CardAuthority.from_mapping({**_authority().to_dict(), "card_revision": 2, **saved})
+    await service.commit(after, subject_hash=SUBJECT_HASH, expected_revision=1, now=NOW + 60)
+    assert said == [False, False, renews, renews]
+
+
+def test_an_ended_card_that_gets_a_new_key_is_a_change() -> None:
+    held = _authority()
+    after = CardAuthority.from_mapping({**held.to_dict(), "card_revision": 2, "expires_at": NOW + 9000})
+    assert only_renews(held, after, now=NOW + 60)
+    assert not only_renews(held, after, now=NOW + 3600)
+
+
+@pytest.mark.skipif(os.environ.get("W661_BCORE_PG_MODE") == "1",
+                    reason="asserts the exact host-lock arguments; the PG-mode harness wraps the host lock")
 @pytest.mark.asyncio
 async def test_service_uses_host_lock_and_commits_authority(tmp_path):
     calls = []

@@ -22,8 +22,8 @@ no failure. Until it matches the live ``run_id``:
     the app cron   runs the sweep once a minute, so cache-only readers recover
                    without waiting for a store-owning request
 
-Every authority read proves the run in the same Redis transaction as the
-projection it reads (``DelegatedCardRuntimeCache.read_in_current_run``). There
+Every authority read reads the sweep marker and projection in a transaction
+on a connection whose run ID is known (``DelegatedCardRuntimeCache.read_in_current_run``). There
 is no in-process trust window: the first read after a restart is refused.
 A Redis that reports no ``run_id`` cannot prove its run, and is refused too.
 
@@ -37,6 +37,8 @@ import time
 import uuid
 from dataclasses import dataclass
 from typing import Any
+
+from connection_hub.redis_epoch import execute_epoch_transaction, redis_run_id
 
 from connection_hub.delegated_credentials.cards.cache import (
     CardCacheUnusable,
@@ -132,22 +134,23 @@ class CardProjectionEpochGate:
         return self._epoch_key
 
     async def run_id(self) -> str:
-        info = await self._redis.info("server")
-        return _text((info or {}).get("run_id")).strip()
+        return await redis_run_id(self._redis)
 
     async def is_ready(self) -> bool:
         """True when the current run's sweep completed. Never raises: a check
         that cannot be made, including a Redis that reports no ``run_id``,
         answers False, so readers fail closed."""
         try:
-            run_id = await self.run_id()
+            pipeline = self._redis.pipeline(transaction=True)
+            pipeline.get(self._epoch_key)
+            run_id, (epoch,) = await execute_epoch_transaction(pipeline)
             if not run_id:
                 _LOGGER.warning(
                     "[connection-hub.delegated-cards] redis reports no run_id; "
                     "card projections cannot be proven current"
                 )
                 return False
-            return _text(await self._redis.get(self._epoch_key)) == run_id
+            return _text(epoch) == run_id
         except Exception:
             _LOGGER.warning(
                 "[connection-hub.delegated-cards] projection epoch check failed",
@@ -238,6 +241,10 @@ class CardProjectionReconciler:
                 )
 
     async def _sweep(self, *, token: str, now: int | None) -> ReconcileReport:
+        from .lifecycle_store import _active_intents
+
+        async for _receipt in _active_intents(self._store):
+            return ReconcileReport(0, 0, 1, completed=False)
         moment = int(now if now is not None else time.time())
         checked = repaired = failed = 0
         async for key in self._redis.scan_iter(match=self._cache.card_key_pattern(), count=200):
@@ -285,6 +292,8 @@ class CardProjectionReconciler:
                     access_id,
                     exc_info=True,
                 )
+        async for _receipt in _active_intents(self._store):
+            return ReconcileReport(checked, repaired, failed + 1, completed=False)
         return ReconcileReport(checked, repaired, failed, completed=failed == 0)
 
     async def _repair(self, access_id: str, projected: int, authority: Any, moment: int) -> bool:

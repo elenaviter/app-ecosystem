@@ -7,7 +7,6 @@ tags: ["integration", "connections", "oauth", "github", "github-app", "operator-
 keywords: ["github app", "user access token", "refresh token rotation", "installation", "delegated_to_kdcube_oauth_callback", "github client_secret", "github.app"]
 see_also:
   - ./README.md
-  - repo:app-ecosystem/products/project-board/docs/github.md
 ---
 
 # Connection Hub — GitHub setup
@@ -112,6 +111,24 @@ A refresh GitHub refuses (the person revoked the App, the refresh token
 passed its six months, or it was already used) is **not retried**: the
 account shows **Reconnect required**, and the person connects GitHub again.
 
+## Disconnecting
+
+A disconnect removes the account and its tokens from Connection Hub at once.
+Then Connection Hub tells GitHub to end the access token
+(`DELETE /applications/{client_id}/token`), so a copy that a tool still holds
+stops working too. Older tokens have already ended: a refresh ends the one
+before it, and connecting again ends the token it replaces.
+
+Only the connection's token ends, not the person's whole authorization of the
+App (`DELETE /applications/{client_id}/grant`): that would also end what the
+same person connected with this App somewhere else.
+
+GitHub is asked once, for at most a few seconds. When it does not confirm, the
+account is disconnected all the same, and the person reads that the access can
+work for some hours more, with a link to
+<https://github.com/settings/apps/authorizations>, where they end it
+themselves.
+
 ## Which repositories a person's token reaches
 
 `connection_hub.delegated_to_kdcube.providers.github.repository_coverage`
@@ -129,6 +146,6 @@ also mean the App is installed there but the person has no access.
 
 ## Agents using a person's GitHub key
 
-Problem Board agents push, pull and open pull requests with their person's
-token from this provider: [GitHub access for agents](../../../../../products/project-board/docs/github.md)
-describes the flow, where each token lives and how the board decides.
+Project Board agents push, pull and open pull requests with their person's
+token from this provider. The Project Board client's own documentation
+describes that flow, where each token lives and how the board decides.

@@ -50,8 +50,10 @@ from connection_hub.delegated_credentials.controls.snapshot import (
     materialize_control_snapshot,
 )
 from connection_hub.delegated_credentials.project_authorization import (
-    ViewerAuthority,
-    with_viewer_authority,
+    ViewerSource,
+    decision_for_viewer,
+    PROJECT_HOST_RESTARTING,
+    unanswered_policy_refusal,
     PROJECT_INVITATION_CONTROL_CREATE,
     PROJECT_INVITATION_CONTROL_READ,
     PROJECT_INVITATION_CONTROL_REVOKE,
@@ -111,7 +113,7 @@ class ProjectInvitationPendingCards:
     async def _authorize(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,
@@ -170,8 +172,11 @@ class ProjectInvitationPendingCards:
                 "status": 503,
             }
         if not decision.allowed:
+            unanswered = unanswered_policy_refusal(decision.reason, error="project_invitation_control_authorization_unavailable")
+            if unanswered is not None:
+                return unanswered
             return {"ok": False, "error": decision.reason, "status": 403}
-        return request, with_viewer_authority(decision, viewer)
+        return request, await decision_for_viewer(decision, viewer)
 
     async def load(
         self,
@@ -291,7 +296,7 @@ class ProjectInvitationPendingCards:
     async def get(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,
@@ -309,17 +314,69 @@ class ProjectInvitationPendingCards:
         if isinstance(authorized, dict):
             return authorized
         _request, decision = authorized
-        return await self._view(
+        view = await self._view(
             project_ref=project_ref,
             invitation_ref=invitation_ref,
             control_id=control_id,
             decision=decision,
         )
+        if view.get("ok") is True:
+            view["viewer"] = await self._viewer(
+                actor_subject=actor_subject,
+                project_ref=project_ref,
+                invitation_ref=invitation_ref,
+                request_id=request_id,
+            )
+        return view
+
+    async def _viewer(
+        self,
+        *,
+        actor_subject: str,
+        project_ref: str,
+        invitation_ref: str,
+        request_id: str,
+    ) -> dict[str, Any]:
+        """What this viewer may do with the invitation's Card (W489).
+
+        The widget gates Edit on ``viewer.can_edit`` for every project-held
+        person Card, an invitation's included. Without it a project admin saw
+        the invitation's Card read-only. The policy port answers the same
+        question an update asks, so the view and the save agree.
+        """
+
+        admin = await self._authorize(
+            actor_subject=actor_subject,
+            project_ref=project_ref,
+            invitation_ref=invitation_ref,
+            operation=PROJECT_INVITATION_CONTROL_UPDATE,
+            request_id=f"{request_id}:viewer",
+        )
+        if isinstance(admin, dict) and (admin.get("retryable") or int(admin.get("status") or 0) >= 500):
+            # W587 follow-up C (EMain 15:54): the policy port could not answer
+            # (for example the board was reloading). That is not a refusal, so
+            # the viewer is not told "a project admin decides this"; the save
+            # is still decided by the port.
+            restarting = admin.get("error") == PROJECT_HOST_RESTARTING
+            return {
+                "can_edit": None,
+                "reason": PROJECT_HOST_RESTARTING if restarting else "project_person_control_permission_unavailable",
+                "retryable": True,
+            }
+        can_edit = not isinstance(admin, dict)
+        return {
+            "can_edit": can_edit,
+            "reason": (
+                "project_person_control_editable_by_project_admin"
+                if can_edit
+                else "project_person_control_decided_by_admin"
+            ),
+        }
 
     async def create(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,
@@ -556,7 +613,7 @@ class ProjectInvitationPendingCards:
     async def update(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,
@@ -635,6 +692,7 @@ class ProjectInvitationPendingCards:
         try:
             updated = await self._host.update_access(
                 self._project_user(project_ref),
+                _person_control=True,
                 access_id=identity.control_id,
                 resource_grants=(
                     resource_grants
@@ -691,7 +749,7 @@ class ProjectInvitationPendingCards:
     async def revoke(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         invitation_ref: str,

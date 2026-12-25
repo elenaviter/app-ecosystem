@@ -18,6 +18,7 @@ from connection_hub.delegated_credentials.cards.model import (
     CONTROL_COMPOSITION_AND,
     CONTROL_COMPOSITION_OR,
     CardAuthority,
+    CardFacts,
     ControlCardBinding,
     NamedServiceSelection,
     authority_is_credentialless,
@@ -48,6 +49,12 @@ from connection_hub.delegated_credentials.named_service_policy import (
     narrow_named_service_config,
     operation_grants,
 )
+from connection_hub.delegated_credentials.controls.account_scope_policy import keeps_caller_accounts
+from connection_hub.delegated_credentials.agent_capability_control import AGENT_DESCRIPTOR_ISSUER_KIND
+from connection_hub.delegated_credentials.controls.descriptor_control import (
+    descriptor_edge_matches,
+    descriptor_families_admitted,
+)
 from connection_hub.delegated_credentials.controls.model import (
     ProjectControlCardAuthority,
     control_card_from_legacy,
@@ -60,12 +67,29 @@ from connection_hub.delegated_credentials.conversation_target_policy import (
     compose_conversation_targets,
 )
 from connection_hub.delegated_credentials.resource_operations import operation_union
+from connection_hub.delegated_credentials.user_owned_resources import is_user_connector_resource
 
 
 class ControlCardMismatch(RuntimeError):
     def __init__(self, reason: str) -> None:
         super().__init__(reason)
         self.reason = reason
+
+
+SERVICE_COMPOSITION_MODES_PROPERTY = "service_composition_modes"
+
+
+def service_composition_mode(control: CardAuthority, service: str) -> str:
+    """Only the upstream Control chooses a service's conjunction."""
+
+    return (control.properties.get(SERVICE_COMPOSITION_MODES_PROPERTY, {}).get(service)
+            or control.composition_mode or CONTROL_COMPOSITION_AND)
+
+
+def control_has_union(control: CardAuthority) -> bool:
+    return (control.composition_mode == CONTROL_COMPOSITION_OR
+            or CONTROL_COMPOSITION_OR in control.properties.get(
+                SERVICE_COMPOSITION_MODES_PROPERTY, {}).values())
 
 
 def _string_values(value: Any) -> tuple[str, ...]:
@@ -115,6 +139,38 @@ def _active_resource_families(
     }
 
 
+def descriptor_family_switch(card: CardAuthority, control: CardAuthority, family_id: str) -> str:
+    """How a descriptor Control's resource family decides ``card``'s own connectors.
+
+    ``"on"`` when ``family_id`` is declared by the descriptor, selected on both
+    the Control's ceiling and the Card's own selection, and admitted on this
+    edge (``descriptor_families_admitted``), exactly as composition admits it;
+    ``"off"`` otherwise; ``""`` when ``control`` is not a descriptor Control.
+    The Agent Card editor reads it to show a connector the family admits as in
+    force, instead of comparing it with the Control's grant list, which never
+    holds one (delegated-cards.md, "Two classes of authority").
+    """
+
+    try:
+        if descriptor_control(control.properties) is None:
+            return ""
+        composed = compose_agent_capability_properties(
+            card.properties, control.properties, mode=control.composition_mode or CONTROL_COMPOSITION_AND)
+        projection = AgentCapabilityPolicy.from_property(composed[AGENT_CAPABILITY_PROJECTION_PROPERTY])
+    except (AgentCapabilityPolicyError, KeyError):
+        return "off"
+    if not descriptor_families_admitted(card, control):
+        return "off"
+    return "on" if family_id in _active_resource_families(control, projection) else "off"
+
+
+def descriptor_external_mcp_switch(card: CardAuthority, control: CardAuthority) -> str:
+    """``descriptor_family_switch`` for the user's own MCP connectors (``user_external_mcp``)."""
+    from connection_hub.delegated_credentials.controls.project_mcp_family import EXTERNAL_MCP_FAMILY_ID
+
+    return descriptor_family_switch(card, control, EXTERNAL_MCP_FAMILY_ID)
+
+
 def _family_resource_authority(
     card: CardAuthority,
     families: Mapping[str, Mapping[str, Any]],
@@ -133,26 +189,49 @@ def _family_resource_authority(
                 assignment[resource] = (family_id, family)
                 break
 
+    return bounded_family_authority(
+        card.resource_grants, card.resource_operations, assignment, families,
+        resource_limit_reason="agent_resource_family_resource_limit",
+        tool_limit_reason="agent_resource_family_tool_limit",
+    )
+
+
+def bounded_family_authority(
+    resource_grants: Mapping[str, tuple[str, ...]],
+    resource_operations: Mapping[str, tuple[str, ...]],
+    assignment: Mapping[str, tuple[str, Mapping[str, Any]]],
+    families: Mapping[str, Mapping[str, Any]],
+    *,
+    resource_limit_reason: str,
+    tool_limit_reason: str,
+) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
+    """The caller's own grants for each assigned resource, tools bounded by its family.
+
+    Shared by descriptor families and the project External MCP family (W918):
+    per-family ``max_resources``, ``allowed_tools`` (``*`` keeps the caller's
+    selection) and ``max_tools_per_resource``; a limit refuses with the
+    caller's reason, never truncates.
+    """
     counts: dict[str, int] = {}
     for family_id, _family in assignment.values():
         counts[family_id] = counts.get(family_id, 0) + 1
     for family_id, family in families.items():
         limit = _positive_limit(family.get("max_resources"))
         if limit is not None and counts.get(family_id, 0) > limit:
-            raise ControlCardMismatch("agent_resource_family_resource_limit")
+            raise ControlCardMismatch(resource_limit_reason)
 
     grants: dict[str, tuple[str, ...]] = {}
     operations: dict[str, tuple[str, ...]] = {}
     for resource, (_family_id, family) in assignment.items():
         allowed = set(_string_values(family.get("allowed_tools")))
-        selected = tuple(card.resource_operations.get(resource, ()))
+        selected = tuple(resource_operations.get(resource, ()))
         bounded = selected if "*" in allowed else tuple(
             operation for operation in selected if operation in allowed
         )
         limit = _positive_limit(family.get("max_tools_per_resource"))
         if limit is not None and len(set(bounded)) > limit:
-            raise ControlCardMismatch("agent_resource_family_tool_limit")
-        grants[resource] = tuple(card.resource_grants.get(resource, ()))
+            raise ControlCardMismatch(tool_limit_reason)
+        grants[resource] = tuple(resource_grants.get(resource, ()))
         operations[resource] = tuple(sorted(set(bounded)))
     return grants, operations
 
@@ -186,7 +265,7 @@ def _selection_map(value: Any) -> dict[str, dict[str, set[str]]]:
             }
             for resource, namespaces in selection.operations.items()
         }
-    if isinstance(value, CardAuthority):
+    if isinstance(value, CardFacts):
         return selected_named_service_operations(value)
     raise ControlCardMismatch("control_card_named_service_selection_invalid")
 
@@ -395,9 +474,11 @@ def intersect_card_authority_selection(
             ceiling,
             resource_grants,
         )
-        account_scope = _intersect_accounts(
-            card.account_scope,
-            ceiling.account_scope,
+        # W941: a ceiling Control with the caller account policy leaves the caller's accounts as they are.
+        account_scope = (
+            normalize_account_scope(card.account_scope)
+            if keeps_caller_accounts(ceiling.properties)
+            else _intersect_accounts(card.account_scope, ceiling.account_scope)
         )
     except ControlCardMismatch:
         raise
@@ -424,7 +505,8 @@ def effective_card_authority(
     The result always preserves the caller Card identity and credential life.
     """
 
-    if isinstance(control, ProjectControlCardAuthority):
+    legacy_control = isinstance(control, ProjectControlCardAuthority)
+    if legacy_control:
         control = control_card_from_legacy(control)
     binding = card.control_card
     if not authority_is_credentialless(control):
@@ -435,6 +517,8 @@ def effective_card_authority(
         raise ControlCardMismatch("control_card_binding_mismatch")
     if binding.issuer_ref != control.issuer_ref:
         raise ControlCardMismatch("control_card_issuer_mismatch")
+    if not legacy_control and binding.issuer_kind and binding.issuer_kind != control.issuer_kind:
+        raise ControlCardMismatch("control_card_issuer_mismatch")
     # The Control Card is the Card grantor's own, or (W260) the one the
     # binding names as its holder: a project Control Card another person
     # created, attached through the project path. Nothing else.
@@ -444,7 +528,16 @@ def effective_card_authority(
     if (
         holder
         and holder != card.grantor_subject
-        and (control.composition_mode or CONTROL_COMPOSITION_AND) != CONTROL_COMPOSITION_AND
+        and AGENT_DESCRIPTOR_ISSUER_KIND in (binding.issuer_kind, control.issuer_kind)
+        and not descriptor_edge_matches(card, control)
+    ):
+        # An Agent Card reaches another holder's descriptor Control only
+        # through the exact edge (holder and id computed from its issuer_ref).
+        raise ControlCardMismatch("descriptor_control_edge_invalid")
+    if (
+        holder
+        and holder != card.grantor_subject
+        and control_has_union(control)
     ):
         # Another person's Control Card may only narrow this Card, never
         # contribute authority to it.
@@ -458,12 +551,24 @@ def effective_card_authority(
     if control.state != CARD_STATE_ACTIVE:
         raise ControlCardMismatch("control_card_not_active")
 
+    return compose_card_authority_selection(card, control)
+
+
+def compose_card_authority_selection(
+    card: CardAuthority, control: CardAuthority,
+) -> CardAuthority:
+    """Compose validated selections without changing caller identity or lifetime.
+
+    Binding/ownership checks belong to the ordinary or exact-identity adapter.
+    """
+
+    binding = card.control_card
     mode = control.composition_mode or CONTROL_COMPOSITION_AND
     try:
         agent_descriptor = descriptor_control(control.properties)
     except AgentCapabilityPolicyError as exc:
         raise ControlCardMismatch(exc.reason) from exc
-    if agent_descriptor is not None and mode != CONTROL_COMPOSITION_AND:
+    if agent_descriptor is not None and control_has_union(control):
         raise ControlCardMismatch("agent_descriptor_control_requires_and")
     try:
         capability_properties = compose_agent_capability_properties(
@@ -480,51 +585,65 @@ def effective_card_authority(
         )
     except AgentCapabilityPolicyError as exc:
         raise ControlCardMismatch(exc.reason) from exc
-    if mode == CONTROL_COMPOSITION_OR:
-        resource_grants = {
-            resource: _union_values(
-                tuple(card.resource_grants.get(resource, ())),
-                tuple(control.resource_grants.get(resource, ())),
-            )
-            for resource in set(card.resource_grants) | set(control.resource_grants)
-        }
-        resource_operations = {
-            resource: _union_values(
-                tuple(card.resource_operations.get(resource, ())),
-                tuple(control.resource_operations.get(resource, ())),
-            )
-            for resource in resource_grants
-        }
-    else:
-        resource_grants = {}
-        for resource, card_grants in card.resource_grants.items():
-            ceiling_grants = control.resource_grants.get(resource)
-            if ceiling_grants is None:
+    resource_grants = {}
+    resource_operations = {}
+    # Two classes of authority (delegated-cards.md): a descriptor Control bounds
+    # application capability; a user-owned resource (an exact custom MCP or A2A
+    # connector) is bounded only by the descriptor's resource family below,
+    # never by the Control's grant list, which never contributes one.
+    user_owned = is_user_connector_resource if agent_descriptor is not None else (lambda _resource: False)
+    for resource in set(card.resource_grants) | set(control.resource_grants):
+        if user_owned(resource):
+            continue
+        resource_mode = service_composition_mode(control, resource)
+        if resource_mode == CONTROL_COMPOSITION_OR:
+            combine = _union_values
+        else:
+            if resource not in card.resource_grants or resource not in control.resource_grants:
                 continue
-            # Presence of the resource is distinct from its claims. An
-            # operation can be explicitly claimless, so retaining the shared
-            # resource key lets the operation check decide it accurately.
-            resource_grants[resource] = _intersect_values(
-                tuple(card_grants), tuple(ceiling_grants)
-            )
-        resource_operations = {
-            resource: _intersect_values(
-                tuple(card.resource_operations.get(resource, ())),
-                tuple(control.resource_operations.get(resource, ())),
-            )
-            for resource in resource_grants
-        }
-        if projection is not None:
+            combine = _intersect_values
+        resource_grants[resource] = combine(
+            tuple(card.resource_grants.get(resource, ())),
+            tuple(control.resource_grants.get(resource, ())),
+        )
+        resource_operations[resource] = combine(
+            tuple(card.resource_operations.get(resource, ())),
+            tuple(control.resource_operations.get(resource, ())),
+        )
+    if mode != CONTROL_COMPOSITION_OR:
+        # A descriptor family admits resources the Control does not list,
+        # so it is honoured only on the owner's own Control or the exact
+        # shared descriptor edge, never on another cross-owner edge.
+        if projection is not None and descriptor_families_admitted(card, control):
             family_grants, family_operations = _family_resource_authority(
                 card,
                 _active_resource_families(control, projection),
-                exact_control_resources=set(control.resource_grants),
+                exact_control_resources={
+                    resource for resource in control.resource_grants if not user_owned(resource)},
             )
             resource_grants.update(family_grants)
             resource_operations.update(family_operations)
     properties = copy.deepcopy(
-        {**dict(card.properties or {}), **dict(control.properties or {})}
+        {**dict(control.properties or {}), **dict(card.properties or {})}
+        if authority_is_credentialless(card)
+        else {**dict(card.properties or {}), **dict(control.properties or {})}
     )
+    if authority_is_credentialless(card):
+        # A derived Control keeps its OWN policy for its children. Ancestor
+        # policy affects its authority, never overwrites its downstream mode.
+        properties.pop(SERVICE_COMPOSITION_MODES_PROPERTY, None)
+        if SERVICE_COMPOSITION_MODES_PROPERTY in card.properties:
+            properties[SERVICE_COMPOSITION_MODES_PROPERTY] = copy.deepcopy(
+                card.properties[SERVICE_COMPOSITION_MODES_PROPERTY])
+    # W918: a Control's External MCP switch is that Control's own policy. It is
+    # never inherited by composition (a C keeps only its own value; a caller
+    # never carries one); the hierarchy reads it from the raw validated chain.
+    # W937: the project's A2A switch (a2a_family) is the same kind of policy.
+    # W941: so is a Control's account policy; each link of a chain applies its own.
+    for switch_property in ("external_mcp_family", "a2a_family", "account_scope_policy"):
+        properties.pop(switch_property, None)
+        if authority_is_credentialless(card) and switch_property in card.properties:
+            properties[switch_property] = card.properties[switch_property]
     # Target authority is a finite set, not an ordinary last-writer-wins Card
     # property. An absent side contributes no cross-application reads.
     properties[CONVERSATION_TARGETS_PROPERTY] = list(
@@ -538,6 +657,7 @@ def effective_card_authority(
             projection.capabilities.get("conversation_targets", ())
         )
     if APPLICATION_API_RESOURCE in resource_grants:
+        application_mode = service_composition_mode(control, APPLICATION_API_RESOURCE)
         card_has_resource = APPLICATION_API_RESOURCE in card.resource_grants
         control_has_resource = APPLICATION_API_RESOURCE in control.resource_grants
         card_policy = _application_policy(card) if card_has_resource else None
@@ -562,11 +682,11 @@ def effective_card_authority(
                     control_operations=control.resource_operations.get(
                         APPLICATION_API_RESOURCE, ()
                     ),
-                    composition_mode=mode,
+                    composition_mode=application_mode,
                 )
             )
         elif (
-            mode == CONTROL_COMPOSITION_AND
+            application_mode == CONTROL_COMPOSITION_AND
             and card_has_resource
             and card_policy is None
             and control_policy is not None
@@ -583,15 +703,15 @@ def effective_card_authority(
                     control_policy,
                     card_operations=control_operations,
                     control_operations=control_operations,
-                    composition_mode=mode,
+                    composition_mode=application_mode,
                 )
             )
-        elif mode == CONTROL_COMPOSITION_OR and card_policy is not None and not control_has_resource:
+        elif application_mode == CONTROL_COMPOSITION_OR and card_policy is not None and not control_has_resource:
             effective_policy = card_policy
             effective_operations = tuple(
                 card.resource_operations.get(APPLICATION_API_RESOURCE, ())
             )
-        elif mode == CONTROL_COMPOSITION_OR and control_policy is not None and not card_has_resource:
+        elif application_mode == CONTROL_COMPOSITION_OR and control_policy is not None and not card_has_resource:
             effective_policy = control_policy
             effective_operations = tuple(
                 control.resource_operations.get(APPLICATION_API_RESOURCE, ())
@@ -617,21 +737,25 @@ def effective_card_authority(
     else:
         properties.pop(APPLICATION_OPERATIONS_PROPERTY, None)
     try:
+        and_resources = {r: g for r, g in resource_grants.items()
+                         if service_composition_mode(control, r) == CONTROL_COMPOSITION_AND}
+        or_resources = {r: g for r, g in resource_grants.items() if r not in and_resources}
+        and_selection, and_services = _intersect_named_services(card, control, and_resources)
+        or_selection, or_services = _union_named_services(
+            card, control, or_resources)
+        named_selection = NamedServiceSelection.exact({
+            **and_selection.operations, **or_selection.operations})
+        named_services = merge_named_service_configs(and_services, or_services)
         if mode == CONTROL_COMPOSITION_OR:
-            named_selection, named_services = _union_named_services(
-                card, control, resource_grants
-            )
             account_scope = _union_accounts(card.account_scope, control.account_scope)
         else:
-            named_selection, named_services = _intersect_named_services(
-                card, control, resource_grants
-            )
             # Descriptor control owns application capability, not the user's
             # provider-account choice. That choice remains on the caller Card
             # and is still enforced by the selected operation's live grants.
+            # W941: any Control that declares the caller account policy says the same.
             account_scope = (
                 normalize_account_scope(card.account_scope)
-                if agent_descriptor is not None
+                if agent_descriptor is not None or keeps_caller_accounts(control.properties)
                 else _intersect_accounts(card.account_scope, control.account_scope)
             )
     except ControlCardMismatch:
@@ -646,7 +770,7 @@ def effective_card_authority(
         manage_url=control.manage_url or binding.manage_url,
         control_revision=control.card_revision,
         holder_subject=str(getattr(binding, "holder_subject", "") or ""),
-    )
+    ) if binding is not None else binding
     return dataclasses.replace(
         card,
         operations=(),
@@ -655,13 +779,11 @@ def effective_card_authority(
         named_service_operations=named_selection,
         named_services=copy.deepcopy(named_services),
         account_scope=account_scope,
-        resource_acceptance=(
-            {**dict(card.resource_acceptance), **dict(control.resource_acceptance)}
-            if mode == CONTROL_COMPOSITION_OR
-            else card.resource_acceptance
-        ),
         control_card=effective_binding,
         properties=properties,
+        # Only a whole Card carries what was accepted; the Cards of an access check have none to compose.
+        **({"resource_acceptance": {**card.resource_acceptance, **control.resource_acceptance}}
+           if mode == CONTROL_COMPOSITION_OR and isinstance(card, CardAuthority) else {}),
     )
 
 

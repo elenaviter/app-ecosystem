@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from typing import Any, Mapping
 
 from connection_hub.delegated_credentials.cards.model import CardAuthority
+from connection_hub.delegated_credentials.catalog.check_view import CheckCatalog
 from connection_hub.delegated_credentials.catalog.models import (
     CatalogDocument,
 )
@@ -90,6 +91,14 @@ _CONTROL_NOT_GRANTED_MESSAGES = {
     CAPABILITY_NAMED_SERVICE_NAMESPACE: "The linked Control Card excludes the requested named-service namespace.",
     CAPABILITY_NAMED_SERVICE_OPERATION: "The linked Control Card excludes the requested named-service operation.",
 }
+
+# What an agent tells its user when the Control blocks a request. The
+# owner's consent cannot lift it, so the agent must not offer that.
+_CONTROL_BLOCKED_NEXT_STEP = (
+    "This is limited by the agent's Control (set by its administrator or its "
+    "app's descriptor), not by a missing user permission. The user cannot grant "
+    "it here; tell them an administrator of this app can allow it."
+)
 
 _COMPOSED_NOT_GRANTED_MESSAGES = {
     CAPABILITY_RESOURCE: "The Caller Card and linked Control Card both exclude the requested resource.",
@@ -203,7 +212,8 @@ def card_permits_capability(
             card.named_services,
             namespace=namespace,
             operation=_clean(request.operation),
-        )
+        ) and card.named_service_operations.selects(
+            resource=request_resource, namespace=namespace, operation=_clean(request.operation))
     return False
 
 
@@ -222,9 +232,12 @@ def _card_boundary_attribution(
 class ActiveCatalogCapabilities:
     """What the active catalog offers, read through the delegated-config reader."""
 
-    def __init__(self, document: CatalogDocument) -> None:
+    def __init__(self, document: CatalogDocument | CheckCatalog) -> None:
         self._document = document
-        self._config = oauth_delegated_config_from_connections(document.connections)
+        self._config = (
+            document.config if isinstance(document, CheckCatalog)
+            else oauth_delegated_config_from_connections(document.connections)
+        )
 
     @property
     def version(self) -> str:
@@ -236,9 +249,22 @@ class ActiveCatalogCapabilities:
         # URL lets the all-resource admin row answer for a door the deployment
         # withdrew, which would leave the bearer holding authority nobody can
         # take away through the catalog.
-        return self._config.card_selector_config(
+        row = self._config.card_selector_config(
             _clean(request.resource),
             request_resource=_clean(request.request_resource),
+        )
+        if isinstance(self._document, CheckCatalog):
+            self._document.require_read(row)
+        return row
+
+    def entry_bound(self, *, resource: str, request_resource: str = "") -> bool:
+        """Whether an entry-bound row governs this Card key or request, in any row order."""
+        from connection_hub.delegated_credentials.entry_binding import entry_bound_row
+
+        return entry_bound_row(
+            getattr(self._config, "resources", ()) or (),
+            resource=_clean(resource),
+            request_resource=_clean(request_resource),
         )
 
     def resource_claims(self, request: CapabilityRequest) -> frozenset[str]:
@@ -365,6 +391,7 @@ def card_boundary_denial(
                 "retry_same_request": False,
                 "request_user_consent": False,
                 "edit_route_available": False,
+                "next_step": _CONTROL_BLOCKED_NEXT_STEP,
             }
             blocker = attribution.single_blocker
             if blocker is not None:
@@ -380,6 +407,7 @@ def card_boundary_denial(
                 "retry_same_request": False,
                 "request_user_consent": False,
                 "edit_route_available": False,
+                "next_step": _CONTROL_BLOCKED_NEXT_STEP,
             }
     elif card_composition is not None:
         # A disagreement between the raw participants and the effective result

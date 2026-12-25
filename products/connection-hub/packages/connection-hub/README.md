@@ -56,8 +56,11 @@ a standalone service host is planned.
 python -m pip install connection-hub
 ```
 
+This also installs `service-foundation` at the same release: the Hub's Card
+decisions use its coordination layer (`service_foundation.coordination`).
+
 A caller that signs in to a Connection Hub resource and keeps its credentials
-on its own machine (a desktop tool, a coding-agent host such as Problem Board's
+on its own machine (a desktop tool, a coding-agent host such as Project Board's
 `pb`) installs the caller side:
 
 ```bash
@@ -70,7 +73,7 @@ authenticated MCP connection (`build_caller_services`,
 `connect_profile_tools`). It needs no KDCube package. The `connection-hub`
 command line is a thin shell over it.
 
-Current release: `2026.09.29.1142`, the first with the `client` extra.
+Current release: `2026.12.23.0445`.
 
 The current release supports owner-configured OAuth for external MCP
 connectors. The browser flow uses MCP protected-resource and

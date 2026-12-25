@@ -30,9 +30,21 @@ from connection_hub.server_side_login.protocols import IdTokenVerifier, Upstream
 
 DISCOVERY_PATH = "/.well-known/openid-configuration"
 DEFAULT_SCOPES = ("openid", "email", "profile")
+_RESERVED_AUTHORIZE_PARAMS = frozenset({
+    "response_type", "client_id", "redirect_uri", "scope", "state", "nonce",
+    "code_challenge", "code_challenge_method", "client_secret",
+})
 
 TokenExchanger = Callable[[str, Mapping[str, str], Mapping[str, str]], Awaitable[Mapping[str, Any]]]
 Discoverer = Callable[[str], Awaitable[Mapping[str, Any]]]
+
+
+def _authorize_extras(values: Mapping[str, str]) -> dict[str, str]:
+    extras = {str(key): str(value) for key, value in values.items()}
+    collisions = _RESERVED_AUTHORIZE_PARAMS.intersection(extras)
+    if collisions:
+        raise ValueError(f"reserved authorization parameter: {', '.join(sorted(collisions))}")
+    return extras
 
 
 def pkce_challenge(code_verifier: str) -> str:
@@ -80,11 +92,20 @@ class OidcClientConfig:
     extra_authorize_params: Mapping[str, str] = field(default_factory=dict)
     logout_redirect_param: str = "post_logout_redirect_uri"
     end_session_endpoint: str = ""
+    # The issuer's federated providers a sign-in may go straight to, by the
+    # exact name the issuer knows them by (Cognito: "Google", or an OIDC provider's
+    # name such as "LinkedIn"). Sent as ``identity_provider``; empty: none.
+    identity_providers: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         for name in ("issuer", "client_id", "redirect_uri"):
             if not str(getattr(self, name) or "").strip():
                 raise ValueError(f"oidc client config needs {name}")
+        object.__setattr__(self, "extra_authorize_params", _authorize_extras(self.extra_authorize_params))
+        names = tuple(str(item or "").strip() for item in self.identity_providers if str(item or "").strip())
+        if "identity_provider" in self.extra_authorize_params:
+            raise ValueError("identity_provider is chosen per sign-in from identity_providers, not fixed")
+        object.__setattr__(self, "identity_providers", names)
 
     @classmethod
     def cognito(
@@ -96,6 +117,8 @@ class OidcClientConfig:
         client_secret: str = "",
         hosted_ui_domain: str = "",
         scopes: tuple[str, ...] = DEFAULT_SCOPES,
+        extra_authorize_params: Mapping[str, str] | None = None,
+        identity_providers: tuple[str, ...] = (),
     ) -> "OidcClientConfig":
         """A Cognito user pool. ``hosted_ui_domain`` (``https://<domain>``)
         names the hosted UI whose ``/logout`` ends the upstream session; the
@@ -107,6 +130,8 @@ class OidcClientConfig:
             redirect_uri=redirect_uri,
             client_secret=client_secret,
             scopes=scopes,
+            extra_authorize_params=extra_authorize_params or {},
+            identity_providers=tuple(identity_providers or ()),
             provider="cognito",
             logout_redirect_param="logout_uri",
             end_session_endpoint=f"{domain}/logout" if domain else "",
@@ -169,6 +194,10 @@ class OidcCodeFlow:
     def config(self) -> OidcClientConfig:
         return self._config
 
+    def allows_identity_provider(self, name: str) -> bool:
+        """Whether a sign-in may go straight to this federated provider (exact name)."""
+        return str(name or "").strip() in self._config.identity_providers
+
     async def endpoints(self) -> OidcEndpoints:
         if self._endpoints is None:
             self._endpoints = OidcEndpoints.from_discovery(await self._discover(self._config.issuer))
@@ -186,8 +215,15 @@ class OidcCodeFlow:
             "code_challenge": pkce_challenge(attempt.code_verifier),
             "code_challenge_method": "S256",
         }
-        for key, value in dict(self._config.extra_authorize_params).items():
-            params.setdefault(str(key), str(value))
+        params.update(_authorize_extras(self._config.extra_authorize_params))
+        provider = str((attempt.metadata or {}).get("identity_provider") or "").strip()
+        if provider:
+            if not self.allows_identity_provider(provider):
+                raise UpstreamRejected("identity_provider_unknown", "this sign-in provider is not offered here")
+            # The issuer sends the browser straight to that provider: its own page never shows.
+            # A fixed ``prompt`` stays: the issuer forwards it, and without ``select_account`` a provider such as
+            # Google signs in, unasked, with the account the browser already has.
+            params["identity_provider"] = provider
         separator = "&" if "?" in endpoints.authorization_endpoint else "?"
         return f"{endpoints.authorization_endpoint}{separator}{urlencode(params)}"
 

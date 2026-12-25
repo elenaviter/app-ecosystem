@@ -35,6 +35,8 @@ GITHUB_API = "https://api.github.com"
 GITHUB_API_VERSION = "2022-11-28"
 PAGE_SIZE = 100
 MAX_PAGES = 10
+# A person waits for the disconnect that asks for this.
+END_ACCESS_TIMEOUT_SECONDS = 5.0
 
 REPOSITORY_COVERED = "covered"
 REPOSITORY_MISSING = "missing"
@@ -219,6 +221,32 @@ class GitHubAppAdapter(DelegatedToKdcubeAdapter):
     kind = "oauth2"
     authorize_url = f"{GITHUB_WEB}/login/oauth/authorize"
     token_url = f"{GITHUB_WEB}/login/oauth/access_token"
+    access_settings_url = f"{GITHUB_WEB}/settings/apps/authorizations"
+
+    async def end_access(self, credential: dict[str, Any], *, client_id: str, client_secret: str) -> bool:
+        """End the user access token at GitHub; a refresh has already ended each older one.
+
+        Only this token, not the person's whole authorization of the App: the
+        same person may have connected the App elsewhere too. An answer other
+        than 204 can mean that the token had already ended, so GitHub is then
+        asked whether it still accepts the token.
+        """
+        access_token = as_str(credential.get("access_token"))
+        if not access_token:
+            return True
+        async with httpx.AsyncClient(timeout=END_ACCESS_TIMEOUT_SECONDS) as client:
+            if client_id and client_secret:
+                response = await client.request(
+                    "DELETE",
+                    f"{GITHUB_API}/applications/{client_id}/token",
+                    auth=(client_id, client_secret),
+                    headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": GITHUB_API_VERSION},
+                    json={"access_token": access_token},
+                )
+                if response.status_code == 204:
+                    return True
+            check = await client.get(f"{GITHUB_API}/user", headers=_api_headers(access_token))
+        return check.status_code == 401
 
     def provider_scopes_for_claims(self, claims: list[str], claim_map: dict[str, Any]) -> list[str]:
         # A GitHub App's reach is its installation and permissions, not scopes.

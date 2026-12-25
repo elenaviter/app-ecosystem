@@ -12,8 +12,10 @@ import { operationHelpText } from './resourceEditing';
 import {
   compositionRowState,
   type ControlCompositionMode,
+  operationOutsideControl,
 } from './controlCardPreview';
 import { InfoMark } from '../../components/InfoMark';
+import { MANAGED_OPERATION_NOTE } from './managedGrants';
 import { renderOperationGroups } from './OperationGroups';
 
 interface NamedServiceOperationRow {
@@ -23,6 +25,10 @@ interface NamedServiceOperationRow {
   grants: string[];
   /** The group the service declares (W260); '' when none. */
   group: string;
+  /** W739: shown on a person's Card that does not decide it; disabled, never toggled. */
+  managed: boolean;
+  /** W748: for a managed row, whether it is in effect for the person; undefined = show what the Card holds. */
+  inEffect?: boolean;
 }
 
 interface DelegatedResourceCatalogProps {
@@ -42,6 +48,16 @@ interface DelegatedResourceCatalogProps {
     controlLabel: string;
     controlOperations: Record<string, string[]>;
   };
+  /** The linked Control's operations, in either Card view; what
+   *  it does not hold is shown, not offered. `composition` is only the diff view. */
+  controlBound?: {
+    mode: ControlCompositionMode;
+    controlOperations: Record<string, string[]>;
+  };
+  /** W739: per namespace, the managed operations the Card holds (drawn ticked); '*' when it holds every one. */
+  heldManagedOperations?: Record<string, string[]> | '*';
+  /** On a descriptor Control, the services whose descriptor allows every action. */
+  openActions?: { namespaces: string[]; overridden: boolean } | null;
 }
 
 const CONSENT_ACTION_LABEL: Record<Exclude<ConsentPlanAction, 'done'>, string> = {
@@ -49,6 +65,13 @@ const CONSENT_ACTION_LABEL: Record<Exclude<ConsentPlanAction, 'done'>, string> =
   reconnect: 'Reconnect account',
   approve: 'Approve access',
 };
+
+function namesText(names: string[], namespaces: { namespace: string; label?: string }[]): string {
+  return names
+    .filter((name) => namespaces.some((row) => row.namespace === name))
+    .map((name) => namespaces.find((row) => row.namespace === name)?.label || name)
+    .join(', ');
+}
 
 function strings(value: unknown): string[] {
   if (!Array.isArray(value)) return [];
@@ -84,6 +107,9 @@ export function operationRows(namespace: DelegatedAccessNamedServiceNamespaceOpt
           description: policy.description || tool.description || '',
           grants,
           group: String(policy.group || tool.group || ''),
+          managed: policy.person_undecided === true || tool.person_undecided === true,
+          ...(policy.in_effect !== undefined ? { inEffect: policy.in_effect }
+            : tool.in_effect !== undefined ? { inEffect: tool.in_effect } : {}),
         });
       });
       return;
@@ -98,6 +124,8 @@ export function operationRows(namespace: DelegatedAccessNamedServiceNamespaceOpt
       description: tool.description || '',
       grants,
       group: String(tool.group || ''),
+      managed: tool.person_undecided === true,
+      ...(tool.in_effect !== undefined ? { inEffect: tool.in_effect } : {}),
     });
   });
   return rows;
@@ -200,6 +228,9 @@ export function DelegatedResourceCatalog({
   providers,
   accounts,
   composition,
+  controlBound,
+  heldManagedOperations,
+  openActions,
 }: DelegatedResourceCatalogProps) {
   const namespaces = resource.named_services || [];
   const [open, setOpen] = useState(false);
@@ -208,8 +239,11 @@ export function DelegatedResourceCatalog({
   /* Every offered row, so "all of them" is a question this component can both
    * ask and answer. Ticking all of them is what the save encodes as `"*"`. */
   const offeredRows = namespaces.flatMap((namespace) => (
-    operationRows(namespace).map((row) => ({ namespace: namespace.namespace, row }))
+    operationRows(namespace).filter((row) => !row.managed).map((row) => ({ namespace: namespace.namespace, row }))
   ));
+  const managedHeld = (namespace: string, operation: string) => (
+    heldManagedOperations === '*' || Boolean(heldManagedOperations?.[namespace]?.includes(operation))
+  );
   const selectedCount = namespaces.reduce((total, namespace) => (
     total + (selectedOperations[namespace.namespace] || []).length
   ), 0);
@@ -224,10 +258,16 @@ export function DelegatedResourceCatalog({
     : selectedCount;
   const removedCount = compositionStates.filter((state) => state === 'removed').length;
   const addedCount = compositionStates.filter((state) => state === 'added').length;
+  // Under an AND Control an operation outside it can never
+  // take effect, and the Card save refuses it; it is shown, not offered.
+  const outsideControl = (namespace: string, operation: string): boolean => (
+    operationOutsideControl(controlBound ?? composition, namespace, operation)
+  );
   const setEveryOperation = (checked: boolean) => {
     offeredRows.forEach(({ namespace, row }) => {
       const held = new Set(selectedOperations[namespace] || []);
       if (held.has(row.operation) === checked) return;
+      if (checked && outsideControl(namespace, row.operation)) return;
       onOperationChange(namespace, row.operation, row.grants, checked);
     });
   };
@@ -239,6 +279,7 @@ export function DelegatedResourceCatalog({
     const held = new Set(selectedOperations[namespace] || []);
     rows.forEach((row) => {
       if (held.has(row.operation) === checked) return;
+      if (checked && outsideControl(namespace, row.operation)) return;
       onOperationChange(namespace, row.operation, row.grants, checked);
     });
   };
@@ -289,13 +330,27 @@ export function DelegatedResourceCatalog({
             </button>
           </span>
         </div>
+        {openActions && openActions.namespaces.some((name) => namespaces.some((row) => row.namespace === name)) ? (
+          <div className="resource-boundaries-open-actions" role="note" data-testid="control-open-actions-notice">
+            <strong>
+              {openActions.overridden ? 'Explicit list in force' : 'Every action is included automatically'}
+            </strong>
+            <p>
+              {openActions.overridden
+                ? <>The app descriptor allows every action of {namesText(openActions.namespaces, namespaces)}, but this Control Card holds an explicit list. Actions these services add later are not included until you select them and save again.</>
+                : <>The app descriptor allows every action of {namesText(openActions.namespaces, namespaces)} (<code>object.action</code>), so the default ceiling includes every action these services offer, and actions they add later. To limit it to an explicit list, select the actions here and save this Control Card.</>}
+            </p>
+          </div>
+        ) : null}
         {offeredRows.length && !selectedCount ? (
           <p className="resource-boundaries-empty">
             No service actions selected. Open a service below to choose what this card may do.
           </p>
         ) : null}
         {namespaces.map((namespace) => {
-          const rows = operationRows(namespace);
+          const shownRows = operationRows(namespace);
+          // W739: managed rows are drawn, never toggled, counted or sent.
+          const rows = shownRows.filter((row) => !row.managed);
           const selected = new Set(selectedOperations[namespace.namespace] || []);
           const includedRows = rows.filter((row) => selected.has(row.operation));
           const effectiveRows = composition ? rows.filter((row) => {
@@ -332,7 +387,9 @@ export function DelegatedResourceCatalog({
               <span className="namespace-boundary__quick">
                 <button
                   type="button"
-                  disabled={includedRows.length >= rows.length}
+                  disabled={rows.every((row) => (
+                    includedRows.includes(row) || outsideControl(namespace.namespace, row.operation)
+                  ))}
                   title={`Grant every operation of ${namespace.label || namespace.namespace}`}
                   onClick={(event) => {
                     event.preventDefault();
@@ -361,10 +418,28 @@ export function DelegatedResourceCatalog({
             </summary>
 
             <div className="namespace-operation-list">
-              {renderOperationGroups(rows, (row) => row.group, namespace.operation_groups, (row) => {
+              {renderOperationGroups(shownRows, (row) => row.group, namespace.operation_groups, (row) => {
+                if (row.managed) {
+                  return (
+                    <label className="namespace-operation" key={`${namespace.namespace}:${row.operation}:managed`}>
+                      <input type="checkbox" checked={row.inEffect ?? managedHeld(namespace.namespace, row.operation)} disabled readOnly />
+                      <span className="namespace-operation__body">
+                        <span className="namespace-operation__title">
+                          <strong>{row.label}</strong>
+                          <small className="grant-chip-managed">{MANAGED_OPERATION_NOTE}</small>
+                          {row.label !== row.operation ? (
+                            <code className="operation-id">{row.operation}</code>
+                          ) : null}
+                        </span>
+                        {row.description ? <small>{row.description}</small> : null}
+                      </span>
+                    </label>
+                  );
+                }
                 const included = includedRows.includes(row);
                 const controlSelected = (composition?.controlOperations[namespace.namespace] || [])
                   .some((operation) => operation === '*' || operation === row.operation);
+                const notOffered = !included && outsideControl(namespace.namespace, row.operation);
                 const diffState = composition
                   ? compositionRowState(included, controlSelected, composition.mode)
                   : 'absent';
@@ -382,6 +457,7 @@ export function DelegatedResourceCatalog({
                     className={[
                       'namespace-operation',
                       included ? 'namespace-operation-included' : '',
+                      notOffered ? 'namespace-operation-outside' : '',
                       diffState === 'added' ? 'authority-diff-added' : '',
                       diffState === 'removed' ? 'authority-diff-removed' : '',
                     ].filter(Boolean).join(' ')}
@@ -390,6 +466,7 @@ export function DelegatedResourceCatalog({
                     <input
                       type="checkbox"
                       checked={included}
+                      disabled={notOffered}
                       onChange={(event) => onOperationChange(
                         namespace.namespace,
                         row.operation,
@@ -405,6 +482,9 @@ export function DelegatedResourceCatalog({
                         ) : null}
                         {diffState === 'removed' ? (
                           <span className="badge badge-error">removed by {composition?.controlLabel}</span>
+                        ) : null}
+                        {notOffered ? (
+                          <span className="badge badge-error">not in this agent&apos;s Control</span>
                         ) : null}
                         {row.label !== row.operation ? (
                           <code className="operation-id">{row.operation}</code>

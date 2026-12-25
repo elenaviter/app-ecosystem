@@ -143,6 +143,22 @@ export function denyOAuthConsent(draftId: string): Promise<OAuthConsentDecision>
   });
 }
 
+/** The refusal Approve gets when what can be allowed changed after the page was shown (an application reload moved the
+ *  service catalog). The request stays open on the server, so the page reads it again and shows the current choices. */
+export const CONSENT_CATALOG_CHANGED = 'consent_catalog_changed';
+
+/** The one sentence the page shows above the current choices after that refusal. */
+export const CONSENT_CATALOG_CHANGED_NOTICE =
+  'What can be allowed changed while this page was open, so nothing was approved. '
+  + 'The choices shown now are the current ones: look at them again before you approve.';
+
+/** Whether an Approve outcome (a refused answer, or the error a refused call throws) is that refusal. */
+export function consentCatalogChanged(outcome: unknown): boolean {
+  if (!outcome || typeof outcome !== 'object') return false;
+  const { code, error } = outcome as { code?: unknown; error?: unknown };
+  return code === CONSENT_CATALOG_CHANGED || error === CONSENT_CATALOG_CHANGED;
+}
+
 export function oauthConsentId(openParams?: Record<string, string>): string {
   const fromProps = String(openParams?.oauth_consent || '').trim();
   if (fromProps) return fromProps;

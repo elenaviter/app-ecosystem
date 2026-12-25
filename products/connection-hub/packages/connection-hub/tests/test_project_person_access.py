@@ -20,6 +20,14 @@ from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
     NamedServiceSelection,
 )
+from connection_hub.delegated_credentials.catalog.check_view import (
+    INDEX_FIELD,
+    CheckCatalog,
+    check_view_fields,
+    parse_index,
+    parse_row,
+    row_field,
+)
 from connection_hub.delegated_credentials.catalog.models import CatalogDocument
 from connection_hub.delegated_credentials.controls.effective import (
     intersect_card_authority_selection,
@@ -33,12 +41,15 @@ from connection_hub.delegated_credentials.controls.snapshot import (
     materialize_control_snapshot,
 )
 from connection_hub.delegated_credentials.project_authorization import (
+    ProjectAuthorizationError,
+    ResolverBackedProjectAuthorizationPort,
     PROJECT_PERSON_CONTROL_CREATE,
     PROJECT_PERSON_CONTROL_READ,
     PROJECT_PERSON_CONTROL_REVOKE,
     PROJECT_PERSON_CONTROL_UPDATE,
     PROJECT_PERSON_MY_CARD_SEED,
     ProjectAuthorizationDecision,
+    ViewerAuthority,
 )
 from connection_hub.delegated_credentials.project_person_access import (
     PROJECT_PERSON_CONTROL_MIGRATION_PROVENANCE,
@@ -145,6 +156,13 @@ class _Host:
             }
         )
 
+    async def _catalog_for_check(self, resources):
+        """Their rows, in the stored form."""
+        fields = check_view_fields(await self._active_catalog(), redis_run_id="run")
+        index = parse_index(fields[INDEX_FIELD], current_run_id="run")
+        return CheckCatalog(index, {
+            n: parse_row(index, n, fields[row_field(n)]) for n in index.positions_for(resources)})
+
     @staticmethod
     def _version_of(active):
         return active.version
@@ -235,6 +253,7 @@ class _Host:
                 named_service_operations=named_service_operations,
                 account_scope=kwargs.get("account_scope", existing.account_scope),
                 properties=kwargs.get("properties", existing.properties),
+                composition_mode=kwargs.get("composition_mode", existing.composition_mode),
             )
         )
         transform = kwargs["_record_transform"]
@@ -453,7 +472,7 @@ async def test_ordinary_new_my_card_starts_equal_to_its_selected_control_card() 
 
 
 @pytest.mark.asyncio
-async def test_create_refuses_union_composition_before_storage() -> None:
+async def test_create_accepts_upstream_union_composition() -> None:
     host = _Host()
 
     result = await _lifecycle(host, _Port()).create(
@@ -465,12 +484,9 @@ async def test_create_refuses_union_composition_before_storage() -> None:
         label="Quickstart member",
     )
 
-    assert result == {
-        "ok": False,
-        "error": "project_person_control_requires_and",
-        "status": 400,
-    }
-    assert host.records == {}
+    assert result["ok"] is True, result
+    identity = ProjectPersonControlIdentity.build(project_ref=PROJECT_REF, target_subject=TARGET)
+    assert host.records[(identity.project_subject, identity.control_id)][0].composition_mode == "or"
 
 
 @pytest.mark.asyncio
@@ -521,11 +537,13 @@ async def test_a_member_is_refused_its_own_project_card_by_the_policy() -> None:
 
 
 @pytest.mark.asyncio
-async def test_update_refuses_union_composition_before_write() -> None:
+async def test_update_accepts_upstream_union_without_rewriting_my() -> None:
     host = _Host()
     lifecycle = _lifecycle(host, _Port())
     await _create(lifecycle)
     host.update_calls.clear()
+    person = ProjectPersonCardIdentity.build(project_ref=PROJECT_REF, person_subject=TARGET)
+    original_my = host.records[(TARGET, person.my_card_id)][0].authority.to_dict()
 
     result = await lifecycle.update(
         actor_subject=ADMIN,
@@ -536,12 +554,9 @@ async def test_update_refuses_union_composition_before_write() -> None:
         expected_card_revision=1,
     )
 
-    assert result == {
-        "ok": False,
-        "error": "project_person_control_requires_and",
-        "status": 400,
-    }
-    assert host.update_calls == []
+    assert result["ok"] is True, result
+    assert host.update_calls[0]["composition_mode"] == "or"
+    assert host.records[(TARGET, person.my_card_id)][0].authority.to_dict() == original_my
 
 
 @pytest.mark.asyncio
@@ -580,12 +595,7 @@ async def test_admin_update_uses_exact_decision_ceiling_and_appends_audit() -> N
     assert audit["action"] == "updated"
     assert audit["actor_subject"] == ADMIN
     assert audit["request_id"] == "request-update"
-    assert audit["changes"] == {
-        "label": {
-            "before": "Quickstart member",
-            "after": "Narrowed member",
-        }
-    }
+    assert audit["changed_fields"] == ["label"] and "Narrowed member" not in str(audit)
     assert host.notifications == [(TARGET, "updated")]
 
 
@@ -1049,9 +1059,7 @@ async def test_admin_revoke_is_audited_and_removes_live_authority() -> None:
     assert audit["action"] == "revoked"
     assert audit["actor_subject"] == ADMIN
     assert audit["request_id"] == "request-revoke"
-    assert audit["changes"] == {
-        "state": {"before": "active", "after": "revoked"},
-    }
+    assert audit["changed_fields"] == ["state"] and "changes" not in audit
     assert port.requests[-1].operation == PROJECT_PERSON_CONTROL_REVOKE
     assert host.notifications == [(TARGET, "project_person_control_revoked")]
     assert await host._load_record(
@@ -1145,10 +1153,46 @@ async def test_the_lifecycle_s_own_cards_compose_through_the_project_held_path()
 
 
 @pytest.mark.asyncio
+async def test_human_lifecycle_reads_current_ancestor_without_my_rewrite() -> None:
+    from connection_hub.delegated_credentials.cards.model import ControlCardBinding
+    from connection_hub.delegated_credentials.controls.model import new_credentialless_card
+
+    host = _Host()
+    lifecycle = _lifecycle(host, _Port())
+    await _create(lifecycle, migration=True)
+    identity = ProjectPersonControlIdentity.build(project_ref=PROJECT_REF, target_subject=TARGET)
+    person = ProjectPersonCardIdentity.build(project_ref=PROJECT_REF, person_subject=TARGET)
+    child, _ = host.records[(identity.project_subject, identity.control_id)]
+    child = _Record(dataclasses.replace(child.authority,
+        resource_grants={RESOURCE: (GRANT,)}, resource_operations={RESOURCE: (OPERATION,)}))
+    my, _ = host.records[(TARGET, person.my_card_id)]
+    host.records[(TARGET, person.my_card_id)] = (_Record(dataclasses.replace(my.authority,
+        resource_grants={RESOURCE: (GRANT,)}, resource_operations={RESOURCE: (OPERATION,)})), CARD_STATE_ACTIVE)
+    original_my = host.records[(TARGET, person.my_card_id)][0].authority.to_dict()
+    parent = new_credentialless_card(grantor_subject=identity.project_subject,
+        catalog_version=child.catalog_version, control_id="ancestor", issuer_ref="issuer:ancestor",
+        issuer_kind="service", initial_selection=child.authority, now=1)
+    child = dataclasses.replace(child.authority, composition_mode="or", control_card=ControlCardBinding(
+        control_id=parent.access_id, issuer_ref=parent.issuer_ref, issuer_kind=parent.issuer_kind,
+        control_revision=parent.card_revision))
+    host.records[(identity.project_subject, identity.control_id)] = (_Record(child), CARD_STATE_ACTIVE)
+    host.records[(identity.project_subject, parent.access_id)] = (
+        _Record(dataclasses.replace(parent, resource_grants={}, resource_operations={})), CARD_STATE_ACTIVE)
+    request = ProjectOperationRequest(person_subject=TARGET, project_ref=PROJECT_REF,
+        resource=RESOURCE, operation=OPERATION, required_grants=(GRANT,))
+    assert (await lifecycle.authorize_operation(request)).allowed is False
+    host.records[(identity.project_subject, parent.access_id)] = (
+        _Record(dataclasses.replace(parent, card_revision=2)), CARD_STATE_ACTIVE)
+    assert (await lifecycle.authorize_operation(request)).allowed is True
+    del host.records[(identity.project_subject, parent.access_id)]
+    assert (await lifecycle.authorize_operation(request)).allowed is False
+    assert host.records[(TARGET, person.my_card_id)][0].authority.to_dict() == original_my
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("change", "reason"),
     [
-        ({"composition_mode": "or"}, "project_person_control_requires_and"),
         ({"issuer_ref": "work:project:other"}, None),
         ({"identity_scope": "delegate"}, "control_card_identity_scope_mismatch"),
         ({"state": "revoked"}, "control_card_not_active"),
@@ -1415,3 +1459,353 @@ async def test_a_stale_revision_and_a_missing_my_card_are_named() -> None:
 
     assert stale == {"ok": False, "error": "project_identity_my_card_revision_conflict", "status": 409}
     assert missing == {"ok": False, "error": "project_identity_my_card_missing", "status": 409}
+
+
+@pytest.mark.asyncio
+async def test_an_unanswered_permission_check_is_not_shown_as_a_refusal() -> None:
+    """W587 follow-up C (EMain 15:54): while the board reloaded, the policy port
+    could not answer the edit question and an admin was shown "a project admin
+    decides this". An unavailable port is an unknown permission, not a refusal."""
+
+    class _ReloadingPort(_Port):
+        async def authorize_project_person_control(self, request):
+            if request.operation == PROJECT_PERSON_CONTROL_UPDATE:
+                self.requests.append(request)
+                raise RuntimeError("ApplicationNotReadyError: problem-board is reloading")
+            return await super().authorize_project_person_control(request)
+
+    host = _Host()
+    await _create(_lifecycle(host, _Port()))
+    view = await _lifecycle(host, _ReloadingPort()).get(
+        actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read",
+    )
+    assert view["ok"] is True
+    assert view["viewer"] == {
+        "can_edit": None,
+        "reason": "project_person_control_permission_unavailable",
+        "retryable": True,
+    }
+
+
+class _BoardRestartingResolver:
+    """The live path at 15:48 (W587 follow-up C): the project host's application
+    was still starting, so the membership call failed and the resolver named it."""
+
+    def __init__(self, reason: str = "project_membership_provider_not_ready") -> None:
+        self.reason = reason
+
+    async def resolve_project_membership(self, *, project_ref: str, subject: str):
+        raise ProjectAuthorizationError(self.reason)
+
+
+def _restarting_port(reason: str = "project_membership_provider_not_ready") -> ResolverBackedProjectAuthorizationPort:
+    return ResolverBackedProjectAuthorizationPort(
+        resolver=_BoardRestartingResolver(reason), administrative_roles=("admin",),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_restarting_board_is_said_so_on_the_view_and_never_as_a_refusal() -> None:
+    """Operator, 2026-10-06 15:58: "It's clear that uh, something was restarted."
+    The real port turns the resolver's failure into a DENY decision (status 403
+    before this), which #590's raising-port test did not cover."""
+
+    class _EditQuestionRestarting(_Port):
+        async def authorize_project_person_control(self, request):
+            if request.operation == PROJECT_PERSON_CONTROL_UPDATE:
+                return await _restarting_port().authorize_project_person_control(request)
+            return await super().authorize_project_person_control(request)
+
+    host = _Host()
+    await _create(_lifecycle(host, _Port()))
+    view = await _lifecycle(host, _EditQuestionRestarting()).get(
+        actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read",
+    )
+    assert view["ok"] is True
+    assert view["viewer"] == {"can_edit": None, "reason": "project_host_restarting", "retryable": True}
+
+
+@pytest.mark.asyncio
+async def test_a_restarting_board_refuses_reads_and_saves_as_retryable_not_forbidden() -> None:
+    host = _Host()
+    await _create(_lifecycle(host, _Port()))
+    restarting = _lifecycle(host, _restarting_port())
+    read = await restarting.get(
+        actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read",
+    )
+    saved = await restarting.update(
+        actor_subject=ADMIN, project_ref=PROJECT_REF, target_subject=TARGET,
+        request_id="request-update", label="Wider",
+    )
+    expected = {
+        "ok": False, "error": "project_host_restarting",
+        "reason": "project_membership_provider_not_ready", "retryable": True, "status": 503,
+    }
+    assert read == expected
+    assert saved == expected
+    assert host.update_calls == [], "fail closed: nothing is written while the board restarts"
+
+
+@pytest.mark.asyncio
+async def test_an_unreachable_project_host_is_an_unknown_permission_not_a_refusal() -> None:
+    class _EditQuestionUnreachable(_Port):
+        async def authorize_project_person_control(self, request):
+            if request.operation == PROJECT_PERSON_CONTROL_UPDATE:
+                port = _restarting_port("project_membership_provider_unavailable")
+                return await port.authorize_project_person_control(request)
+            return await super().authorize_project_person_control(request)
+
+    host = _Host()
+    await _create(_lifecycle(host, _Port()))
+    view = await _lifecycle(host, _EditQuestionUnreachable()).get(
+        actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read",
+    )
+    assert view["viewer"] == {
+        "can_edit": None, "reason": "project_person_control_permission_unavailable", "retryable": True,
+    }
+    saved = await _lifecycle(host, _restarting_port("project_membership_provider_unavailable")).update(
+        actor_subject=ADMIN, project_ref=PROJECT_REF, target_subject=TARGET,
+        request_id="request-update", label="Wider",
+    )
+    assert saved == {
+        "ok": False, "error": "project_person_control_authorization_unavailable",
+        "reason": "project_membership_provider_unavailable", "retryable": True, "status": 503,
+    }
+
+
+@pytest.mark.asyncio
+async def test_a_provider_refusal_is_still_forbidden() -> None:
+    # Only the two unanswered reasons are retryable; a host's own refusal stays a 403.
+    saved = await _lifecycle(_Host(), _restarting_port("project_membership_provider_refused")).update(
+        actor_subject=ADMIN, project_ref=PROJECT_REF, target_subject=TARGET,
+        request_id="request-update", label="Wider",
+    )
+    assert saved == {"ok": False, "error": "project_membership_provider_refused", "status": 403}
+
+
+async def _authorized_service():
+    host = _Host()
+    lifecycle = _lifecycle(host, _Port())
+    await _create(lifecycle)
+    control_identity = ProjectPersonControlIdentity.build(project_ref=PROJECT_REF, target_subject=TARGET)
+    person_identity = ProjectPersonCardIdentity.build(project_ref=PROJECT_REF, person_subject=TARGET)
+    control, control_state = host.records[(control_identity.project_subject, control_identity.control_id)]
+    my_card, my_card_state = host.records[(TARGET, person_identity.my_card_id)]
+    selected = {"resource_grants": {RESOURCE: (GRANT,)}, "resource_operations": {RESOURCE: (OPERATION,)}}
+    host.records[(control_identity.project_subject, control_identity.control_id)] = (
+        _Record(dataclasses.replace(control.authority, **selected)), control_state)
+    host.records[(TARGET, person_identity.my_card_id)] = (
+        _Record(dataclasses.replace(my_card.authority, **selected)), my_card_state)
+    service = AutomationAccessService.__new__(AutomationAccessService)
+    service._project_person_controls = lifecycle
+    identities = lifecycle._project_identities
+    reads = {"resolve": 0}
+    original = identities.resolve
+
+    async def counted(**kwargs):
+        reads["resolve"] += 1
+        return await original(**kwargs)
+
+    identities.resolve = counted
+    return service, reads
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [2, 1000])
+async def test_many_operations_are_one_exchange_with_one_chain_resolution(count) -> None:
+    # Operator, 2026-10-09: "Checking 1000 operations must take same time as checking 2".
+    service, reads = await _authorized_service()
+    entries = [{"operation": OPERATION, "required_grants": [GRANT]}] + [
+        {"operation": f"review.unknown{index}", "required_grants": [GRANT]} for index in range(count - 1)]
+    answer = await service.project_operations_authorize(
+        {"user_id": TARGET}, project_ref=PROJECT_REF, resource=RESOURCE, operations=entries)
+    assert answer["ok"] is True and len(answer["decisions"]) == count
+    assert reads["resolve"] == 1  # the chain is read once, whatever the count
+    assert answer["decisions"][0]["allowed"] is True
+    assert all(decision["allowed"] is False for decision in answer["decisions"][1:])
+
+
+@pytest.mark.asyncio
+async def test_each_batched_decision_equals_its_single_decision() -> None:
+    service, _ = await _authorized_service()
+    entries = [{"operation": OPERATION, "required_grants": [GRANT]},
+               {"operation": "review.unknown", "required_grants": [GRANT]},
+               {"operation": OPERATION, "required_grants": ["work:other"]}]
+    batch = await service.project_operations_authorize(
+        {"user_id": TARGET}, project_ref=PROJECT_REF, resource=RESOURCE, operations=entries)
+    for entry, decision in zip(entries, batch["decisions"]):
+        single = await service.project_operation_authorize(
+            {"user_id": TARGET}, project_ref=PROJECT_REF, resource=RESOURCE,
+            operation=entry["operation"], required_grants=tuple(entry["required_grants"]))
+        single.pop("ok")
+        # This fake host mints a new catalog version on each read; the batch reads it once for all.
+        assert {**decision, "active_catalog_version": ""} == {**single, "active_catalog_version": ""}
+    assert len({decision["active_catalog_version"] for decision in batch["decisions"]}) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_batch_reads_the_rows_of_every_request_at_once(monkeypatch) -> None:
+    service, _ = await _authorized_service()
+    read, asked = _Host._catalog_for_check, []
+
+    async def seen(self, resources):
+        asked.append(set(resources))
+        return await read(self, resources)
+
+    monkeypatch.setattr(_Host, "_catalog_for_check", seen)
+    entries = [{"operation": OPERATION, "request_resource": f"https://door.example/{n}"} for n in range(3)]
+    await service.project_operations_authorize(
+        {"user_id": TARGET}, project_ref=PROJECT_REF, resource=RESOURCE, operations=entries)
+    assert asked == [{RESOURCE, *(entry["request_resource"] for entry in entries)}]
+
+
+@pytest.mark.asyncio
+async def test_a_batch_logs_where_its_decision_waited_with_fixed_fields_only(caplog) -> None:
+    # W389: after the lean service, the decide half is what remains; one line names its Card-chain and catalog reads.
+    import logging
+
+    service, _ = await _authorized_service()
+    with caplog.at_level(logging.INFO, logger="kdcube.connection_hub.project_authorize"):
+        await service.project_operations_authorize(
+            {"user_id": TARGET}, project_ref=PROJECT_REF, resource=RESOURCE,
+            operations=[{"operation": OPERATION, "required_grants": [GRANT]}] * 2)
+    lines = [record.getMessage() for record in caplog.records
+             if record.getMessage().startswith("[connection-hub.project-authorize.decide]")]
+    assert len(lines) == 1
+    assert lines[0].startswith("[connection-hub.project-authorize.decide] operations=2 resolve_ms=")
+    assert "catalog_ms=" in lines[0]
+    assert TARGET not in lines[0] and PROJECT_REF not in lines[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operations", [None, [], "review.accept", [1], [{}] * 2001])
+async def test_a_malformed_or_oversized_batch_is_refused(operations) -> None:
+    service, reads = await _authorized_service()
+    answer = await service.project_operations_authorize(
+        {"user_id": TARGET}, project_ref=PROJECT_REF, resource=RESOURCE, operations=operations)
+    assert answer == {"ok": False, "error": "operation_batch_invalid", "status": 400}
+    assert reads["resolve"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_person_control_read_asks_its_two_policy_questions_together_and_logs_its_stages(caplog) -> None:
+    # Live 2026-10-09: the read's authorization and the viewer's edit question waited for each other.
+    import asyncio
+    import logging
+
+    class SlowPort(_Port):
+        def __init__(self):
+            super().__init__()
+            self.running, self.peak = 0, 0
+
+        async def authorize_project_person_control(self, request):
+            self.running += 1
+            self.peak = max(self.peak, self.running)
+            try:
+                await asyncio.sleep(0.05)
+                return await super().authorize_project_person_control(request)
+            finally:
+                self.running -= 1
+
+    host = _Host()
+    await _create(_lifecycle(host, _Port()))
+    port = SlowPort()
+    caplog.set_level(logging.INFO)
+    view = await _lifecycle(host, port).get(
+        actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read")
+    assert view["ok"] is True and view["viewer"]["can_edit"] is True
+    assert port.peak == 2  # both questions were in flight at once
+    assert sorted(request.operation for request in port.requests) == sorted(
+        [PROJECT_PERSON_CONTROL_READ, PROJECT_PERSON_CONTROL_UPDATE])
+    assert "person control read timing total_ms=" in caplog.text and "edit_authorize_ms=" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_refused_read_still_refuses_with_the_edit_question_asked_alongside() -> None:
+    host = _Host()
+    await _create(_lifecycle(host, _Port()))
+    port = _Port(deny_actor="someone-else")
+    refused = await _lifecycle(host, port).get(
+        actor_subject="someone-else", project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read")
+    assert refused["ok"] is False and "viewer" not in refused
+
+
+@pytest.mark.asyncio
+async def test_a_decided_read_refusal_returns_without_waiting_for_the_edit_question() -> None:
+    # CodeApp return on #719: a refused read must not wait for the optional edit question, which is cancelled.
+    import asyncio
+
+    class SplitPort(_Port):
+        def __init__(self):
+            super().__init__(deny_actor="someone-else")
+            self.edit_started = self.edit_cancelled = self.edit_answered = False
+
+        async def authorize_project_person_control(self, request):
+            if request.operation == PROJECT_PERSON_CONTROL_UPDATE:
+                self.edit_started = True
+                try:
+                    await asyncio.Event().wait()  # never answers
+                except asyncio.CancelledError:
+                    self.edit_cancelled = True
+                    raise
+                self.edit_answered = True
+            return await super().authorize_project_person_control(request)
+
+    host = _Host()
+    await _create(_lifecycle(host, _Port()))
+    port = SplitPort()
+    refused = await asyncio.wait_for(_lifecycle(host, port).get(
+        actor_subject="someone-else", project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read"),
+        timeout=2)
+    assert refused["ok"] is False and "viewer" not in refused
+    # Retired: cancelled while waiting, or never started at all; never left running and never answered.
+    assert port.edit_answered is False and (port.edit_cancelled or not port.edit_started)
+
+
+@pytest.mark.asyncio
+async def test_a_missing_card_returns_its_not_found_without_waiting_for_the_edit_question() -> None:
+    # CodeApp return on #719 (second): after READ allows, an unsuccessful view returns at once too.
+    import asyncio
+
+    class SilentEditPort(_Port):
+        def __init__(self):
+            super().__init__()
+            self.edit_answered = False
+
+        async def authorize_project_person_control(self, request):
+            if request.operation == PROJECT_PERSON_CONTROL_UPDATE:
+                await asyncio.Event().wait()  # never answers
+                self.edit_answered = True
+            return await super().authorize_project_person_control(request)
+
+    host = _Host()  # no Card was ever created
+    port = SilentEditPort()
+    answer = await asyncio.wait_for(_lifecycle(host, port).get(
+        actor_subject=TARGET, project_ref=PROJECT_REF, target_subject=TARGET, request_id="request-read"), timeout=2)
+    assert answer["ok"] is False and "viewer" not in answer
+    assert port.edit_answered is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actor", [ADMIN, TARGET])
+async def test_the_viewer_is_asked_for_only_after_the_host_allowed_the_request(actor):
+    """The viewer's authority reads the whole catalog; a refused read never uses it."""
+    host, asked = _Host(), []
+    await _create(_lifecycle(host, _Port()))
+
+    async def viewer():
+        asked.append(len(port.requests))
+        return ViewerAuthority(grants=("role:viewer",))
+
+    port = _Port(deny_actor=TARGET)
+    lifecycle = _lifecycle(host, port)
+    answer = await lifecycle.get(viewer=viewer, actor_subject=actor, project_ref=PROJECT_REF, target_subject=TARGET,
+                                 request_id="request-read")
+    if actor == TARGET:
+        assert (answer["ok"], answer["status"], asked) == (False, 403, [])
+        return
+    assert answer["ok"] is True and len(asked) == 1 and asked[0] >= 1
+    _request, decision = await lifecycle._authorize(
+        viewer=viewer, actor_subject=actor, project_ref=PROJECT_REF, target_subject=TARGET,
+        operation=PROJECT_PERSON_CONTROL_READ, request_id="request-again")
+    assert decision.delegable_grants == ("role:viewer", "work:admin", "work:review")

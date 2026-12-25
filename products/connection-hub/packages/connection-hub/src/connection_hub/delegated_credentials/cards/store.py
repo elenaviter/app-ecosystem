@@ -18,12 +18,13 @@ section, updating marker, ordered commit — belongs to the card service.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 import pathlib
 import re
 from datetime import datetime
-from typing import Protocol
+from typing import Any, Protocol
 
 from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
@@ -36,6 +37,7 @@ from connection_hub.delegated_credentials.durable_io import (
     DurableStorageError,
     list_child_names,
     read_json_or_none,
+    unlink_guarded_async,
     write_json_atomic,
 )
 
@@ -55,10 +57,25 @@ _SUBJECT_HASH_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 _ACCESS_ID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _REVISION_NAME_PATTERN = re.compile(
     r"^card_revision_[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{2}-[0-9]{3}"
-    r"_[0-9]{8}_[0-9a-f]{12}\.json$"
+    r"_[0-9]{8}_[0-9a-f]{12}(?:_[0-9a-f]{12})?\.json$"  # W661: a card-version save adds its txn tag
 )
-_REVISION_NUMBER_PATTERN = re.compile(r"_([0-9]{8})_([0-9a-f]{12})\.json$")
+_REVISION_NUMBER_PATTERN = re.compile(r"_([0-9]{8})_([0-9a-f]{12})(?:_[0-9a-f]{12})?\.json$")
 
+
+
+VERSION_RECORD_KEY = "version_record"
+
+
+def predecessor_record(before: Any, *, at: datetime, actor_kind: str) -> dict:
+    """The version record of a revision written outside a card-version txn: no txn, only its base.
+
+    Every writer links its revision to the one it replaced, so a later proof can walk the
+    history by name (``policy_marker_settlement``). ``before`` is the replaced current
+    pointer (an object or its dict), or None for a Card created on an absent id.
+    """
+    name = before.get("revision_name") if isinstance(before, dict) else getattr(before, "revision_name", None)
+    return {"txn": "", "base": name if isinstance(name, str) and name else None,
+            "at": at.isoformat(), "actor": {"kind": actor_kind}}
 
 class CardStorageError(DurableStorageError):
     """Durable card storage could not be read or written."""
@@ -104,7 +121,7 @@ class DelegatedCardStore(Protocol):
     ) -> CardCurrentPointer: ...
 
     async def advance_current(
-        self, *, subject_hash: str, pointer: CardCurrentPointer
+        self, *, subject_hash: str, pointer: CardCurrentPointer, card_version_txn: str = ""
     ) -> None: ...
 
     async def list_card_ids(self, *, subject_hash: str) -> list[str]: ...
@@ -114,11 +131,55 @@ class DelegatedCardStore(Protocol):
     ) -> CardAuthority | None: ...
 
 
+# W700 P: a card-version marker hint written while the rows are on carries this key (Infra's late-hint HOLD).
+MARKER_ROW_ERA_KEY = "_card_rows_era"
+
+
+
+async def _guard_row_write(path) -> None:
+    """A row write passes the SAME writer guards as the file write it stands for (proc-only, and under R the
+    Card-lock owner check), BEFORE the CAS: a writer whose Redis lock expired is refused card_lock_lost before
+    it can advance the row, instead of landing the row and failing only at the file hint (Ops' R+P stall run)."""
+    from connection_hub.delegated_credentials.durable_io import _check_write_guards_async
+
+    await _check_write_guards_async(path)
+
+
+async def _guard_row(rows, path) -> None:
+    """Every row claim, adoption and CAS: draw this operation's fence token FIRST, then the owner guard. A guard
+    that passes after the draw proves the lock was held when the token was drawn, so a successor on that lock
+    draws a larger one (Ops' late-claim review of b1693251: a stale claim must lose, never the successor)."""
+    await rows.draw_fence()
+    await _guard_row_write(path)
+
+
+def _without_era(document):
+    if isinstance(document, dict) and MARKER_ROW_ERA_KEY in document:
+        document = {key: value for key, value in document.items() if key != MARKER_ROW_ERA_KEY}
+    return document
+
+
+
 class BundleStorageDelegatedCardStore:
     """``DelegatedCardStore`` over a shared bundle-storage root."""
 
-    def __init__(self, storage_root: str | os.PathLike[str]) -> None:
+    def __init__(self, storage_root: str | os.PathLike[str], *, lifecycle_lock_scope: str = "") -> None:
         self._root = pathlib.Path(storage_root) / CARDS_DIRNAME / CARDS_LAYOUT_VERSION
+        # This implementation uses pathlib IO and same-directory OS rename.
+        # An object-storage URI is NOT that backend and must not accidentally
+        # become a relative local path for lifecycle transactions.
+        source = os.fspath(storage_root)
+        self.lifecycle_publish_backend = (
+            "filesystem-atomic-rename"
+            if pathlib.Path(storage_root).is_absolute() and "://" not in source else ""
+        )
+        # Explicit host capability, NEVER inferred from an absolute path. A
+        # shared NFS/SMB mount is not proof of coherent cross-host flock.
+        self.lifecycle_lock_scope = lifecycle_lock_scope if lifecycle_lock_scope in (
+            "same-host-flock", "shared-flock-verified") else ""
+        # W661 lock (b) b-core: PostgresCardRows when the host runs lock_backend=postgres. Then the pointer row
+        # is the authority and current.json a hint written after it; without it the file is the pointer.
+        self.card_rows: Any = None
 
     @property
     def root(self) -> pathlib.Path:
@@ -142,14 +203,168 @@ class BundleStorageDelegatedCardStore:
             / validated_revision_name(revision_name)
         )
 
+    async def read_pointer_document(self, *, subject_hash: str, access_id: str) -> dict | None:
+        """The Card's raw pointer document (any current.json schema), or None when the Card has none.
+
+        b-core: the row decides once it exists; current.json is never preferred over it (C2). Without a row,
+        nobody wrote this Card since the cutover: a writer holding THIS Card's lock adopts the file into a row
+        (first touch, no scan); a reader without that lock reads the file and creates nothing.
+        """
+        path = self.current_path(subject_hash=subject_hash, access_id=access_id)
+        rows = self.card_rows
+        if rows is None:
+            return await read_json_or_none(path)
+        from .locks import current_lock_session
+        from .pointer_authority import ABSENT_POINTER
+
+        session = current_lock_session()
+        holder = session is not None and session.holds(f"delegated-card:{validated_access_id(access_id)}")
+        if holder:
+            await _guard_row(rows, path)  # the Card's lock holder claims the row: guarded like a write
+        document, _revision = await rows.read_pointer(subject_hash=subject_hash, access_id=access_id,
+                                                      claim=holder)
+        if document is None:
+            hint = await read_json_or_none(path)
+            if hint is None:
+                return None
+            if not holder:
+                return hint
+            await _guard_row(rows, path)
+            document, _revision = await rows.adopt_pointer(subject_hash=subject_hash, access_id=access_id,
+                                                           document=hint)
+        return None if document == ABSENT_POINTER else document
+
+    async def write_pointer_document(self, *, subject_hash: str, access_id: str, document: dict | None,
+                                     card_version_txn: str = "") -> None:
+        """Replace (or with None remove) the Card's pointer. b-core: the row CAS first, then the file hint."""
+        path = self.current_path(subject_hash=subject_hash, access_id=access_id)
+        from .card_version_reservation import assert_base_available
+        await assert_base_available(self, subject_hash=subject_hash, access_id=access_id, own_txn=card_version_txn)
+        if self.card_rows is not None:
+            from .pointer_authority import ABSENT_POINTER
+
+            await _guard_row(self.card_rows, path)
+            await self.card_rows.write_pointer(subject_hash=subject_hash, access_id=access_id,
+                                               document=ABSENT_POINTER if document is None else dict(document))
+        if document is None:
+            await unlink_guarded_async(path)
+        else:
+            await write_json_atomic(path, dict(document))
+
+    def card_version_marker_path(self, txn: str) -> pathlib.Path:
+        return self._root / "card-versions" / f"{txn}.json"
+
+    async def read_marker_document(self, txn: str) -> dict | None:
+        """The card-version txn marker (R1). b-core: the row decides once it exists; a marker file written before
+        the cutover is adopted only by an operation that holds a Card lock (every marker op does); a lock-free
+        reader reads the file and creates nothing.
+
+        Infra's late-hint HOLD (24fdd314): every hint written while the rows are on carries MARKER_ROW_ERA_KEY.
+        A tagged hint with no row is a hint of a row that was DELETED (a stale writer's late file write after a
+        conditional delete): it reads as absent, is never adopted, and a locked reader removes it. Only an
+        untagged hint, written before the cutover, can be adopted. No per-txn tombstone row is kept."""
+        path = self.card_version_marker_path(txn)
+        rows = self.card_rows
+        if rows is None:
+            return _without_era(await read_json_or_none(path))
+        from .locks import current_lock_session
+
+        session = current_lock_session()
+        locked = session is not None and bool(session.resources)
+        if locked:
+            await _guard_row(rows, path)  # a locked read claims the row: guarded like a write
+        document, _revision = await rows.read_marker(txn, claim=locked)
+        if document is None:
+            hint = await read_json_or_none(path)
+            if hint is None:
+                return None
+            if isinstance(hint, dict) and hint.get(MARKER_ROW_ERA_KEY) is True:
+                if locked:
+                    await unlink_guarded_async(path)  # an orphan hint of a deleted row: bounded cleanup
+                return None
+            if not locked:
+                return hint
+            await _guard_row(rows, path)
+            document, _revision = await rows.adopt_marker(txn, hint)
+        return document
+
+    async def write_marker_document(self, txn: str, document: dict) -> None:
+        """R1: the marker's every transition is a CAS on its row, then the file hint (tagged as row-era when the
+        rows are on, so a late hint can never resurrect a deleted row)."""
+        hint = dict(document)
+        if self.card_rows is not None:
+            await _guard_row(self.card_rows, self.card_version_marker_path(txn))
+            await self.card_rows.write_marker(txn, dict(document))
+            hint[MARKER_ROW_ERA_KEY] = True
+        await write_json_atomic(self.card_version_marker_path(txn), hint)
+
+    async def delete_marker_document(self, txn: str) -> None:
+        """R1: removal is a CAS too (a stale deleter never removes a newer state), then the file hint."""
+        if self.card_rows is not None:
+            await _guard_row(self.card_rows, self.card_version_marker_path(txn))
+            await self.card_rows.delete_marker(txn)
+        await unlink_guarded_async(self.card_version_marker_path(txn))
+
     async def read_current(
-        self, *, subject_hash: str, access_id: str
+        self, *, subject_hash: str, access_id: str, consult_decision: bool = True
     ) -> CardCurrentPointer | None:
-        payload = await read_json_or_none(
-            self.current_path(subject_hash=subject_hash, access_id=access_id)
-        )
+        """The committed current pointer.
+
+        ``consult_decision=False`` is only for a listing that needs a Card's identity, never its current
+        grants: a Card inside a Card transaction then reads as its last locally committed revision instead
+        of refusing while the coordinator's decision or its effects are outstanding.
+        """
+        payload = await self.read_pointer_document(subject_hash=subject_hash, access_id=access_id)
+        return await self._resolve_pointer_document(
+            payload, subject_hash=subject_hash, access_id=access_id, consult_decision=consult_decision)
+
+    async def read_listed_pointers(
+        self, *, subject_hash: str, access_ids: list[str]
+    ) -> dict[str, CardCurrentPointer | None]:
+        """The committed pointer of each of one owner's Cards, for a listing (``consult_decision=False``).
+
+        Where the pointers are database rows, one query reads them all; a Card without a row still reads its
+        file. An operation that holds Card locks reads Card by Card, because each such read is recorded or
+        claims its row.
+        """
+        from ...concurrency import bounded_gather
+        from .locks import current_lock_session
+        from .pointer_authority import ABSENT_POINTER
+
+        documents: dict[str, dict] = {}
+        read_all = getattr(self.card_rows, "read_owner_pointers", None)
+        if read_all is not None and current_lock_session() is None:
+            documents = await read_all(subject_hash=subject_hash)
+
+        async def one(access_id: str) -> CardCurrentPointer | None:
+            document = documents.get(access_id)
+            if document is None:
+                return await self.read_current(subject_hash=subject_hash, access_id=access_id,
+                                               consult_decision=False)
+            return await self._resolve_pointer_document(
+                None if document == ABSENT_POINTER else document,
+                subject_hash=subject_hash, access_id=access_id, consult_decision=False)
+
+        return dict(zip(access_ids, await bounded_gather([one(access_id) for access_id in access_ids])))
+
+    async def _resolve_pointer_document(
+        self, payload: dict | None, *, subject_hash: str, access_id: str, consult_decision: bool
+    ) -> CardCurrentPointer | None:
         if payload is None:
             return None
+        # Old readers reject this schema. New readers resolve staged pointers
+        # through ONE shared transaction visibility point, never independently.
+        from .lifecycle_store import LIFECYCLE_POINTER_SCHEMA, resolve_pointer
+        if payload.get("schema") == LIFECYCLE_POINTER_SCHEMA:
+            return await resolve_pointer(self, payload, subject_hash=subject_hash, access_id=access_id)
+        from .update_store import UPDATE_POINTER_SCHEMA, resolve_pointer as resolve_update_pointer
+        if payload.get("schema") == UPDATE_POINTER_SCHEMA:
+            return await resolve_update_pointer(self, payload, subject_hash=subject_hash, access_id=access_id)
+        # W578: a staged cross-realm transaction resolves through its receipt too.
+        from .transaction_store import TRANSACTION_POINTER_SCHEMA, resolve_pointer as resolve_transaction_pointer
+        if payload.get("schema") == TRANSACTION_POINTER_SCHEMA:
+            return await resolve_transaction_pointer(self, payload, subject_hash=subject_hash, access_id=access_id,
+                                                     consult_decision=consult_decision)
         return CardCurrentPointer.from_mapping(payload)
 
     async def read_revision(
@@ -167,30 +382,125 @@ class BundleStorageDelegatedCardStore:
     async def _read_revision_payload(
         self, *, subject_hash: str, access_id: str, revision_name: str
     ) -> dict | None:
+        # The check comes first: a rollback removes a staged file before its marker, so a file read before the
+        # check could pass it. Only a pointer that names the revision allows the other order.
+        if not await self._revision_is_committed(subject_hash=subject_hash, access_id=access_id,
+                                                revision_name=revision_name):
+            return None
+        return self._card_value(await self._read_revision_document(
+            subject_hash=subject_hash, access_id=access_id, revision_name=revision_name))
+
+    async def _read_revision_document(self, *, subject_hash: str, access_id: str, revision_name: str) -> Any:
+        """The revision file as written, its version record included. It never changes once written, so a reader
+        that needs the record and the Card value reads it once."""
         return await read_json_or_none(
-            self.revision_path(
-                subject_hash=subject_hash, access_id=access_id, revision_name=revision_name
-            )
-        )
+            self.revision_path(subject_hash=subject_hash, access_id=access_id, revision_name=revision_name))
+
+    @staticmethod
+    def _card_value(document: Any) -> Any:
+        if isinstance(document, dict):
+            document.pop(VERSION_RECORD_KEY, None)  # W661: who and when beside the Card value, never in it
+        return document
+
+    @staticmethod
+    def _version_record(document: Any) -> dict | None:
+        record = document.get(VERSION_RECORD_KEY) if isinstance(document, dict) else None
+        return dict(record) if isinstance(record, dict) else None
+
+    async def read_version_record(self, *, subject_hash: str, access_id: str, revision_name: str) -> dict | None:
+        """W661: the version's own record {txn, actor, at, catalog, binding}; one direct read, None if absent."""
+        return self._version_record(await self._read_revision_document(
+            subject_hash=subject_hash, access_id=access_id, revision_name=revision_name))
+
+    async def _revision_is_committed(self, *, subject_hash: str, access_id: str, revision_name: str,
+                                     document: Any = None) -> bool:
+        """``document`` is the revision file when the caller has already read it."""
+        path = self.revision_path(subject_hash=subject_hash, access_id=access_id, revision_name=revision_name)
+        update_marker = await read_json_or_none(path.with_suffix(".issuer-update.json"))
+        if update_marker is not None:
+            if not isinstance(update_marker, dict) or set(update_marker) != {"transaction_id"}:
+                raise CardStorageError("issuer_update_revision_binding_invalid")
+            from .update_store import read_receipt as read_update_receipt
+            receipt = await read_update_receipt(self, update_marker["transaction_id"])
+            if receipt is None:
+                raise CardStorageError("issuer_update_receipt_missing")
+            from ..issuer_update import IssuerUpdateQuery
+            target = IssuerUpdateQuery.from_mapping(receipt["binding"]["request"]).target
+            if ((target.subject_hash, target.access_id, receipt["after"]["revision_name"])
+                    != (subject_hash, access_id, revision_name)):
+                raise CardStorageError("issuer_update_revision_binding_invalid")
+            return receipt["state"] == "committed"
+        # W661 v6.2: a staged Card version is history only once its txn is published (D2: "not yet final
+        # version does not work until theres final arrives").
+        version_marker = await read_json_or_none(path.with_suffix(".card-version.json"))
+        if version_marker is None:
+            # W756: the old publisher removed sidecars before its effects.
+            # The immutable record still binds this version to that transaction.
+            record = self._version_record(document) if document is not None else await self.read_version_record(
+                subject_hash=subject_hash, access_id=access_id, revision_name=revision_name)
+            if record is not None and record.get("txn"):
+                version_marker = {"txn": record["txn"]}
+        if version_marker is not None:
+            from .transaction_store import card_version_revision_committed
+            return await card_version_revision_committed(self, version_marker, subject_hash=subject_hash,
+                                                         access_id=access_id, revision_name=revision_name)
+        transaction_marker = await read_json_or_none(path.with_suffix(".card-transaction.json"))
+        if transaction_marker is not None:
+            from .transaction_store import revision_is_committed
+            return await revision_is_committed(self, transaction_marker, subject_hash=subject_hash,
+                                               access_id=access_id, revision_name=revision_name)
+        marker = await read_json_or_none(path.with_suffix(".lifecycle.json"))
+        if marker is None:
+            return True  # ordinary immutable revision, unchanged v1 format
+        if not isinstance(marker, dict) or set(marker) != {"transaction_id"}:
+            raise CardStorageError("lifecycle_revision_binding_invalid")
+        from .lifecycle_store import read_receipt
+
+        receipt = await read_receipt(self, marker["transaction_id"])
+        if receipt is None:
+            raise CardStorageError("lifecycle_receipt_missing")
+        entries = [entry for entry in receipt["targets"]
+                   if (entry["subject_hash"], entry["access_id"], entry["after"]["revision_name"])
+                   == (subject_hash, access_id, revision_name)]
+        if len(entries) != 1:
+            raise CardStorageError("lifecycle_revision_binding_invalid")
+        return receipt["state"] == "committed"
+
+    async def assert_current_version_readable(self, *, subject_hash: str, access_id: str,
+                                              current: Any = None, record: Any = None) -> None:
+        """The durable CardVersion serving fence, also used by cache hits."""
+        from .transaction_store import assert_current_version_readable
+        await assert_current_version_readable(self, subject_hash=subject_hash, access_id=access_id,
+                                              current=current, record=record)
 
     async def read_current_authority(
-        self, *, subject_hash: str, access_id: str
+        self, *, subject_hash: str, access_id: str, consult_decision: bool = True,
+        pointer: CardCurrentPointer | None = None,
     ) -> tuple[CardCurrentPointer, CardAuthority] | None:
         """The latest committed revision, with its pointer's hash verified.
 
         ``None`` means the card is confirmed absent. A pointer that names a
         missing or altered revision raises: that is corruption, not absence.
+        ``pointer`` is the committed pointer when a listing has just read it.
         """
-        pointer = await self.read_current(subject_hash=subject_hash, access_id=access_id)
+        if pointer is None:
+            pointer = await self.read_current(
+                subject_hash=subject_hash, access_id=access_id, consult_decision=consult_decision
+            )
         if pointer is None:
             return None
-        payload = await self._read_revision_payload(
-            subject_hash=subject_hash,
-            access_id=access_id,
-            revision_name=pointer.revision_name,
-        )
-        if payload is None:
+        # One read of the revision file serves the version fence, the commit check and the Card value. The
+        # committed pointer names this revision and its hash, so the file cannot be a version rolled back since.
+        document = await self._read_revision_document(
+            subject_hash=subject_hash, access_id=access_id, revision_name=pointer.revision_name)
+        await self.assert_current_version_readable(subject_hash=subject_hash, access_id=access_id,
+                                                  current=pointer,
+                                                  record=self._version_record(document) or {})
+        if document is None or not await self._revision_is_committed(
+                subject_hash=subject_hash, access_id=access_id, revision_name=pointer.revision_name,
+                document=document):
             raise CardStorageError("current_revision_missing")
+        payload = self._card_value(document)
         # Verify the immutable object exactly as it was written. A v1 reader
         # projects flat operations into the v2 in-memory map, which must not
         # change the hash used by its already-committed current pointer.
@@ -202,18 +512,21 @@ class BundleStorageDelegatedCardStore:
         return pointer, authority
 
     async def write_revision(
-        self, *, subject_hash: str, authority: CardAuthority, updated_at: datetime
+        self, *, subject_hash: str, authority: CardAuthority, updated_at: datetime, record: dict | None = None,
+        txn: str = "",
     ) -> CardCurrentPointer:
         """Write the immutable revision and return the pointer that commits it.
 
         Advancing ``current.json`` is a separate step so the caller can validate
-        the written object first.
+        the written object first. ``record`` (W661) is the version's who and when,
+        stored beside the Card value under ``version_record`` and never hashed.
         """
         content_hash = authority.content_hash()
         revision_name = card_revision_name(
             card_revision=authority.card_revision,
             content_hash=content_hash,
             updated_at=updated_at,
+            txn=txn,
         )
         await write_json_atomic(
             self.revision_path(
@@ -221,7 +534,7 @@ class BundleStorageDelegatedCardStore:
                 access_id=authority.access_id,
                 revision_name=revision_name,
             ),
-            authority.to_dict(),
+            authority.to_dict() if record is None else {**authority.to_dict(), VERSION_RECORD_KEY: dict(record)},
         )
         return CardCurrentPointer.for_revision(
             authority,
@@ -230,11 +543,13 @@ class BundleStorageDelegatedCardStore:
             updated_at=updated_at,
         )
 
-    async def advance_current(self, *, subject_hash: str, pointer: CardCurrentPointer) -> None:
-        await write_json_atomic(
-            self.current_path(subject_hash=subject_hash, access_id=pointer.access_id),
-            pointer.to_dict(),
-        )
+    async def advance_current(self, *, subject_hash: str, pointer: CardCurrentPointer,
+                              card_version_txn: str = "") -> None:
+        from .lifecycle_store import assert_pointer_replaceable
+        await assert_pointer_replaceable(self, subject_hash=subject_hash, access_id=pointer.access_id,
+                                         card_version_txn=card_version_txn)
+        await self.write_pointer_document(subject_hash=subject_hash, access_id=pointer.access_id,
+                                          document=pointer.to_dict(), card_version_txn=card_version_txn)
 
     async def list_card_ids(self, *, subject_hash: str) -> list[str]:
         names = await list_child_names(self.grantor_path(subject_hash))
@@ -339,7 +654,43 @@ class BundleStorageDelegatedCardStore:
     async def list_revision_names(self, *, subject_hash: str, access_id: str) -> list[str]:
         path = self.card_path(subject_hash=subject_hash, access_id=access_id) / REVISIONS_DIRNAME
         names = await list_child_names(path)
-        return [name for name in names if _REVISION_NAME_PATTERN.match(name)]
+        return [name for name in names if _REVISION_NAME_PATTERN.match(name)
+                and await self._revision_is_committed(subject_hash=subject_hash, access_id=access_id,
+                                                      revision_name=name)]
+
+    async def policy_recovery_candidates(
+        self, *, subject_hash: str, access_id: str, current_revision: int,
+        max_predecessors: int = 64, max_entries: int = 256,
+    ) -> list[str]:
+        """Names only, for ONE Card's broken historical predecessor chain.
+
+        Bound directory enumeration itself, not a slice of an unbounded list.
+        Ambiguous revision numbers refuse rather than selecting an object.
+        Serving/publication checks remain the caller's exact-read proof.
+        """
+        directory = self.card_path(subject_hash=subject_hash, access_id=access_id) / REVISIONS_DIRNAME
+
+        def names():
+            ranked = {}
+            try:
+                with os.scandir(directory) as entries:
+                    for count, entry in enumerate(entries, 1):
+                        if count > max_entries:
+                            raise CardStorageError("policy_recovery_history_limit")
+                        if not _REVISION_NAME_PATTERN.fullmatch(entry.name):
+                            continue
+                        match = _REVISION_NUMBER_PATTERN.search(entry.name)
+                        revision = int(match.group(1))
+                        if not max(1, current_revision - max_predecessors) <= revision <= current_revision:
+                            continue
+                        if revision in ranked:
+                            raise CardStorageError("policy_recovery_history_ambiguous")
+                        ranked[revision] = entry.name
+            except FileNotFoundError:
+                return []
+            return [ranked[revision] for revision in sorted(ranked, reverse=True)]
+
+        return await asyncio.to_thread(names)
 
     async def read_initial_authority(
         self, *, subject_hash: str, access_id: str

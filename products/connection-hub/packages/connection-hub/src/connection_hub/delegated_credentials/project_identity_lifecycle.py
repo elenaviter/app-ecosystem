@@ -5,12 +5,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import dataclasses
 import hashlib
+import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from connection_hub.delegated_credentials.cards.identity import (
     CARD_KIND_AUTOMATION,
@@ -32,6 +34,8 @@ from connection_hub.delegated_credentials.controls.project_person import (
     ProjectPersonControlIdentity,
 )
 from connection_hub.delegated_credentials.named_service_policy import clean_text
+from connection_hub.delegated_credentials.controls.effective import ControlCardMismatch
+from connection_hub.delegated_credentials.controls.hierarchy import compose_control_hierarchy
 from connection_hub.delegated_credentials.project_identity_authorization import (
     PROJECT_IDENTITY_EDGE_SCHEMA,
     ProjectCardResolution,
@@ -392,6 +396,30 @@ class ProjectIdentityResolution:
     my_card: ProjectCardResolution
 
 
+
+def _observe_discarded(task: asyncio.Future) -> None:
+    """A discarded early read's failure is retrieved, so it is never reported as unhandled."""
+    if not task.cancelled():
+        task.exception()
+
+
+async def _discard(task: asyncio.Future) -> None:
+    """End an early read that was not used: cancel it and wait until it has stopped.
+
+    A cancellation of the request while waiting does not end the wait early; it is raised once the
+    read has stopped, so the request never returns with its read still running."""
+    if task.done():
+        return
+    task.cancel()
+    cancelled = False
+    while not task.done():
+        try:
+            await asyncio.wait({task})
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
+
 class ProjectIdentityLifecycle:
     """Persist and resolve the cross-owner project identity relationship."""
 
@@ -408,6 +436,11 @@ class ProjectIdentityLifecycle:
 
     def _authority(self, record: Any, state: str) -> CardAuthority:
         return dataclasses.replace(self._authority_from_record(record), state=state)
+
+    @property
+    def project_families(self) -> Any:
+        """W918: the host service's own External MCP family policy; None closes the gate."""
+        return getattr(self._host, "_project_resource_families", None)
 
     async def _repair_my_card_binding(
         self,
@@ -522,26 +555,36 @@ class ProjectIdentityLifecycle:
             project_ref=project_ref,
             person_subject=person_subject,
         )
-        loaded_my = await self._host._load_record_any_state(
-            expected.my_card_id,
-            grantor_subject=expected.person_subject,
-        )
-        if loaded_my is None:
-            return ProjectIdentityResolution(
-                edge=None,
-                control_card=ProjectCardResolution.missing(),
-                my_card=ProjectCardResolution.missing(),
+        # W389: the person's Control Card has known coordinates, so it is read while My Card is.
+        # Request-local only; My Card is still decided first and the early read is discarded on
+        # any refusal or exit.
+        early_control = asyncio.ensure_future(self._host._load_record_any_state(
+            expected.control_id,
+            grantor_subject=expected.project_subject,
+        ))
+        early_control.add_done_callback(_observe_discarded)
+        try:
+            loaded_my = await self._host._load_record_any_state(
+                expected.my_card_id,
+                grantor_subject=expected.person_subject,
             )
-        my_record, my_state = loaded_my
-        my_authority = self._authority(my_record, my_state)
-        identity = ProjectPersonCardIdentity.from_my_card(my_authority)
-        if identity.edge_ref != expected.edge_ref:
-            raise ProjectIdentityLifecycleError("project_identity_edge_conflict")
+            if loaded_my is None:
+                return ProjectIdentityResolution(
+                    edge=None,
+                    control_card=ProjectCardResolution.missing(),
+                    my_card=ProjectCardResolution.missing(),
+                )
+            my_record, my_state = loaded_my
+            my_authority = self._authority(my_record, my_state)
+            identity = ProjectPersonCardIdentity.from_my_card(my_authority)
+            if identity.edge_ref != expected.edge_ref:
+                raise ProjectIdentityLifecycleError("project_identity_edge_conflict")
 
-        loaded_control = await self._host._load_record_any_state(
-            identity.control_id,
-            grantor_subject=identity.project_subject,
-        )
+            if (identity.project_subject, identity.control_id) != (expected.project_subject, expected.control_id):
+                raise ProjectIdentityLifecycleError("project_identity_edge_conflict")
+            loaded_control = await early_control
+        finally:
+            await _discard(early_control)
         control_authority: CardAuthority | None = None
         control_resolution = ProjectCardResolution.missing()
         if loaded_control is not None:
@@ -554,6 +597,22 @@ class ProjectIdentityLifecycle:
         )
         if reason := edge.validation_reason():
             raise ProjectIdentityLifecycleError(reason)
+        if (control_authority is not None and control_authority.state == CARD_STATE_ACTIVE
+                and control_authority.control_card is not None):
+            async def load_control(access_id: str, *, grantor_subject: str) -> CardAuthority | None:
+                loaded = await self._host._load_record_any_state(access_id, grantor_subject=grantor_subject)
+                return self._authority(*loaded) if loaded is not None else None
+
+            try:
+                # W389: the walk's first Card is the Control Card just read; the re-read still checks it.
+                hierarchy = await compose_control_hierarchy(
+                    my_authority, load_control=load_control,
+                    preloaded={(control_authority.grantor_subject, control_authority.access_id): control_authority},
+                    project_families=self.project_families)
+                control_resolution = ProjectCardResolution.current(
+                    hierarchy.control_card, control_dependencies=hierarchy.dependencies[1:])
+            except ControlCardMismatch as exc:
+                control_resolution = ProjectCardResolution.unavailable(exc.reason)
         return ProjectIdentityResolution(
             edge=edge,
             control_card=control_resolution,
@@ -674,7 +733,7 @@ class ProjectIdentityLifecycle:
         )
         catalog: ActiveCatalogCapabilities | None
         try:
-            catalog = ActiveCatalogCapabilities(await self._host._active_catalog())
+            catalog = await _catalog_for(self._host, (request,))
         except CatalogUnavailable:
             catalog = None
         return authorize_project_operation(
@@ -683,10 +742,69 @@ class ProjectIdentityLifecycle:
             control_card=resolution.control_card,
             my_card=resolution.my_card,
             catalog=catalog,
+            project_families=self.project_families,
         )
+
+    async def authorize_many(self, requests: list) -> list:
+        """``authorize`` for several operations of one person and project, resolving the chain once."""
+        return await _authorize_many(self, list(requests))
+
+
+async def _catalog_for(host: Any, requests: Iterable[ProjectOperationRequest]) -> ActiveCatalogCapabilities:
+    """The active catalog these decisions ask, read now: only the rows that can answer for them."""
+    resources = dict.fromkeys(
+        resource for request in requests for capability in request.capability_requests()
+        for resource in (capability.resource, capability.request_resource))
+    return ActiveCatalogCapabilities(await host._catalog_for_check(tuple(resources)))
+
+
+MAX_BATCH_OPERATIONS = 2000
+_TIMING = logging.getLogger("kdcube.connection_hub.project_authorize")
+
+
+async def _authorize_many(lifecycle: "ProjectIdentityLifecycle",
+                          requests: list) -> list:
+    """The decisions of ``authorize`` for several requests of ONE person and project, from one resolution.
+
+    Operator, 2026-10-09: "Checking 1000 operations must take same time as checking 2". The person's chain
+    (edge, Control Card and its ancestors, My Card) and the ACTIVE catalog are read once; each request is
+    then the same pure ``authorize_project_operation``, so every answer equals its single ``authorize``.
+    """
+    if not requests:
+        return []
+    if len(requests) > MAX_BATCH_OPERATIONS:
+        raise ProjectIdentityLifecycleError("operation_batch_invalid")
+    person, project = requests[0].person_subject, requests[0].project_ref
+    if any(request.person_subject != person or request.project_ref != project for request in requests):
+        raise ValueError("project_operation_batch_mixed")
+    valid = [request for request in requests if not request.validation_reason()]
+    # W389: which read the decision waits on (the person's Card chain or the ACTIVE catalog); fixed fields only.
+    started = time.monotonic()
+    resolution = (await lifecycle.resolve(project_ref=project, person_subject=person)) if valid else None
+    resolved = time.monotonic()
+    catalog: ActiveCatalogCapabilities | None = None
+    if valid:
+        try:
+            catalog = await _catalog_for(lifecycle._host, valid)
+        except CatalogUnavailable:
+            catalog = None
+    _TIMING.info("[connection-hub.project-authorize.decide] operations=%d resolve_ms=%.1f catalog_ms=%.1f",
+                 len(requests), (resolved - started) * 1000.0, (time.monotonic() - resolved) * 1000.0)
+    decisions = []
+    for request in requests:
+        if request.validation_reason() or resolution is None:
+            decisions.append(authorize_project_operation(request=request, edge=None, control_card=None,
+                                                         my_card=None, catalog=None))
+        else:
+            decisions.append(authorize_project_operation(request=request, edge=resolution.edge,
+                                                         control_card=resolution.control_card,
+                                                         my_card=resolution.my_card, catalog=catalog,
+                                                         project_families=lifecycle.project_families))
+    return decisions
 
 
 __all__ = [
+    "MAX_BATCH_OPERATIONS",
     "MY_CARD_COMMIT_EMAIL_PROPERTY",
     "MY_CARD_GITHUB_PROPERTY",
     "MY_CARD_PERSON_PROPERTIES",

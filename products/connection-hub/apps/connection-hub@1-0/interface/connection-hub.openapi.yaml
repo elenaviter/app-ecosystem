@@ -5,6 +5,11 @@ info:
   description: |
     Interface contract for connection-hub@1-0.
 
+    Externally managed credentialless Card update/revoke also requires a
+    descriptor-selected authenticated issuer decision. Client decision/context
+    fields confer no authority. Missing providers fail closed and legacy managed
+    snapshots require an explicitly authorized migration before mutation.
+
     The app exposes:
     - connection-edge operations for resolving verified external identities to
       platform principal envelopes;
@@ -49,6 +54,183 @@ tags:
 security:
   - PlatformAuth: []
 paths:
+  /bundles/{tenant}/{project}/{bundle_id}/operations/issuer_managed_card_update:
+    post:
+      tags: [Delegated Access]
+      summary: Exact widening update under a configured issuer and durable intent.
+      description: >
+        Internal server orchestration only. Actual registered/privileged human,
+        runtime scope, CSRF and the server-bound issuer update scope are required;
+        direct HTTP calls refuse. Context coordinates are not approval. A fresh
+        configured issuer decision binds the complete server-built candidate,
+        revalidated inside the production Card fence with the original expiry
+        checked at publication. Only the named resource's operations and grants
+        widen; other Card fields and credential handles remain unchanged.
+        Identical actor/context/request-id replay recovers the durable result;
+        changed replay refuses. Complete authority stays inside the server.
+      operationId: issuer_managed_card_update
+      x-kdcube-result-alias: issuer_managed_card_update
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                data:
+                  type: object
+                  additionalProperties: false
+                  required: [context_ref, request_id, target, delta]
+                  properties:
+                    context_ref: {type: string, minLength: 1, maxLength: 8192}
+                    request_id: {type: string, minLength: 1, maxLength: 512}
+                    target:
+                      type: object
+                      additionalProperties: false
+                      required: [owner_subject, access_id, issuer_kind, issuer_ref, expected_card_revision, expected_authority_fingerprint]
+                      properties:
+                        owner_subject: {type: string, minLength: 1}
+                        access_id: {type: string, pattern: '^[A-Za-z0-9_-]{1,128}$'}
+                        issuer_kind: {type: string, minLength: 1}
+                        issuer_ref: {type: string, minLength: 1}
+                        expected_card_revision: {type: integer, minimum: 1}
+                        expected_authority_fingerprint: {type: string, pattern: '^[0-9a-f]{64}$'}
+                    delta:
+                      type: object
+                      additionalProperties: false
+                      required: [resource, operations, grants]
+                      properties:
+                        resource: {type: string, minLength: 1}
+                        operations:
+                          type: array
+                          uniqueItems: true
+                          maxItems: 512
+                          items: {type: string, minLength: 1, maxLength: 256}
+                        grants:
+                          type: array
+                          uniqueItems: true
+                          maxItems: 512
+                          items: {type: string, minLength: 1, maxLength: 256}
+      responses:
+        '200':
+          description: Committed, serving complete and issuer outcome confirmed; full Card is internal only.
+        '202':
+          description: Prepared outcome or committed update pending serving, finalization or safe result delivery. Retry the identical intent.
+        '400':
+          description: Malformed or authority-bearing query, before service construction.
+        '403':
+          description: Missing protected human/scope, internal orchestration or configured issuer capability.
+        '409':
+          description: Terminal refusal, changed replay or conflicting Card mutation; inspect named outcome.
+        '503':
+          description: Outcome unavailable, not proof of no write. Recover using the identical intent.
+  /bundles/{tenant}/{project}/{bundle_id}/operations/issuer_managed_card_snapshots:
+    post:
+      tags: [Delegated Access]
+      summary: Separately authorized, complete original two-Card snapshots.
+      description: >
+        Internal issuer orchestration only, not a widget or Team listing.
+        Requires the actual registered/privileged platform human, actual
+        runtime tenant/project and a server-bound internal orchestration scope.
+        Direct browser/HTTP requests refuse; no header can bind this scope.
+        CSRF protection remains declared. Caller coordinates are
+        selectors, never authorization. The separately configured
+        full_snapshot_operation supplies sealed issuer-snapshot.v1 decisions
+        before and after the fenced read. Identity-read and write capabilities
+        do not imply full export. Returns both original authorities with their
+        full fingerprints, or neither. Credential material refuses the entire
+        pair, never redacts it. No reservation, repair or mutation occurs.
+      operationId: issuer_managed_card_snapshots
+      x-kdcube-result-alias: issuer_managed_card_snapshots
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                data:
+                  type: object
+                  additionalProperties: false
+                  required: [context_ref, request_id, targets]
+                  properties:
+                    context_ref:
+                      type: string
+                      description: Opaque canonical JSON object string, at most 4096 UTF-8 bytes; not an approval.
+                    request_id: { type: string, minLength: 1 }
+                    targets:
+                      type: array
+                      minItems: 2
+                      maxItems: 2
+                      description: Distinct Cards, canonically ordered by owner_subject and access_id.
+                      items:
+                        type: object
+                        additionalProperties: false
+                        required: [owner_subject, access_id, issuer_kind, issuer_ref]
+                        properties:
+                          owner_subject: { type: string, minLength: 1 }
+                          access_id: { type: string, minLength: 1 }
+                          issuer_kind: { type: string, minLength: 1 }
+                          issuer_ref: { type: string, minLength: 1 }
+      responses:
+        "200":
+          description: >
+            Platform-wrapped operation result. Success contains ok, status,
+            request, snapshot_digest and two snapshots with target,
+            card_revision, authority_fingerprint and complete authority.
+            Structured 400/403/409/503 refusals contain no Card payload.
+
+  /bundles/{tenant}/{project}/{bundle_id}/operations/delegated_access_revoke:
+    post:
+      tags: [Delegated Access]
+      summary: Revoke the caller-recorded, owner-scoped Card revision.
+      description: >
+        Externally issuer-managed Cards require expected_access_id and
+        expected_card_revision. Both the initial read and the inside-lock
+        durable comparison must match. A changed target refuses without
+        revoking its replacement. No ownership or issuer-policy bypass is
+        conferred by these fields. Ordinary unmanaged owner writes may omit
+        both; a supplied pair must be complete and valid. A revision conflict
+        is non-retryable and requires caller reconciliation. This is not a
+        qualification of legacy multi-Card lifecycle operations.
+      operationId: delegated_access_revoke
+      x-kdcube-result-alias: delegated_access_revoke
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                data:
+                  type: object
+                  required: [access_id]
+                  dependentRequired:
+                    expected_access_id: [expected_card_revision]
+                    expected_card_revision: [expected_access_id]
+                  properties:
+                    access_id: { type: string, minLength: 1 }
+                    expected_access_id: { type: string, minLength: 1 }
+                    expected_card_revision: { type: integer, minimum: 1 }
+      responses:
+        "200":
+          description: Revocation result or structured 400/409 refusal in the operation result.
+
   /bundles/{tenant}/{project}/{bundle_id}/widgets/connections_settings:
     get:
       tags: [Widgets]
@@ -335,6 +517,48 @@ paths:
         "200":
           description: Current Card and immutable revision audit, or a structured denial.
 
+  /bundles/{tenant}/{project}/{bundle_id}/operations/project_person_controls_get:
+    post:
+      tags: [Delegated Access]
+      summary: Read several live people's project Control Cards in one read.
+      description: >
+        The authenticated platform subject is the actor. project_ref plus
+        target_subjects (at most 200 distinct subjects) name the live people.
+        Each person is authorized and answered exactly as
+        project_person_control_get answers that person; the answers share
+        the viewer's authority, each membership, and one read of the active
+        catalog and of each saved catalog version, so every Card of one
+        answer is shown against the same catalog. Nothing is kept after the
+        read.
+      operationId: project_person_controls_get
+      x-kdcube-result-alias: project_person_controls_get
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_ref, target_subjects]
+              properties:
+                project_ref:
+                  type: string
+                target_subjects:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: >
+            people, in the order asked: each with its target_subject and the
+            answer project_person_control_get gives for that person, a
+            structured denial included; or a structured denial of the whole
+            read.
+
   /bundles/{tenant}/{project}/{bundle_id}/operations/project_person_control_create:
     post:
       tags: [Delegated Access]
@@ -452,6 +676,63 @@ paths:
       responses:
         "200":
           description: Live Control Card, full initial My Card, identity edge, and non-secret binding evidence, or a structured denial.
+
+  /bundles/{tenant}/{project}/{bundle_id}/operations/project_invitation_pending_revision:
+    post:
+      tags: [Delegated Access]
+      summary: Read the signed-in invitee's pending invitation Control Card revision and state.
+      description: >
+        W502 join. Under the same authority as binding the invitation: the
+        descriptor-named application provider's evidence must match the exact
+        project, invitation, pending control id and signed-in person, and the
+        stored email digest. Returns only the pending Card's revision and
+        state (active); never its selection, grants, audit or admin view.
+        Read-only; nothing is written. Every refusal before the email binding
+        succeeds is the one project_invitation_pending_unavailable (403), so the
+        read never reveals whether an invitation exists.
+      operationId: project_invitation_pending_revision
+      x-kdcube-result-alias: project_invitation_pending_revision
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectInvitationControlIdentityEnvelope"
+      responses:
+        "200":
+          description: "{ok, card_revision, state} for the invitee, or a structured denial."
+
+  /bundles/{tenant}/{project}/{bundle_id}/operations/project_person_control_bind_project:
+    post:
+      tags: [Delegated Access]
+      summary: Bind one person's project Control Card under the project's Control Card.
+      description: >
+        W502 repair. The project host decides the operation
+        (project.person_control.bind_project) and names the project's Control
+        Card in its decision; the request selects no Card. The binding is an
+        attach through the caller-writer gate, composed before it commits.
+        The same Control Card again is a no-op; a Card bound to another live
+        project Control is refused with p_conflict and moves only after that
+        Control has ended.
+      operationId: project_person_control_bind_project
+      x-kdcube-result-alias: project_person_control_bind_project
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ProjectPersonControlIdentityEnvelope"
+      responses:
+        "200":
+          description: This person's outcome (bound or already_bound), or a structured refusal naming it.
 
   /bundles/{tenant}/{project}/{bundle_id}/operations/project_person_my_card_seed:
     post:
@@ -627,6 +908,73 @@ paths:
       responses:
         "200":
           description: Project operation allow or named default-closed denial.
+
+  /bundles/{tenant}/{project}/{bundle_id}/operations/project_operations_authorize:
+    post:
+      tags: [Delegated Access]
+      summary: Authorize many project operations for the signed-in person in one exchange.
+      description: >
+        The same evaluation as `project_operation_authorize` for a list of operations of one person and
+        one project. The person's chain (project identity edge, per-person Control Card and its ancestors,
+        My Card) and the active catalog are resolved once, so the cost does not grow with the number of
+        operations. `data.operations` is a list of `{operation, required_grants?, request_resource?}`
+        (at most 2000). `ok: true` returns `decisions`, one per entry in the same order, each exactly the
+        decision `project_operation_authorize` returns for that entry alone. A malformed or oversized
+        list returns `ok: false`, `error: operation_batch_invalid`, status 400, before anything is read.
+      operationId: project_operations_authorize
+      x-kdcube-result-alias: project_operations_authorize
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                data:
+                  type: object
+                  required: [project_ref, resource, operations]
+                  properties:
+                    project_ref: {type: string}
+                    resource: {type: string}
+                    surface: {type: string}
+                    operations:
+                      type: array
+                      maxItems: 2000
+                      items:
+                        type: object
+                        required: [operation]
+                        properties:
+                          operation: {type: string}
+                          required_grants: {type: array, items: {type: string}}
+                          request_resource: {type: string}
+      responses:
+        "200":
+          description: One decision per requested operation, in order, or a named refusal of the whole list.
+
+  /bundles/{tenant}/{project}/{bundle_id}/operations/delegated_invocation_policies_read:
+    post:
+      tags: [Delegated Access]
+      summary: Read the once-or-always policies of up to 50 of the signed-in person's Cards.
+      operationId: delegated_invocation_policies_read
+      x-kdcube-result-alias: delegated_invocation_policies_read
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DelegatedInvocationPoliciesReadEnvelope"
+      responses:
+        "200":
+          description: The policies of each named Card by access id; a Card of another person answers with none.
 
   /bundles/{tenant}/{project}/{bundle_id}/operations/delegated_invocation_policy_set:
     post:
@@ -1684,6 +2032,20 @@ components:
                   uniqueItems: true
                 request_resource: { type: string }
                 surface: { type: string, default: application }
+    DelegatedInvocationPoliciesReadEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              required: [access_ids]
+              properties:
+                access_ids:
+                  type: array
+                  maxItems: 50
+                  items: { type: string }
     DelegatedInvocationPolicyEnvelope:
       allOf:
         - $ref: "#/components/schemas/Envelope"

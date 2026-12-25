@@ -26,6 +26,7 @@ from connection_hub.delegated_credentials.admission_replay import (
     AdmissionReplayClaimStore,
 )
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
+from connection_hub.delegated_credentials.resource_operations import resource_matches
 from connection_hub.delegated_credentials.controls.attribution import (
     CARD_ROLE_CALLER,
     CARD_ROLE_CONTROL,
@@ -152,6 +153,30 @@ def _guard_denial_facts(response: Any) -> tuple[str, str, dict[str, Any]]:
     return code, message, payload
 
 
+# The guard's resource-boundary refusals (connection_hub ... oauth/surface_policy.authorize_credential_boundary),
+# which KDCube renders with no structured reason. Any other refusal (principal, authority) keeps its own code:
+# no grant can fix it.
+_RESOURCE_BOUNDARY_REFUSALS = frozenset({
+    "delegated credential resource mismatch",
+    "delegated credential resource is missing",
+    "delegated credential is bound to another entry",  # resource_outside_entry (W937)
+})
+
+
+def _resource_not_held(result: Any, resource: str) -> bool:
+    """Whether the caller's live Card holds no resource matching ``resource`` (a boundary refusal)."""
+    envelope = getattr(result, "envelope", None)
+    if envelope is None or not str(resource or "").strip():
+        return False
+    try:
+        view = DelegatedCredentialView.from_envelope(envelope, getattr(result, "grant_record", None))
+    except Exception:
+        return False
+    if not (view.client_id and view.registry_access_id):
+        return False
+    return not any(resource_matches(held, resource) for held in view.resources)
+
+
 def _policy_missing_grants(policy_denial: Any) -> list[str]:
     direct = getattr(policy_denial, "missing_grants", None)
     if isinstance(direct, (list, tuple, set, frozenset)):
@@ -226,6 +251,43 @@ def _denial_response(
         status_code=status_code,
         content=content,
     )
+
+
+def _card_grant_consent(
+    *,
+    view: DelegatedCredentialView,
+    request: Any,
+    code: str,
+    claims: list[str],
+    change_id: str,
+    recovery_url: str,
+) -> dict[str, Any]:
+    """The Card-grant consent: choose Once or Always for this exact operation on the caller's Card."""
+    return {
+        "kind": "delegated_agent_grant",
+        "reason": code,
+        "agent_client_id": view.client_id,
+        "access_id": view.registry_access_id,
+        "resource": request.resource,
+        "claims": claims,
+        "tool_name": request.operation,
+        "outer_operation": request.operation,
+        "connection_hub_url": recovery_url,
+        "invocation_policy": "choose",
+        "invocation_change_id": change_id,
+        "available_choices": ["allow_once", "allow_always"],
+        "grant": {
+            "operation": "delegated_agent_grant_create",
+            "payload": {
+                "client_id": view.client_id,
+                "access_id": view.registry_access_id,
+                "resource": request.resource,
+                "claims": claims,
+                "resource_operations": {request.resource: [request.operation]},
+                "invocation_change_id": change_id,
+            },
+        },
+    }
 
 
 def _provider_invocation_policy(policy: Any) -> dict[str, Any]:
@@ -513,10 +575,23 @@ async def handle_delegated_admission(
             and isinstance(requested, Mapping)
             and str(requested.get("kind") or "") == "outer_operation"
         )
+        # W929: a caller's Card that does not yet hold this registered resource is refused at the resource
+        # boundary, before any operation check, so the consent that adds it was never offered (the Connection
+        # Hub CLI authorizes the deployment resource only, and its first secret request ended in a bare 403).
+        # The service registers the resource (allows_resource passed above): the same consent link extends the
+        # live Card with it, and the identical request is retried.
+        resource_extension = (
+            str(guard_payload.get("error_description") or "").strip() in _RESOURCE_BOUNDARY_REFUSALS
+            and _resource_not_held(result, admission_request.resource)
+        )
+        if resource_extension:
+            code = "resource_not_consented"
+            message = ("This connection's Card does not hold the requested resource. Grant it on the Card in "
+                       "Connection Hub (Delegated by KDCube; Once or Always), then retry the same request.")
         caller_card_recovery = not blocking_roles or blocking_roles == {
             CARD_ROLE_CALLER
         }
-        if recoverable_outer_operation and caller_card_recovery:
+        if (recoverable_outer_operation or resource_extension) and caller_card_recovery:
             view = DelegatedCredentialView.from_envelope(
                 result.envelope,
                 result.grant_record,
@@ -528,8 +603,11 @@ async def handle_delegated_admission(
             catalog_version = str(
                 getattr(result.catalog, "version", "") or ""
             ).strip()
+            # A resource extension is a plain grant first; a request-bound operation then gets its own
+            # request permit on the retry, with the Card's catalog version.
+            permit_now = request_bound and not resource_extension
             if (
-                request_bound
+                permit_now
                 and context.request_permit_recovery_url_builder is not None
             ):
                 approval_ticket, approval = _request_approval_ticket(
@@ -548,7 +626,7 @@ async def handle_delegated_admission(
                     service.request_permit_ttl_seconds,
                     approval_ticket,
                 )
-            elif request_bound:
+            elif permit_now:
                 return _denial_response(
                     status_code=503,
                     code="delegated_request_approval_unavailable",
@@ -565,17 +643,16 @@ async def handle_delegated_admission(
             else:
                 recovery_url = ""
             if view.client_id and view.registry_access_id:
-                grant_payload = {
-                    "client_id": view.client_id,
-                    "access_id": view.registry_access_id,
-                    "resource": admission_request.resource,
-                    "claims": missing_grants,
-                    "resource_operations": {
-                        admission_request.resource: [admission_request.operation]
-                    },
-                    "invocation_change_id": change_id,
-                }
-                if request_bound:
+                consent = _card_grant_consent(
+                    view=view,
+                    request=admission_request,
+                    code=code,
+                    claims=missing_grants,
+                    change_id=change_id,
+                    recovery_url=recovery_url,
+                )
+                grant_payload = consent["grant"]["payload"]
+                if permit_now:
                     grant_payload.update(
                         {
                             "request_bound": True,
@@ -587,25 +664,7 @@ async def handle_delegated_admission(
                             ),
                         }
                     )
-                consent = {
-                    "kind": "delegated_agent_grant",
-                    "reason": code,
-                    "agent_client_id": view.client_id,
-                    "access_id": view.registry_access_id,
-                    "resource": admission_request.resource,
-                    "claims": missing_grants,
-                    "tool_name": admission_request.operation,
-                    "outer_operation": admission_request.operation,
-                    "connection_hub_url": recovery_url,
-                    "invocation_policy": "choose",
-                    "invocation_change_id": change_id,
-                    "available_choices": ["allow_once", "allow_always"],
-                    "grant": {
-                        "operation": "delegated_agent_grant_create",
-                        "payload": grant_payload,
-                    },
-                }
-                if request_bound:
+                if permit_now:
                     consent.update(
                         {
                             "kind": "delegated_request_permit",
@@ -876,6 +935,45 @@ async def handle_delegated_admission(
                     decision_id=decision_id,
                     retryable=True,
                 )
+            elif (
+                invocation_decision.reason == "delegated_invocation_limit_exhausted"
+                and view.client_id
+                and view.registry_access_id
+                and context.operation_grant_url_builder is not None
+            ):
+                # W929: a used-up Once offers the same Once/Always choice as a first request, through the same
+                # Card-grant consent the CLI and chat already follow; approving it commits the policy again
+                # (the operation stays on the Card), and the identical request is retried.
+                change_id = admission_request.invocation_id or f"admission-{decision_id}"
+                recovery_url = context.operation_grant_url_builder(
+                    view,
+                    admission_request,
+                    change_id,
+                )
+                if recovery_url:
+                    consent = _card_grant_consent(
+                        view=view,
+                        request=admission_request,
+                        code=invocation_decision.reason,
+                        claims=[],
+                        change_id=change_id,
+                        recovery_url=recovery_url,
+                    )
+                    details["access_id"] = view.registry_access_id
+                    details["client_id"] = view.client_id
+                    details["recovery"] = consent
+                    return _denial_response(
+                        status_code=403,
+                        code=invocation_decision.reason,
+                        message=(
+                            "This operation was allowed once and that use is spent. Choose Once or Always on the "
+                            "Card in Connection Hub, then retry the same request."
+                        ),
+                        decision_id=decision_id,
+                        retryable=invocation_decision.retryable,
+                        details=details,
+                        consent=consent,
+                    )
             elif context.invocation_recovery_url_builder is not None:
                 recovery_url = context.invocation_recovery_url_builder(
                     view,

@@ -32,6 +32,16 @@ export interface GrantAgentAccessArgs {
   replace?: boolean;
   /** Per-account claim binding: {provider_id: {account_id: [claims]}}. */
   accountScope?: Record<string, Record<string, string[]>>;
+  /** W727: the Card revision this grant is made against. A project-managed
+   *  Card is changed only by its project's transaction, which requires it. */
+  expectedCardRevision?: number;
+  /** The conversation the consent was raised in, and its deletion epoch if known. */
+  conversationId?: string;
+  conversationEpoch?: number;
+  /** Further per-resource grants chosen in the same review; they commit with
+   *  this grant in one Card transaction, or not at all. */
+  extras?: Array<{ resource: string; claims: string[]; resourceOperations?: string[];
+    namedServiceOperations?: Record<string, string[]> }>;
 }
 
 export function agentGrantWirePayload(args: GrantAgentAccessArgs): Record<string, unknown> {
@@ -39,6 +49,7 @@ export function agentGrantWirePayload(args: GrantAgentAccessArgs): Record<string
     clientId, resource, claims, accessId, invocationMode, invocationChangeId, requestBound,
     requestDigest, requestApprovalTicket, requestCardRevision, requestAuthorityRevision,
     approvalContext, label, resourceOperations, namedServiceOperations, replace, accountScope,
+    expectedCardRevision, conversationId, conversationEpoch, extras,
   } = args;
   return {
     client_id: clientId,
@@ -60,5 +71,18 @@ export function agentGrantWirePayload(args: GrantAgentAccessArgs): Record<string
       ? { named_service_operations: namedServiceOperations }
       : {}),
     ...(accountScope !== undefined ? { account_scope: accountScope } : {}),
+    ...(expectedCardRevision !== undefined ? { expected_card_revision: expectedCardRevision } : {}),
+    ...(conversationId ? { conversation_id: conversationId } : {}),
+    ...(conversationId && conversationEpoch !== undefined ? { conversation_epoch: conversationEpoch } : {}),
+    ...(extras && extras.length ? {
+      extras: extras.map((extra) => ({
+        resource: extra.resource,
+        claims: extra.claims || [],
+        ...(extra.resourceOperations !== undefined
+          ? { resource_operations: { [extra.resource]: extra.resourceOperations } } : {}),
+        ...(extra.namedServiceOperations && Object.keys(extra.namedServiceOperations).length
+          ? { named_service_operations: extra.namedServiceOperations } : {}),
+      })),
+    } : {}),
   };
 }

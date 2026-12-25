@@ -5,10 +5,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import dataclasses
+import logging
 import time
 from typing import Any, Callable, Iterable, Mapping
+
+from connection_hub import request_counters
+from connection_hub.concurrency import bounded_gather
 
 from connection_hub.agent_account_scope import normalize_account_scope
 from connection_hub.delegated_credentials.cards.model import (
@@ -27,11 +32,13 @@ from connection_hub.delegated_credentials.cards.service import (
     CardServingUnavailable,
     replace_state,
 )
+from connection_hub.delegated_credentials.caller_writer_gate import CallerWrite, CallerWriteRefused
 from connection_hub.delegated_credentials.catalog.descriptors import (
     canonical_digest,
     next_resource_acceptance,
 )
 from connection_hub.delegated_credentials.catalog.resolver import CatalogUnavailable
+from connection_hub.delegated_credentials.catalog.shared_reads import shared_catalog_reads_scope
 from connection_hub.delegated_credentials.controls.effective import (
     ControlCardMismatch,
     intersect_card_authority_selection,
@@ -54,17 +61,24 @@ from connection_hub.delegated_credentials.controls.snapshot import (
 )
 from connection_hub.delegated_credentials.project_authorization import (
     ViewerAuthority,
-    with_viewer_authority,
+    ViewerSource,
+    decision_for_viewer,
+    PROJECT_HOST_RESTARTING,
+    unanswered_policy_refusal,
     PROJECT_PERSON_CONTROL_CREATE,
     PROJECT_PERSON_CONTROL_READ,
     PROJECT_PERSON_CONTROL_REVOKE,
     PROJECT_PERSON_CONTROL_UPDATE,
     PROJECT_PERSON_MY_CARD_SEED,
+    PROJECT_PERSON_CONTROL_BIND_PROJECT,
     ProjectAuthorizationDecision,
     ProjectAuthorizationError,
     ProjectAuthorizationPort,
     ProjectAuthorizationRequest,
+    shared_membership_scope,
 )
+from connection_hub.delegated_credentials import project_control_binding
+from connection_hub.delegated_credentials.card_lifecycle_plan import build_project_person_control
 from connection_hub.delegated_credentials.project_identity_authorization import (
     ProjectOperationAuthorizationDecision,
     ProjectOperationRequest,
@@ -100,6 +114,43 @@ PROJECT_PERSON_CONTROL_PROJECT_CREATION_PROVENANCE = (
 PROJECT_PERSON_CONTROL_PROJECT_CREATION_SCHEMA = (
     "connection_hub.project_person_control_project_creation.v1"
 )
+
+
+# W2203: how many people one read may name (a project's members), and how many are read at once.
+PERSON_CONTROLS_READ_MAX = 200
+PERSON_CONTROLS_READ_TOGETHER = 8
+
+
+class _Once:
+    """``source`` asked once, its answer shared by every caller (W2203: the viewer of one read is one viewer).
+
+    ``close`` cancels and awaits it while it is still running, so it never outlives the read that asked it."""
+
+    def __init__(self, source: Callable[[], Any]) -> None:
+        self._source = source
+        self._task: asyncio.Future | None = None
+
+    async def __call__(self) -> Any:
+        if self._task is None:
+            self._task = asyncio.ensure_future(self._source())
+        return await asyncio.shield(self._task)
+
+    async def close(self) -> None:
+        task = self._task
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+def _person_read_failed() -> dict[str, Any]:
+    """W2203: one person's read that raised, as that person's answer; the other people of the read are still answered."""
+    return {
+        "ok": False,
+        "error": "project_person_control_read_unavailable",
+        "reason": "person_read_failed",
+        "retryable": True,
+        "status": 503,
+    }
 
 
 def _seed_request(
@@ -178,6 +229,22 @@ def _serving_state_unavailable(exc: CardServingUnavailable) -> dict[str, Any]:
     }
 
 
+_LOG = logging.getLogger(__name__)
+
+
+async def _retire(task: "asyncio.Future") -> None:
+    """Cancel a question this read owns but no longer needs, and wait for it to finish."""
+    if task.done():
+        if not task.cancelled():
+            task.exception()  # consumed: an unneeded answer's failure is not this read's failure
+        return
+    task.cancel()
+    try:
+        await task
+    except BaseException:  # noqa: BLE001 - its cancellation or failure belongs to no caller
+        pass
+
+
 class ProjectPersonControlLifecycle:
     """Project-authorized lifecycle over the ordinary durable Card store."""
 
@@ -236,7 +303,7 @@ class ProjectPersonControlLifecycle:
     async def _authorize(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -296,12 +363,15 @@ class ProjectPersonControlLifecycle:
                 "status": 503,
             }
         if not decision.allowed:
+            unanswered = unanswered_policy_refusal(decision.reason, error="project_person_control_authorization_unavailable")
+            if unanswered is not None:
+                return unanswered
             return {
                 "ok": False,
                 "error": decision.reason,
                 "status": 403,
             }
-        return request, with_viewer_authority(decision, viewer)
+        return request, await decision_for_viewer(decision, viewer)
 
     @staticmethod
     def _project_user(identity: ProjectPersonControlIdentity) -> dict[str, Any]:
@@ -355,6 +425,7 @@ class ProjectPersonControlLifecycle:
         *,
         identity: ProjectPersonControlIdentity,
         decision: ProjectAuthorizationDecision,
+        catalog: Any = None,
     ) -> dict[str, Any]:
         loaded = await self._load(identity)
         if isinstance(loaded, dict):
@@ -381,6 +452,7 @@ class ProjectPersonControlLifecycle:
             state=state,
             _delegable_grants=decision.delegable_grants,
             _platform_admin=decision.platform_admin,
+            **({} if catalog is None else {"_active": catalog}),
         )
         access = record.to_public_dict()
         access["state"] = state
@@ -404,36 +476,140 @@ class ProjectPersonControlLifecycle:
     async def get(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
         request_id: str,
     ) -> dict[str, Any]:
-        authorized = await self._authorize(
-            viewer=viewer,
-            actor_subject=actor_subject,
-            project_ref=project_ref,
-            target_subject=target_subject,
-            operation=PROJECT_PERSON_CONTROL_READ,
-            request_id=request_id,
-        )
-        if isinstance(authorized, dict):
-            return authorized
-        _request, decision = authorized
-        identity = ProjectPersonControlIdentity.build(
-            project_ref=project_ref,
-            target_subject=target_subject,
-        )
-        view = await self._view(identity=identity, decision=decision)
-        if view.get("ok") is True:
-            view["viewer"] = await self._viewer(
+        # Live 2026-10-09 (operator: "waiting 10 seconds for card retrieval is unacceptable"): the read's
+        # authorization and the viewer's edit question are independent policy-port questions, so they are
+        # asked together instead of one after the other; the view needs only the read's decision.
+        # W819: one counted Hub operation for W812's harness (a no-op without an observer).
+        with request_counters.operation_scope("project_person_control_get"):
+            async with shared_membership_scope():
+                return await self._get(viewer=viewer, actor_subject=actor_subject, project_ref=project_ref,
+                                       target_subject=target_subject, request_id=request_id)
+
+    async def get_many(
+        self,
+        *,
+        viewer: ViewerSource | None = None,
+        actor_subject: str,
+        project_ref: str,
+        target_subjects: Iterable[str],
+        request_id: str,
+    ) -> dict[str, Any]:
+        """W2203: several people's Control Cards in one read, each answered exactly as ``get`` answers it.
+
+        Every person is still authorized on its own; what they share is what does not depend on the person: the
+        viewer's authority, each membership, the active catalog and each saved catalog version, read once for the
+        whole answer (``shared_catalog_reads_scope``), so every Card of it is shown against the same catalog and a
+        read of one person and of ten makes the same number of catalog reads. Nothing is kept after the read."""
+        subjects = list(dict.fromkeys(str(subject or "").strip() for subject in target_subjects))
+        subjects = [subject for subject in subjects if subject]
+        if not subjects:
+            return {"ok": False, "error": "project_person_controls_targets_missing", "status": 400}
+        if len(subjects) > PERSON_CONTROLS_READ_MAX:
+            return {"ok": False, "error": "project_person_controls_too_many", "status": 400,
+                    "limit": PERSON_CONTROLS_READ_MAX}
+        with request_counters.operation_scope("project_person_controls_get"):
+            async with shared_membership_scope(), shared_catalog_reads_scope():
+                shared_viewer = None if viewer is None else _Once(viewer)
+
+                async def one(subject: str) -> dict[str, Any]:
+                    # One person's failure is that person's answer: a raise here would answer the whole read at
+                    # once and leave the other people's reads running after both scopes ended. A cancellation is
+                    # not an Exception, so it still cancels every read of the request.
+                    try:
+                        return await self._get(viewer=shared_viewer, actor_subject=actor_subject,
+                                               project_ref=project_ref, target_subject=subject, request_id=request_id)
+                    except Exception:  # noqa: BLE001 - one person's read is that person's answer
+                        _LOG.warning("project person control read failed", exc_info=True)
+                        return _person_read_failed()
+
+                try:
+                    answers = await bounded_gather((one(subject) for subject in subjects),
+                                                   limit=PERSON_CONTROLS_READ_TOGETHER)
+                finally:
+                    if shared_viewer is not None:
+                        await shared_viewer.close()
+        return {"ok": True, "people": [{"target_subject": subject, **answer}
+                                       for subject, answer in zip(subjects, answers)]}
+
+    async def _get(
+        self,
+        *,
+        viewer: ViewerSource | None,
+        actor_subject: str,
+        project_ref: str,
+        target_subject: str,
+        request_id: str,
+    ) -> dict[str, Any]:
+        started = time.monotonic()
+        timings: dict[str, float] = {}
+        request_counters.count("person_control_read")
+
+        async def timed(name: str, call):
+            begin = time.monotonic()
+            try:
+                return await call
+            finally:
+                timings[name] = (time.monotonic() - begin) * 1000.0
+                request_counters.phase(name, timings[name])
+
+        async def ask_edit() -> dict[str, Any]:
+            # The question is created inside the task, so a task retired before it starts creates nothing.
+            return await timed("edit_authorize", self._viewer(
                 actor_subject=actor_subject,
                 project_ref=project_ref,
                 target_subject=target_subject,
                 request_id=request_id,
+            ))
+
+        catalog: Any = None
+
+        async def ask_viewer() -> ViewerAuthority:
+            # The view below describes the catalog the viewer's grants were read from: one request, one read.
+            nonlocal catalog
+            authority = await viewer()
+            catalog = authority.catalog
+            return authority
+
+        edit_question = asyncio.ensure_future(ask_edit())
+        try:
+            authorized = await timed("read_authorize", self._authorize(
+                viewer=None if viewer is None else ask_viewer,
+                actor_subject=actor_subject,
+                project_ref=project_ref,
+                target_subject=target_subject,
+                operation=PROJECT_PERSON_CONTROL_READ,
+                request_id=request_id,
+            ))
+            if isinstance(authorized, dict):
+                # A decided refusal returns at once; the edit question cannot contribute (CodeApp return).
+                await _retire(edit_question)
+                return authorized
+            _request, decision = authorized
+            identity = ProjectPersonControlIdentity.build(
+                project_ref=project_ref,
+                target_subject=target_subject,
             )
-        return view
+            # The edit question keeps running while the view is read; it is awaited only for a view that
+            # needs viewer metadata. An unsuccessful view (e.g. not found) returns at once (CodeApp return).
+            view = await timed("view", self._view(identity=identity, decision=decision, catalog=catalog))
+            if view.get("ok") is not True:
+                await _retire(edit_question)
+                return view
+            view["viewer"] = await edit_question
+            return view
+        except BaseException:
+            await _retire(edit_question)
+            raise
+        finally:
+            _LOG.info("person control read timing total_ms=%.1f read_authorize_ms=%.1f edit_authorize_ms=%.1f "
+                      "view_ms=%.1f", (time.monotonic() - started) * 1000.0, timings.get("read_authorize", 0.0),
+                      timings.get("edit_authorize", 0.0), timings.get("view", 0.0))
 
     async def _viewer(
         self,
@@ -458,6 +634,17 @@ class ProjectPersonControlLifecycle:
             operation=PROJECT_PERSON_CONTROL_UPDATE,
             request_id=f"{request_id}:viewer",
         )
+        if isinstance(admin, dict) and (admin.get("retryable") or int(admin.get("status") or 0) >= 500):
+            # W587 follow-up C (EMain 15:54): the policy port could not answer
+            # (for example the board was reloading). That is not a refusal, so
+            # the viewer is not told "a project admin decides this"; the save
+            # is still decided by the port.
+            restarting = admin.get("error") == PROJECT_HOST_RESTARTING
+            return {
+                "can_edit": None,
+                "reason": PROJECT_HOST_RESTARTING if restarting else "project_person_control_permission_unavailable",
+                "retryable": True,
+            }
         can_edit = not isinstance(admin, dict)
         return {
             "can_edit": can_edit,
@@ -471,7 +658,7 @@ class ProjectPersonControlLifecycle:
     async def create(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -507,10 +694,10 @@ class ProjectPersonControlLifecycle:
         selected_composition_mode = (
             str(composition_mode or "").strip().lower() or CONTROL_COMPOSITION_AND
         )
-        if selected_composition_mode != CONTROL_COMPOSITION_AND:
+        if selected_composition_mode not in ("and", "or"):
             return {
                 "ok": False,
-                "error": "project_person_control_requires_and",
+                "error": "control_card_composition_mode_invalid",
                 "status": 400,
             }
         identity = ProjectPersonControlIdentity.build(
@@ -536,13 +723,21 @@ class ProjectPersonControlLifecycle:
                 ProjectIdentityLifecycleError,
             ) as exc:
                 return self._identity_failure(exc)
+            bound = await self._bind_on_create(identity, decision, created=False)
+            if bound.get("ok") is not True:
+                return bound
             result = await self._view(identity=identity, decision=decision)
             if result.get("ok") is True:
                 result["created"] = False
+                result["project_control_binding"] = bound["outcome"]
                 self._identity_view(result, project_identity)
             return result
         if existing.get("error") != "project_person_control_not_found":
             return existing
+        # W502: a C is never created under a P that is absent or not exactly the project's.
+        refusal = await project_control_binding.check_project_control(self._host, identity, decision.project_control)
+        if refusal is not None:
+            return refusal
 
         try:
             active = await self._host._active_catalog()
@@ -551,20 +746,18 @@ class ProjectPersonControlLifecycle:
                 active,
                 owner_subject=identity.project_subject,
             )
-            authority = bind_project_person_control(
-                new_credentialless_card(
-                    control_id=identity.control_id,
-                    grantor_subject=identity.project_subject,
-                    catalog_version=catalog_version,
-                    issuer_ref=identity.project_ref,
-                    issuer_kind=PROJECT_PERSON_CONTROL_ISSUER_KIND,
-                    issuer_label=label or target_subject,
-                    manage_url=manage_url,
-                    properties=properties,
-                    composition_mode=selected_composition_mode,
-                    now=int(time.time()),
-                ),
+            created_at = int(time.time())
+            authority = build_project_person_control(
                 identity=identity,
+                catalog_version=catalog_version,
+                actor_subject=request.actor_subject,
+                request_id=request.request_id,
+                label=label,
+                manage_url=manage_url,
+                properties=properties,
+                composition_mode=selected_composition_mode,
+                now=created_at,
+                finalize=False,
             )
             record = self._record_from_authority(authority)
             pruned: dict[str, Any] = {
@@ -572,6 +765,7 @@ class ProjectPersonControlLifecycle:
                 "claims": [],
                 "named_service_operations": [],
             }
+            resolved = None
             if any(
                 selection is not None
                 for selection in (
@@ -604,64 +798,6 @@ class ProjectPersonControlLifecycle:
                         "pruned": resolved.reconciled.to_public_dict(),
                     }
                 pruned = resolved.reconciled.to_public_dict()
-                record = self._record_from_authority(
-                    dataclasses.replace(
-                        self._authority_from_record(record),
-                        operations=tuple(resolved.operations),
-                        resource_grants={
-                            key: tuple(value)
-                            for key, value in resolved.resource_grants.items()
-                        },
-                        resource_operations={
-                            key: tuple(value)
-                            for key, value in resolved.resource_operations.items()
-                        },
-                        named_service_operations=resolved.named_service_operations,
-                        named_services=copy.deepcopy(resolved.named_services),
-                        account_scope={
-                            provider: {
-                                account_id: tuple(claims)
-                                for account_id, claims in accounts.items()
-                            }
-                            for provider, accounts in resolved.account_scope.items()
-                        },
-                        identity_scope=resolved.identity_scope,
-                        properties=resolved.properties,
-                        resource_acceptance=next_resource_acceptance(
-                            resources=resolved.resource_grants,
-                            row_for=lambda resource: self._host._configured_resource(
-                                resource,
-                                config=catalog_config,
-                            ),
-                            catalog_version=catalog_version,
-                            selected_operations=resolved.resource_operations,
-                        ),
-                    )
-                )
-            authority = bind_project_person_control(
-                materialize_control_snapshot(
-                    self._authority_from_record(record),
-                    basis_catalog_version=catalog_version,
-                    origin="created",
-                ),
-                identity=identity,
-            )
-            audit = ProjectPersonControlAudit.build(
-                action="created",
-                actor_subject=request.actor_subject,
-                identity=identity,
-                request_id=request.request_id,
-                occurred_at=int(time.time()),
-                before=None,
-                after=authority,
-            )
-            record = self._record_from_authority(
-                bind_project_person_control(
-                    authority,
-                    identity=identity,
-                    audit=audit,
-                )
-            )
             seed_origin = (
                 (
                     PROJECT_PERSON_CONTROL_MIGRATION_PROVENANCE,
@@ -675,24 +811,36 @@ class ProjectPersonControlLifecycle:
                 if project_creation
                 else None
             )
-            if seed_origin is not None:
-                provenance_key, provenance_schema = seed_origin
-                origin_marker = {
-                    "schema": provenance_schema,
-                    "actor_subject": request.actor_subject,
-                    "request_id": request.request_id,
-                    "created_at": audit.occurred_at,
-                }
-                provenance = copy.deepcopy(dict(record.provenance or {}))
-                provenance[provenance_key] = origin_marker
-                record = self._record_from_authority(
-                    dataclasses.replace(
-                        self._authority_from_record(record),
-                        provenance=provenance,
+            authority = build_project_person_control(
+                identity=identity,
+                catalog_version=catalog_version,
+                actor_subject=request.actor_subject,
+                request_id=request.request_id,
+                base=self._authority_from_record(record),
+                resolved=resolved,
+                resource_row_for=(
+                    lambda resource: self._host._configured_resource(
+                        resource, config=catalog_config
                     )
-                )
-            await self._host._persist_record(record, expected_revision=0)
+                ) if resolved is not None else None,
+                seed_origin=seed_origin,
+                now=created_at,
+                audit_at=int(time.time()),
+            )
+            record = self._record_from_authority(authority)
+            # W502: with a named P, C's first revision is already bound under it.
+            bound_record = await project_control_binding.bound_at_creation(
+                self._host, identity, decision.project_control, record)
+            if isinstance(bound_record, dict):
+                return bound_record
+            record = bound_record
+            # A bound C is a create of a bound Card: its binding's policy decides it.
+            enlisted = ({"caller_write": CallerWrite("create", request.actor_subject, request.request_id)}
+                        if record.control_card is not None else {})
+            await self._host._persist_record(record, expected_revision=0, **enlisted)
             project_identity = await self._project_identities.ensure(record)
+        except CallerWriteRefused as exc:
+            return exc.to_dict()
         except CatalogUnavailable as exc:
             return {
                 "ok": False,
@@ -731,13 +879,60 @@ class ProjectPersonControlLifecycle:
         if result.get("ok") is True:
             result["created"] = True
             result["pruned"] = pruned
+            result["project_control_binding"] = (
+                "bound" if record.control_card is not None else "no_project_control")
             self._identity_view(result, project_identity)
         return result
+
+    async def _bind_on_create(self, identity: ProjectPersonControlIdentity,
+                              decision: ProjectAuthorizationDecision, *, created: bool) -> dict[str, Any]:
+        """An existing C found by create is bound under the decision's P (a new C is born bound)."""
+        try:
+            bound = await project_control_binding.bind_project_control(self._host, identity, decision.project_control)
+        except (CardUnavailable, CardConflict, CardCommitFailed) as exc:
+            bound = {"ok": False, "error": "project_person_control_not_committed", "outcome": "not_bound",
+                     "reason": getattr(exc, "reason", ""), "retryable": True, "status": 503}
+        if bound.get("ok") is not True:
+            return {**bound, "created": created, "project_control_binding": bound.get("outcome", "not_bound")}
+        return bound
+
+    async def bind_project_control(
+        self,
+        *,
+        viewer: ViewerSource | None = None,
+        actor_subject: str,
+        project_ref: str,
+        target_subject: str,
+        request_id: str,
+    ) -> dict[str, Any]:
+        """W502 repair: bind one existing person's project Control under the project's Control P.
+
+        The project host decides who may (``project.person_control.bind_project``)
+        and names P in its decision; nothing in the request selects P. The
+        result names this person's outcome, so a migration can prove every
+        person bound: ``bound``, ``already_bound``, or a refusal.
+        """
+        authorized = await self._authorize(
+            viewer=viewer, actor_subject=actor_subject, project_ref=project_ref, target_subject=target_subject,
+            operation=PROJECT_PERSON_CONTROL_BIND_PROJECT, request_id=request_id)
+        if isinstance(authorized, dict):
+            return authorized
+        _request, decision = authorized
+        if decision.project_control is None:
+            return {"ok": False, "error": "project_control_locator_missing", "outcome": "no_project_control",
+                    "person": target_subject, "status": 409}
+        identity = ProjectPersonControlIdentity.build(project_ref=project_ref, target_subject=target_subject)
+        try:
+            outcome = await project_control_binding.bind_project_control(self._host, identity, decision.project_control)
+        except (CardUnavailable, CardConflict, CardCommitFailed) as exc:
+            return {"ok": False, "error": "project_person_control_not_committed", "outcome": "not_bound",
+                    "reason": getattr(exc, "reason", ""), "retryable": True, "status": 503, "person": target_subject}
+        return {**outcome, "person": target_subject}
 
     async def update(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -766,11 +961,11 @@ class ProjectPersonControlLifecycle:
         request, decision = authorized
         if (
             composition_mode is not None
-            and str(composition_mode).strip().lower() != CONTROL_COMPOSITION_AND
+            and str(composition_mode).strip().lower() not in ("and", "or")
         ):
             return {
                 "ok": False,
-                "error": "project_person_control_requires_and",
+                "error": "control_card_composition_mode_invalid",
                 "status": 400,
             }
         identity = ProjectPersonControlIdentity.build(
@@ -815,6 +1010,7 @@ class ProjectPersonControlLifecycle:
         try:
             updated = await self._host.update_access(
                 self._project_user(identity),
+                _person_control=True,
                 access_id=identity.control_id,
                 resource_grants=(
                     resource_grants
@@ -839,7 +1035,7 @@ class ProjectPersonControlLifecycle:
                 properties=(
                     properties if properties is not None else existing.properties
                 ),
-                composition_mode=CONTROL_COMPOSITION_AND,
+                composition_mode=composition_mode if composition_mode is not None else existing.composition_mode,
                 label=label,
                 expected_card_revision=expected_card_revision,
                 expected_catalog_version=expected_catalog_version,
@@ -862,7 +1058,7 @@ class ProjectPersonControlLifecycle:
     async def revoke(
         self,
         *,
-        viewer: ViewerAuthority | None = None,
+        viewer: ViewerSource | None = None,
         actor_subject: str,
         project_ref: str,
         target_subject: str,
@@ -1057,17 +1253,25 @@ class ProjectPersonControlLifecycle:
 
         The person sets their own. A project admin may set another person's
         settings except the GitHub link, which only its person may make,
-        because it names that person's own GitHub account.
+        because it names that person's own GitHub account. With managed Card
+        saves enabled, all these settings are owner-only and use the project
+        transaction instead of the direct writer.
         """
 
-        unknown = sorted(set(changes or {}) - set(MY_CARD_PERSON_PROPERTIES))
-        if unknown or not changes:
+        unknown = sorted(set(changes) - set(MY_CARD_PERSON_PROPERTIES)) if isinstance(changes, Mapping) else []
+        if unknown or not isinstance(changes, Mapping) or not changes:
             return {
                 "ok": False,
                 "error": "project_person_my_card_property_invalid",
                 "properties": unknown,
                 "status": 400,
             }
+        managed_gate = getattr(self._host, "_managed_direct_write_refused", None)
+        managed = callable(managed_gate) and managed_gate() is not None
+        # Managed settings belong only to the authenticated My owner, even for
+        # an admin. Legacy transaction-off policy keeps its existing behavior.
+        if managed and _clean(target_subject or actor_subject) != _clean(actor_subject):
+            return {"ok": False, "error": "project_person_my_card_property_self_only", "status": 403}
         target = await self._my_card_actor(
             actor_subject=actor_subject,
             project_ref=project_ref,
@@ -1085,12 +1289,37 @@ class ProjectPersonControlLifecycle:
                 "status": 403,
             }
         try:
-            record, changed = await self._project_identities.set_my_card_properties(
-                project_ref=project_ref,
-                person_subject=target,
-                changes=changes,
-                expected_card_revision=expected_card_revision,
-            )
+            if managed:
+                from .my_card_person_properties_plan import settings_patch
+                try:
+                    patch = settings_patch(changes, internal_audit=True)
+                except ValueError:
+                    return {"ok": False, "error": "project_person_my_card_property_invalid", "status": 400}
+                record = await self._project_identities._my_card_record(project_ref=project_ref, person_subject=target)
+                if (expected_card_revision is not None and (type(expected_card_revision) is not int
+                        or expected_card_revision != record.card_revision)):
+                    return {"ok": False, "error": "managed_card_edit_revision_changed", "status": 409}
+                # A semantic no-op is a read, not another revision or history event.
+                stored = dict(record.properties or {})
+                try:
+                    current = settings_patch({key: stored.get(key) for key in patch}, internal_audit=True)
+                except ValueError:
+                    return {"ok": False, "error": "project_person_my_card_property_invalid", "status": 400}
+                changed = current != patch
+                if changed:
+                    forwarded = await self._host._forward_managed_my_card_settings(
+                        actor_subject=_clean(actor_subject), project_ref=_clean(project_ref), record=record,
+                        changes=patch, request_id=request_id)
+                    if not forwarded.get("ok"):
+                        return forwarded
+                    record = await self._project_identities._my_card_record(
+                        project_ref=project_ref, person_subject=target)
+            else:
+                record, changed = await self._project_identities.set_my_card_properties(
+                    project_ref=project_ref, person_subject=target, changes=changes,
+                    expected_card_revision=expected_card_revision)
+        except CallerWriteRefused as exc:
+            return exc.to_dict()
         except (
             CardUnavailable,
             CardServingUnavailable,
@@ -1322,6 +1551,7 @@ class ProjectPersonControlLifecycle:
         try:
             updated = await self._host.update_access(
                 {"user_id": target_subject, "roles": [], "permissions": []},
+                _application_write=True,  # W661 S5: the Reset copies the Control's grants
                 access_id=identity.my_card_id,
                 resource_grants=normalized["resource_grants"],
                 resource_operations=normalized["resource_operations"],
@@ -1379,6 +1609,11 @@ class ProjectPersonControlLifecycle:
         """Resolve the live project edge and evaluate one exact operation."""
 
         return await self._project_identities.authorize(request)
+
+    async def authorize_operations(self, requests: list) -> list:
+        """Resolve the live project edge ONCE and evaluate every requested operation."""
+
+        return await self._project_identities.authorize_many(requests)
 
 
 __all__ = [

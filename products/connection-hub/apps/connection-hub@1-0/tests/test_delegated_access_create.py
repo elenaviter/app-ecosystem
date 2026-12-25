@@ -119,6 +119,18 @@ async def test_service_factory_injects_invocation_policy_service(monkeypatch):
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
+        def bind_issuer_registry(self, registry, *, actor_subject):
+            captured["issuer_registry"] = registry
+            captured["issuer_actor_subject"] = actor_subject
+
+        def bind_issuer_read_registry(self, registry, **host):
+            captured["issuer_read_registry"] = registry
+            captured["issuer_read_host"] = host
+
+        def bind_issuer_snapshot_registry(self, registry, **host):
+            captured["issuer_snapshot_registry"] = registry
+            captured["issuer_snapshot_host"] = host
+
         def bind_project_authorization_port(self, port):
             captured["project_authorization_port"] = port
 
@@ -153,6 +165,11 @@ async def test_service_factory_injects_invocation_policy_service(monkeypatch):
     assert captured["invocation_policy_service"] is policies
     assert captured["project_authorization_port"] is project_authorization
     assert captured["project_invitation_binding_resolver"] is invitation_binding
+    from connection_hub.delegated_credentials.issuer_snapshot import IssuerSnapshotRegistry
+    assert type(captured["issuer_snapshot_registry"]) is IssuerSnapshotRegistry
+    assert captured["issuer_snapshot_registry"] is not captured["issuer_read_registry"]
+    # An unavailable protected context does not borrow the legacy scope helper.
+    assert captured["issuer_snapshot_host"] == dict(actor_subject="", actor_classification="", tenant="", project="")
 
 
 @pytest.mark.asyncio
@@ -301,6 +318,7 @@ async def test_entrypoint_builds_request_scoped_delegated_gateway(monkeypatch):
 
     monkeypatch.setattr(module, "_automation_access_service", _access_service)
     monkeypatch.setattr(module, "_remote_mcp_service", lambda _entrypoint: "remote")
+    monkeypatch.setattr(module, "_remote_a2a_service", lambda _entrypoint: "remote-a2a")
     monkeypatch.setattr(module, "_invocation_policy_service", lambda _entrypoint: "policy")
     monkeypatch.setattr(module, "_connections_config", lambda _entrypoint: {"gateway": True})
     request = object()
@@ -315,6 +333,7 @@ async def test_entrypoint_builds_request_scoped_delegated_gateway(monkeypatch):
         "request": request,
         "access_service": "cards",
         "remote_mcp_service": "remote",
+        "remote_a2a_service": "remote-a2a",
         "invocation_policy_service": "policy",
         "tenant": "t",
         "project": "p",
@@ -412,6 +431,18 @@ async def test_update_forwards_explicit_empty_account_scope(entrypoint):
     assert entrypoint.service.calls[-1]["account_scope"] == {}
 
 
+
+@pytest.mark.asyncio
+async def test_the_owners_save_keeps_what_was_granted(entrypoint):
+    """Only the owner's Save opts into keeping the granted union."""
+    await entrypoint.module.ConnectionHubEntrypoint.delegated_access_update(
+        entrypoint.instance,
+        data={"access_id": "aut_1", "resource_grants": {"res": ["named_services:use"]}},
+    )
+    assert entrypoint.service.calls[-1]["method"] == "update"
+    assert entrypoint.service.calls[-1]["_keep_grants"] is True
+
+
 @pytest.mark.asyncio
 async def test_update_dispatches_agent_capability_selection_without_generic_grants(
     entrypoint,
@@ -436,6 +467,7 @@ async def test_update_dispatches_agent_capability_selection_without_generic_gran
         "access_id": "agent-card-1",
         "selected_capabilities": selection,
         "expected_card_revision": 4,
+        "revoke": False,
     }
 
 
@@ -471,6 +503,19 @@ async def test_update_forwards_per_operation_descriptor_acceptance(entrypoint):
             "accepted_operations": accepted,
         },
     )
+    assert entrypoint.service.calls[-1]["accepted_operations"] == accepted
+
+
+@pytest.mark.asyncio
+async def test_an_accept_only_update_keeps_the_omitted_selection_omitted(entrypoint):
+    """W737 (U3): an acceptance alone is no "remove every grant"; the service reads None as unchanged."""
+    accepted = {"urn:resource:one": ["search"]}
+    await entrypoint.module.ConnectionHubEntrypoint.delegated_access_update(
+        entrypoint.instance,
+        data={"access_id": "aut_1", "accepted_operations": accepted, "expected_card_revision": 3},
+    )
+    assert entrypoint.service.calls[-1]["method"] == "update"
+    assert entrypoint.service.calls[-1]["resource_grants"] is None
     assert entrypoint.service.calls[-1]["accepted_operations"] == accepted
 
 
@@ -822,6 +867,9 @@ async def test_operation_grant_and_once_policy_stay_fail_closed_until_both_commi
     )
 
     assert interrupted["error"] == "delegated_invocation_policy_unavailable"
+    # W727: the answer says the Card change was saved and the policy is pending, never "nothing saved".
+    assert interrupted["outcome"] == "card_committed_policy_pending"
+    assert interrupted["access_id"] == access_id and interrupted["access"]["card_revision"] == 4
     assert "restart" in access.card["resource_operations"][resource]
     assert blocked.reason == "delegated_invocation_policy_changing"
     assert completed["invocation_policy"]["mode"] == POLICY_ONCE
@@ -980,6 +1028,26 @@ async def test_apply_profile_forwards_the_card_the_profile_and_the_revision(entr
     assert call["profile"] == "coordinator"
     assert call["expected_card_revision"] == 4
     assert call["request_id"] == "req-1"
+    assert call["resources"] is None, "no scope in the request, none passed"
+
+
+@pytest.mark.asyncio
+async def test_apply_profile_forwards_a_resource_scope_and_refuses_a_malformed_one(entrypoint):
+    """W420: the board's lever scopes the reset to its own resource."""
+
+    scoped = await entrypoint.module.ConnectionHubEntrypoint.delegated_access_apply_profile(
+        entrypoint.instance,
+        data={"access_id": "aut_1", "profile": "worker", "resources": ["*/problem_board*"]},
+    )
+    assert scoped == {"ok": True}
+    assert entrypoint.service.calls[-1]["resources"] == ["*/problem_board*"]
+    before = len(entrypoint.service.calls)
+    bad = await entrypoint.module.ConnectionHubEntrypoint.delegated_access_apply_profile(
+        entrypoint.instance,
+        data={"access_id": "aut_1", "profile": "worker", "resources": "*/problem_board*"},
+    )
+    assert bad["ok"] is False and bad["error"] == "invalid_delegated_access_request"
+    assert len(entrypoint.service.calls) == before
 
 
 @pytest.mark.asyncio
@@ -991,3 +1059,161 @@ async def test_apply_profile_with_a_malformed_revision_is_a_bad_request(entrypoi
     assert result["ok"] is False
     assert result["error"] == "invalid_delegated_access_request"
     assert entrypoint.service.calls == []
+
+
+@pytest.mark.asyncio
+async def test_the_screens_update_hands_the_project_policy_to_update_access(entrypoint):
+    # W727 (live 14 Oct 10:35:47Z): the owner's Save of a bound agent Card is decided by its project's policy.
+    asked = []
+
+    class AgentCards:
+        async def authorize_write(self, user, *, access_id, project_ref):
+            asked.append((user["user_id"], access_id, project_ref))
+            return {"ok": False, "error": "denied"}
+
+    async def agent_card_access(_request):
+        return AgentCards()
+
+    entrypoint.instance._project_agent_card_access = agent_card_access
+    await entrypoint.module.ConnectionHubEntrypoint.delegated_access_update(
+        entrypoint.instance, data={"access_id": "aut_1", "resource_grants": {"res": ["use"]}})
+    authorize = entrypoint.service.calls[-1]["_authorize_agent_card"]
+    assert await authorize("aut_1", "work:project:synthetic") == {"ok": False, "error": "denied"}
+    assert asked == [("google:1", "aut_1", "work:project:synthetic")]
+
+
+@pytest.mark.asyncio
+async def test_w1018_agent_grant_event_carries_the_resulting_account_scope(entrypoint, monkeypatch):
+    """W1018 A (operator, 2026-11-07: "W1018 - A"): a consent that binds the account
+    hands the matcher the Card's resulting account scope, and never the Card id as
+    an account; an account-binding demand must not close while the account is unbound."""
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube import (
+        consent_demand,
+    )
+
+    calls: list[dict] = []
+
+    async def author(**kwargs):
+        calls.append(kwargs)
+        return 1
+
+    monkeypatch.setattr(consent_demand, "author_consent_granted_events", author)
+    monkeypatch.setattr(
+        entrypoint.module,
+        "_platform_user_payload",
+        lambda *args, **kwargs: {"sub": "user-1", "user_id": "user-1"},
+    )
+    entrypoint.instance.redis = object()
+    resource = "*/kdcube-services@1-0/public/mcp/named_services*"
+    scope = {"google": {"google_acct_1": ["slides:read"]}}
+    # The Card after the merge: an earlier binding kept beside the new one. A malformed
+    # entry (claims not a list) is not passed on as coverage.
+    resulting = {"google": {"google_acct_0": ["drive:read"], "google_acct_1": ["slides:read"], "bad": "slides:read"}}
+    service_create = entrypoint.service.create_access
+
+    async def create_access(user, **kwargs):
+        await service_create(user, **kwargs)
+        return {"ok": True, "access_id": "agent-1", "access": {
+            "access_id": "agent-1", "resource_grants": {resource: ["named_services:use", "slides:read"]},
+            "account_scope": resulting,
+        }}
+
+    entrypoint.service.create_access = create_access
+
+    result = await entrypoint.module.ConnectionHubEntrypoint.delegated_agent_grant_create(
+        entrypoint.instance,
+        data={
+            "client_id": "kdcube-agent:workspace@1-0:main",
+            "resource": resource,
+            "claims": ["named_services:use", "slides:read"],
+            "account_scope": scope,
+        },
+    )
+
+    assert result["ok"] is True
+    assert entrypoint.service.calls[-1]["account_scope"] == scope
+    assert calls and calls[0]["account_id"] == "", "the Card id is not a provider account"
+    assert calls[0]["granted_account_scope"] == {
+        "google": {"google_acct_0": ["drive:read"], "google_acct_1": ["slides:read"]},
+    }
+    assert calls[0]["granted_claims"] == ["named_services:use", "slides:read"]
+
+
+@pytest.mark.asyncio
+async def test_w1018_agent_grant_event_is_not_authored_through_a_scope_blind_sdk(entrypoint, monkeypatch, caplog):
+    """An SDK whose completion matcher cannot take the account scope is never
+    called: its resource-only match is the false completion W1018 closes. The
+    approval still succeeds, and a bounded diagnostic names why no event was sent."""
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube import (
+        consent_demand,
+    )
+
+    calls: list[dict] = []
+
+    async def author(*, redis, user_id, provider_id, granted_claims, granted_named_service_operations=None,
+                     granted_resource_operations=None, granted_resource="", connector_app_id="", account_id="",
+                     invocation_policy_mode="", invocation_policy_revision=0, invocation_change_id="",
+                     connection_hub_bundle_id="", source_factory=None):
+        calls.append({"account_id": account_id, "granted_claims": list(granted_claims)})
+        return 1
+
+    monkeypatch.setattr(consent_demand, "author_consent_granted_events", author)
+    monkeypatch.setattr(
+        entrypoint.module,
+        "_platform_user_payload",
+        lambda *args, **kwargs: {"sub": "user-1", "user_id": "user-1"},
+    )
+    entrypoint.instance.redis = object()
+
+    result = await entrypoint.module.ConnectionHubEntrypoint.delegated_agent_grant_create(
+        entrypoint.instance,
+        data={
+            "client_id": "kdcube-agent:workspace@1-0:main",
+            "resource": "*/kdcube-services@1-0/public/mcp/named_services*",
+            "claims": ["named_services:use"],
+            "account_scope": {"google": {"google_acct_1": ["slides:read"]}},
+        },
+    )
+
+    assert result["ok"] is True
+    assert calls == [], "the scope-blind matcher is not called"
+    assert "sdk_completion_without_account_scope" in caplog.text
+
+
+def test_w1018_accepts_keyword_reads_the_signature(entrypoint):
+    accepts = entrypoint.module._accepts_keyword
+
+    def explicit(*, a, b=None):
+        return a, b
+
+    def open_ended(*, a, **rest):
+        return a, rest
+
+    assert accepts(explicit, "b") is True
+    assert accepts(explicit, "granted_account_scope") is False
+    assert accepts(open_ended, "granted_account_scope") is True
+    assert accepts(object(), "x") is False
+
+
+
+@pytest.mark.asyncio
+async def test_revoke_unticked_turns_off_keeping_what_was_granted(entrypoint):
+    """Save keeps the granted union; Save with revoke writes the selection as the grants."""
+    await entrypoint.module.ConnectionHubEntrypoint.delegated_access_update(
+        entrypoint.instance,
+        data={"access_id": "aut_1", "resource_grants": {"res": ["named_services:use"]}, "revoke": True},
+    )
+    assert entrypoint.service.calls[-1]["method"] == "update"
+    assert entrypoint.service.calls[-1]["_keep_grants"] is False
+
+
+@pytest.mark.asyncio
+async def test_revoke_reaches_the_agent_capability_selection_write(entrypoint):
+    selection = {"schema": "connection_hub.agent_capability_policy.v1", "resource": "urn:a", "capabilities": {}}
+    await entrypoint.module.ConnectionHubEntrypoint.delegated_access_update(
+        entrypoint.instance,
+        data={"access_id": "agent-card-1", "selected_capabilities": selection, "expected_card_revision": 4,
+              "revoke": True},
+    )
+    assert entrypoint.service.calls[-1]["method"] == "update_agent_capability_selection"
+    assert entrypoint.service.calls[-1]["revoke"] is True

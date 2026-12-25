@@ -44,6 +44,10 @@ class _Service:
         self.calls.append(("get", {"user": user, **kwargs}))
         return {"ok": True}
 
+    async def project_person_controls_get(self, user, **kwargs):
+        self.calls.append(("get_many", {"user": user, **kwargs}))
+        return {"ok": True, "people": []}
+
     async def project_person_control_create(self, user, **kwargs):
         self.calls.append(("create", {"user": user, **kwargs}))
         return {"ok": True}
@@ -59,6 +63,10 @@ class _Service:
     async def project_person_control_bind_invitation(self, user, **kwargs):
         self.calls.append(("bind", {"user": user, **kwargs}))
         return {"ok": True, "bound": True}
+
+    async def project_person_control_bind_project(self, user, **kwargs):
+        self.calls.append(("bind_project", {"user": user, **kwargs}))
+        return {"ok": True, "outcome": "bound"}
 
     async def project_person_my_card_seed(self, user, **kwargs):
         self.calls.append(("seed", {"user": user, **kwargs}))
@@ -82,6 +90,8 @@ def entrypoint(monkeypatch):
         return service
 
     monkeypatch.setattr(module, "_automation_access_service", _access_service)
+    # W389: the authorize operations read through the lean service.
+    monkeypatch.setattr(module, "_project_authorization_service", lambda _entrypoint: _access_service())
     monkeypatch.setattr(
         module,
         "_platform_user_payload",
@@ -100,10 +110,12 @@ def test_operations_are_declared_as_csrf_protected_posts() -> None:
         )
         for alias in (
             "project_person_control_get",
+            "project_person_controls_get",
             "project_person_control_create",
             "project_person_control_update",
             "project_person_control_revoke",
             "project_person_control_bind_invitation",
+            "project_person_control_bind_project",
             "project_person_my_card_seed",
             "project_person_github_key_link",
             "project_person_github_key_unlink",
@@ -134,19 +146,21 @@ def test_template_names_project_membership_provider() -> None:
     )
     config = template["bundles"]["items"][0]["config"]
 
-    assert config["project_membership"] == {
-        "provider": {
-            "bundle_id": "problem-board@1-0",
-            "operation": "project_membership_resolve",
-            # W319: the agent Card question goes to the same host.
-            "agent_card_operation": "project_agent_card_authorize",
-            "control_card_operation": "project_control_card_authorize",
-            # W371: the agent GitHub question, signed with a shared secret.
-            "github_authorize_operation": "project_agent_github_authorize",
-            "peer_proof_secret_ref": "project_membership.peer_proof_secret",
-        },
-        "administrative_roles": ["owner", "admin"],
+    # W374: the template names its authorities; the legacy project_membership block is only a comment.
+    board = {"kind": "app_operation", "bundle_id": "problem-board@1-0"}
+    assert config["authorities"] == {
+        "membership": {**board, "operation": "project_membership_resolve", "administrative_roles": ["owner", "admin"]},
+        # W319: the agent Card question goes to the same host.
+        "agent_card": {**board, "operation": "project_agent_card_authorize"},
+        "control_card": {**board, "operation": "project_control_card_authorize"},
+        # W371: the agent GitHub question, signed with a shared secret.
+        "credential_release": {**board, "operation": "project_agent_github_authorize",
+                               "peer_proof_secret_ref": "project_membership.peer_proof_secret"},
     }
+    assert "project_membership" not in config
+    _name, membership = load_dynamic_module_for_path(bundle_root / "services" / "project_membership.py")
+    template_config = membership.project_membership_config(SimpleNamespace(bundle_props=config))
+    assert template_config.provider_configured and template_config.administrative_roles == ("admin", "owner")
     assert config["project_invitation_binding"] == {
         "provider": {
             "bundle_id": "problem-board@1-0",
@@ -275,6 +289,34 @@ async def test_operations_use_authenticated_actor_and_host_request_id(entrypoint
 
 
 @pytest.mark.asyncio
+async def test_update_without_a_host_request_id_traces_and_forwards_one_id(entrypoint) -> None:
+    """With no host id, the fallback id is drawn once: the save's trace and its forwarded request_id agree."""
+    from connection_hub import card_save_trace
+
+    seen = {}
+
+    async def _update(user, **kwargs):
+        seen["trace"] = card_save_trace._TRACE.get()
+        seen["request_id"] = kwargs["request_id"]
+        return {"ok": True}
+
+    entrypoint.service.project_person_control_update = _update
+    answer = await entrypoint.module.ConnectionHubEntrypoint.project_person_control_update(
+        entrypoint.instance,
+        data={
+            "project_ref": "work:project:quickstart",
+            "target_subject": "platform-user-2",
+            "expected_card_revision": 1,
+        },
+        request=SimpleNamespace(state=SimpleNamespace(), scope={}),
+    )
+
+    assert answer.get("ok") is True
+    assert seen["request_id"].startswith("connection-hub-")
+    assert seen["trace"] == card_save_trace.safe_id(seen["request_id"])
+
+
+@pytest.mark.asyncio
 async def test_invitation_operations_forward_only_the_pending_coordinates(entrypoint) -> None:
     request = SimpleNamespace(
         state=SimpleNamespace(request_id="host-request-invitation"),
@@ -389,6 +431,7 @@ async def test_descriptor_port_calls_configured_membership_operation() -> None:
             "bundle_id": "problem-board@1-0",
             "operation": "project_membership_resolve",
             "data": {
+                "scope_ref": "work:project:quickstart",
                 "project_ref": "work:project:quickstart",
                 "subject": "authenticated-admin",
             },
@@ -397,6 +440,7 @@ async def test_descriptor_port_calls_configured_membership_operation() -> None:
             "bundle_id": "problem-board@1-0",
             "operation": "project_membership_resolve",
             "data": {
+                "scope_ref": "work:project:quickstart",
                 "project_ref": "work:project:quickstart",
                 "subject": "platform-user-2",
             },
@@ -643,6 +687,8 @@ async def test_project_authorization_runs_through_request_bound_bundle_operation
         return service
 
     monkeypatch.setattr(module, "_automation_access_service", _access_service)
+    # W389: the authorize operations read through the lean service.
+    monkeypatch.setattr(module, "_project_authorization_service", lambda _entrypoint: _access_service())
     monkeypatch.setattr(
         module,
         "_platform_user_payload",
@@ -832,6 +878,8 @@ async def test_project_control_create_resolves_membership_through_bundle_operati
         return _CreateService()
 
     monkeypatch.setattr(module, "_automation_access_service", _access_service)
+    # W389: the authorize operations read through the lean service.
+    monkeypatch.setattr(module, "_project_authorization_service", lambda _entrypoint: _access_service())
     monkeypatch.setattr(
         module,
         "_platform_user_payload",
@@ -935,3 +983,54 @@ async def test_project_control_create_resolves_membership_through_bundle_operati
         "delegable_grants": ["work:review"],
     }
     assert membership_calls == ["platform-admin-1", "platform-user-2"]
+
+
+@pytest.mark.asyncio
+async def test_bind_project_passes_only_project_and_person(entrypoint) -> None:
+    """W502: the request never names the project's Control Card; the host's decision does."""
+    request = SimpleNamespace(state=SimpleNamespace(request_id="host-request-bind-project"), scope={})
+    await entrypoint.module.ConnectionHubEntrypoint.project_person_control_bind_project(
+        entrypoint.instance,
+        data={"project_ref": "work:project:quickstart", "target_subject": "person-1",
+              "control_id": "forged-control", "holder_subject": "forged-holder", "actor_subject": "forged"},
+        request=request,
+    )
+    assert entrypoint.service.calls[-1] == ("bind_project", {
+        "user": {"user_id": "authenticated-admin"},
+        "project_ref": "work:project:quickstart",
+        "target_subject": "person-1",
+        "request_id": "host-request-bind-project",
+    })
+
+
+@pytest.mark.asyncio
+async def test_the_read_of_several_people_takes_its_actor_from_the_session_and_only_names(entrypoint) -> None:
+    """W2203: ``project_person_controls_get`` forwards the project and the names, never an actor or a request id."""
+    request = SimpleNamespace(state=SimpleNamespace(request_id="host-request-people"), scope={})
+    forged = {"project_ref": "work:project:quickstart", "target_subjects": ["platform-user-2", "platform-user-3"],
+              "actor_subject": "forged-admin", "request_id": "forged-request", "_active": "forged-catalog"}
+    answer = await entrypoint.module.ConnectionHubEntrypoint.project_person_controls_get(
+        entrypoint.instance, data=forged, request=request)
+    assert answer == {"ok": True, "people": []}
+    kind, call = entrypoint.service.calls[-1]
+    assert kind == "get_many"
+    assert call == {"user": {"user_id": "authenticated-admin"}, "project_ref": "work:project:quickstart",
+                    "target_subjects": ["platform-user-2", "platform-user-3"], "request_id": "host-request-people"}
+    for subjects in ("platform-user-2", None, [1], {"a": "b"}):
+        refused = await entrypoint.module.ConnectionHubEntrypoint.project_person_controls_get(
+            entrypoint.instance, data={"project_ref": "work:project:quickstart", "target_subjects": subjects},
+            request=request)
+        assert refused["error"] == "project_person_controls_targets_invalid"
+    assert entrypoint.service.calls[-1][0] == "get_many" and len(
+        [c for c in entrypoint.service.calls if c[0] == "get_many"]) == 1
+
+
+def test_the_read_of_several_people_is_in_the_interface() -> None:
+    bundle_root = Path(__file__).resolve().parents[1]
+    spec = yaml.safe_load((bundle_root / "interface" / "connection-hub.openapi.yaml").read_text(encoding="utf-8"))
+    operation = spec["paths"]["/bundles/{tenant}/{project}/{bundle_id}/operations/project_person_controls_get"]["post"]
+    assert operation["operationId"] == "project_person_controls_get"
+    body = operation["requestBody"]["content"]["application/json"]["schema"]
+    assert body["required"] == ["project_ref", "target_subjects"]
+    assert body["properties"]["target_subjects"]["maxItems"] == 200
+    assert "`project_person_controls_get`" in (bundle_root / "interface" / "README.md").read_text(encoding="utf-8")

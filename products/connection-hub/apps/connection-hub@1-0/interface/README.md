@@ -102,24 +102,30 @@ All are authenticated (`PlatformAuth`) and visibility-gated by
 | `delegated_to_kdcube_connect_credential` | POST | operations | Store a non-OAuth credential, such as an iCloud app-specific password, as a user-scoped connected account delegated to KDCube. |
 | `delegated_to_kdcube_disconnect` | POST | operations | Disconnect a user account (`provider`, `account_id`). |
 | `delegated_to_kdcube_resolve` | POST | operations | Resolve a delegated-to-KDCube credential for code acting on behalf of the current authenticated user. Secret values are returned only to server-side callers. |
-| `delegated_access_list` | GET | operations | List automation credentials and the configured resource/grant catalog. Named-service resources include their descriptor-backed namespace operation tree and provider-declared connected-account requirements. Each item also carries `caller_profile` and `stable_identity` for a resident agent card, `resource_acceptance` (the descriptor revision and digests each resource was accepted at), `resource_offers` (which other resources may join the card and why the rest may not), and `catalog_drift.resources` plus `catalog_drift.changed` for per-resource drift and suspended operations. |
+| `delegated_access_list` | GET | operations | List automation credentials and the configured resource/grant catalog. Named-service resources include their descriptor-backed namespace operation tree and provider-declared connected-account requirements. Each item also carries `caller_profile` and `stable_identity` for a resident agent card, `resource_acceptance` (the descriptor revision and digests each resource was accepted at), `resource_offers` (which other resources may join the card and why the rest may not), and `catalog_drift.resources` plus `catalog_drift.changed` for per-resource drift and suspended operations. With the query `invocation_policies=omit` the items carry no `invocation_policies`. |
 | `delegated_access_create` | POST | operations | Mint a short-lived KDCube automation bearer bounded by exact `resource_grants`, `resource_operations`, optional `named_service_operations`, and bounded Card `properties`. Application API selections use app-scoped operation references in `resource_operations["*"]`, a selected delegated role in `resource_grants["*"]`, and the `kdcube.application_operations` policy marker. The flat top-level `operations` list is derived for compatibility. |
-| `delegated_access_update` | POST | operations | Replace or preserve the selected dimensions and bounded `properties` of an existing owner-scoped Card in place. The credential remains bound to the same `access_id`. A descriptor-synchronized app-agent Card accepts either `selected_capabilities` or `reset_to_control_defaults: true` with `expected_card_revision`; reset restores the linked descriptor Control Card's current defaults while preserving user-connected MCP resources and account scope. Worker Agent Cards reject reset because their Control Card is a ceiling rather than their default. Optional `accepted_operations` (`{resource: [operation]}`) accepts a changed descriptor for exactly those selected operations; every other changed selected operation stays suspended. Application API edits preserve the explicit selection marker, including when the reviewed selection is empty. |
+| `delegated_access_update` | POST | operations | Replace or preserve the selected dimensions and bounded `properties` of an existing owner-scoped Card in place. The credential remains bound to the same `access_id`. A descriptor-synchronized app-agent Card accepts either `selected_capabilities` or `reset_to_control_defaults: true` with `expected_card_revision`; reset restores the linked descriptor Control Card's current defaults while preserving user-connected MCP resources and account scope. Worker Agent Cards reject reset because their Control Card is a ceiling rather than their default. An Agent Card's save changes the defaults for new conversations and keeps what was already granted, so a conversation that chose a permission keeps it; with `revoke: true` the save also withdraws every permission the selection leaves out, from every conversation of that agent at once (the widget's "Save and revoke unticked", after a confirmation). `revoke` is not accepted with `reset_to_control_defaults`. A descriptor Control is held by its application, not by a user: a platform administrator reads and saves an application's shared descriptor Control by naming its holder in `holder_subject` (`application-authority:<digest>`), which Connection Hub checks against the Control's own issuer reference; `control_card_get` and `control_card_update` take the same field. A platform administrator sends `return_to_descriptor: true` with `expected_card_revision` on an administrator-edited descriptor Control Card to hand it back to its descriptor: the edited mark is cleared and the accepted descriptor evidence is marked stale in one Control revision, and the application's next publication (its deployment or reload, an administrator opening the Control, or a user's turn the Hub refuses as not current) seeds the Control from the current descriptor. Optional `accepted_operations` (`{resource: [operation]}`) accepts a changed descriptor for exactly those selected operations; every other changed selected operation stays suspended. Application API edits preserve the explicit selection marker, including when the reviewed selection is empty. An owner's Save of an agent Card keeps held choices outside its Control unless `removed_outside_control` (`{resource: {namespace: [operation]}}`) names them; it is refused with `agent_capability_control_unavailable` (retryable) when the Control cannot be read. |
+| `descriptor_controls_migrate` | POST | operations | Platform administrator only (`platform_admin_required`). Moves a deployment from per-user descriptor Control copies to the one shared Control per agent. The default is a dry run: `shared_controls`, `per_user_copies`, `administrator_edited_copies`, `shared_to_publish` (agents with copies but no shared Control yet), and `copies`, each with `agent`, `owner`, `control_id`, `administrator_edited`, `differs_from_shared`, `bound_agent_cards`, `expired_agent_cards` (of those, the expired ones) and `own_connectors_lost`. An apply (only in the Card-writer process, else `card_writer_process_required`) asks each `shared_to_publish` agent's application to publish its shared Control (the row's `shared_publication` and the `shared_publication_<outcome>` count say how it went; that agent's copies are kept until the next run), and rebinds every unexpired Agent Card still on its owner's copy to an existing shared Control and revokes the copy; an expired Card is left for its owner's next sync, which renews it onto the shared Control; `counts` names `agent_cards_rebound`, `agent_cards_left_expired`, `copies_revoked` and `copies_revoked_with_expired_cards`. Copies are listed, never carried over; a second apply finds nothing. Each dry-run row also carries `changes`, per differing field: `{gains, loses}` for `resource_grants`, `resource_operations` and `named_service_operations`, and `{changed}` (names only) for `properties`. The dry run returns `report_digest`; the apply requires it as `expected_digest` (else `migration_digest_required`, 400). The apply reads the store once, refuses with `migration_state_changed` (409, with the current `report_digest`) and writes nothing when that read's digest differs, and plans every write from that read: each rebind commits at the Agent Card's read revision and reserves the source copy and the shared Control at their read revisions in the same transaction; each revoke commits at the copy's read revision and only while no unexpired Agent Card is bound to it, checked inside the copy's mutation section. A write that does not hold is skipped (`rebind_skipped_changed`, `revoke_skipped_changed`, `revoke_skipped_bound`; the row names `card_changed_since_review`, `source_copy_changed_since_review`, `shared_control_changed_since_review`, `copy_changed_since_review` or `copy_bound_since_review`). Copies of an agent whose shared Control the apply published are kept for the next run (`skipped_shared_published_this_run`). An applied report echoes `reviewed_digest`. Each apply is logged with the administrator, the digest, the outcome and the counts. |
+| `control_cards_list` | GET | operations | Any signed-in user. The Control cards tab: `native` (`{shared, copies}`, the descriptor Controls; `null` unless the viewer is a platform administrator) and `managed` (the other active Control Cards the viewer may read: their own, and for a platform administrator also an application's). Each row has `control_id`, `label`, `issuer_kind`, `issuer_ref`, `holder` (`application`, `you`, `user`), `revision` and `bound_agent_cards`; a shared row adds `unused`, a copy adds `owner`. Never a credential. |
 | `project_person_control_get` | POST | operations | Read one project-held live-person or pending-invitation Control Card. Live coordinates are `project_ref` + `target_subject`; pending coordinates are `project_ref` + `invitation_ref` + deterministic `control_id`. The authenticated actor is authorized by the host-bound `ProjectAuthorizationPort`; payload identity or role claims confer no authority. |
+| `project_person_controls_get` | POST | operations | Read several live people's project Control Cards in one read: `project_ref` + `target_subjects` (at most 200). Each person is authorized and answered exactly as `project_person_control_get` answers that person, in `people[]` in the order asked; the answers share the viewer's authority, each membership, and one read of the active catalog and of each saved catalog version, so a read of one person and of ten makes the same catalog reads and every Card is shown against the same catalog. Nothing is kept after the read. |
 | `project_person_control_create` | POST | operations | Create a deterministic project-held Control Card with an exact initial catalog selection. A live-person request supplies `target_subject`; the lifecycle records the identity edge and creates a My Card with the same selection as the Control Card, which the person may later narrow. A pending request supplies `invitation_ref` and `target_email`; only the normalized email digest is retained, and no person Card or edge exists before binding. Composition is fixed to `and`. Live-person `migration` and `project_creation` origins admit their one-shot My Card seed. |
 | `project_person_control_update` | POST | operations | Replace selected dimensions of one live-person or pending-invitation Control Card under Card and catalog revision preconditions. The authorization decision supplies the exact delegable ceiling. A live target cannot update her own Card; a pending invitation has no target identity. Composition remains fixed to `and`, and every applied change records an immutable field-level audit event. |
 | `project_person_control_revoke` | POST | operations | Revoke one live-person or unbound invitation Control Card under the same exact host decision. Live revocation ends the identity edge and both Cards stop contributing authority. Pending revocation consumes no identity and prevents later binding. |
 | `project_person_control_bind_invitation` | POST | operations | Bind a provider-verified pending invitation to the signed-in person. Exact project, invitation, pending Card id, person, and email-digest evidence are required. A compare-and-swap first consumes the pending Card with durable binding evidence; only the winning claim may create the deterministic live Control Card, the person's initial My Card with the full reviewed selection, and the project identity edge. Exact retries repair person-side writes after a successful claim without resetting later user narrowing. |
+| `project_person_control_bind_project` | POST | operations | W502 repair: bind one existing person's project Control Card under the project's Control Card, which the project host names in its decision (`project.person_control.bind_project`); the request names only `project_ref` and `target_subject`. Idempotent; the answer names this person's `outcome`: `bound`, `already_bound`, or a refusal such as `p_conflict` (bound to another live project Control) or `p_invalid`. |
 | `project_person_my_card_seed` | POST | operations | Replace the selection in an untouched My Card for an existing-person migration or a new-project creator. The authenticated actor must be a project administrator, and the Control Card must carry exactly one immutable `migration` or `project_creation` origin. Connection Hub reconciles the submitted selection with the active catalog, intersects every resource, operation, named-service, and account dimension with the current Control Card, and writes no unrelated Card field. Revision 1 plus a durable seed marker makes the operation one-shot and exactly replayable. Every newly created My Card otherwise begins with its Control Card's selection. |
 | `project_person_github_key_link` | POST | operations | Link the signed-in person's GitHub connection (the `github.app` provider) to their My Card for `project_ref`; `account_id` chooses when more than one is connected. The agents this person owns use it while they attend the project. The link names the account, never a token. Refusals: `github_not_connected` (with the `connect` hint), `github_account_choice_required`, `github_provider_not_configured`. |
 | `project_person_github_key_unlink` | POST | operations | Remove the GitHub link from the person's My Card for `project_ref`. The GitHub connection itself stays. |
 | `project_person_github_key_status` | POST | operations | For `project_ref`: `connection_state` `connected`, `needs_reconnect` or `not_connected`; the login; the refresh expiry; the commit email; and, for the `repositories` given (`owner/name`), per owner whether the App is installed, each repository `covered`, `missing`, `not_installed` or `unknown`, and the `install_url` that fixes a gap. |
 | `project_person_commit_email_set` | POST | operations | Set the commit email on a My Card for `project_ref`; an empty `email` clears it. The person sets their own. A project administrator may set another person's with `target_subject`; the project policy decides as for a Control Card change, and the value records who set it. |
 | `project_operation_authorize` | POST | operations | Evaluate one exact project resource operation for the authenticated session subject against the active catalog, current per-person Control Card, and current My Card. `ok: true` means the evaluation completed; `allowed` is its allow or deny verdict, with named blocking-boundary evidence. Evaluation failures use `ok: false`. Payload identity, Card, revision, and catalog claims confer no authority. |
-|`delegated_access_renew`|POST|operations|Renew a card's credential. `mode: prolong` extends the credential a connected app holds (refresh token, access binding, card expiry) without touching the client; `mode: reissue` (default) issues a fresh token on a manual card, expired or live, retiring the previous one and returning the new one once. Every grant, selection, account binding and policy stays. Optional `ttl_seconds` (default: the card's previous lifetime). Refusals: `delegated_access_revoked`, `delegated_access_credential_expired`, `delegated_access_prolong_unsupported`, `delegated_access_renew_unsupported`.|
-| `delegated_agent_grant_create` | POST | operations | Merge or replace exact authority on a hosted-agent or existing external-client card. A request-bound recovery submission must return the opaque signed `request_approval_ticket`; the server verifies it before atomically adding the exact operation and selecting `once` or `always`. |
+| `project_operations_authorize` | POST | operations | The same evaluation for a list of operations of one person and project, in ONE exchange: the chain and active catalog are resolved once, so the cost does not grow with the number of operations. `data.operations` is `[{operation, required_grants?, request_resource?}]` (at most 2000); `decisions` answers each in order, exactly as `project_operation_authorize` would alone. A malformed or oversized list returns `operation_batch_invalid` (400) before any read. |
+|`delegated_access_renew`|POST|operations|Renew a card's credential. `mode: prolong` extends the credential a connected app holds (refresh token, access binding, card expiry) without touching the client; `mode: reissue` (default) issues a fresh token on a manual card, expired or live, retiring the previous one and returning the new one once. Every grant, selection, account binding and policy stays. Optional `ttl_seconds`, 7 days at most. Without it, `reissue` takes the card's previous lifetime, and `prolong` gives the usual end, which every later renewal moves on. With it, `prolong` ends the access at that time, and no renewal moves it; that needs `connections.card_transactions.enabled`, and without it the call is refused. Refusals: `delegated_access_revoked`, `delegated_access_credential_expired`, `delegated_access_prolong_unsupported`, `delegated_access_chosen_end_unsupported`, `delegated_access_renew_unsupported`.|
+| `delegated_agent_grant_create` | POST | operations | Merge or replace exact authority on a hosted-agent or existing external-client card. On a hosted-agent card, `extras` (a list of `{resource, claims, resource_operations?, named_service_operations?}`) joins further per-resource grants to the request's own in one Card transaction; it is refused with `replace`. A request-bound recovery submission must return the opaque signed `request_approval_ticket`; the server verifies it before atomically adding the exact operation and selecting `once` or `always`. Its `connections.consent.granted` events carry the resulting Card's `granted_account_scope` and no Card id as an account (W1018). |
+| `delegated_invocation_policies_read` | POST | operations | The `once` or `always` policies of up to 50 of the signed-in person's own Cards, named by `access_ids`, as `invocation_policies` by access id. |
 | `delegated_invocation_policy_set` | POST | operations | Set `once` or `always` for one already-granted resource operation, optionally scoped to a selected provider account. |
-| `delegated_access_revoke` | POST | operations | Revoke one automation or OAuth delegated-client grant owned by the current user. Descriptor-managed hosted Agent Cards retain their stable identity and reject this operation; their holder can restore the current Control defaults through `delegated_access_update`. |
+| `delegated_access_revoke` | POST | operations | Revoke one Card owned by the current user. Externally issuer-managed Cards require both `expected_access_id` and positive integer `expected_card_revision`; a replacement before load or durable commit refuses without effects. Issuer request and context remain server-owned. Ordinary unmanaged writes may omit both preconditions. Descriptor-managed hosted Agent Cards retain their stable identity and reject this operation; their holder can restore the current Control defaults through `delegated_access_update`. |
 | `remote_mcp_connectors_list` | GET | operations | List the current user's external MCP connectors and accepted/pending descriptor metadata without secret values. |
 | `remote_mcp_connector_create` | POST | operations | Validate an endpoint, store an optional bearer/header credential server-side, discover tools, and create the first accepted connector revision. |
 | `remote_mcp_connector_start_oauth` | POST | operations | Discover an upstream MCP authorization server, select its advertised client-registration method, create a single-use PKCE transaction, and return the browser authorization URL. |
@@ -139,23 +145,25 @@ All are authenticated (`PlatformAuth`) and visibility-gated by
 > `delegated_to_kdcube_oauth_callback`; non-OAuth providers use
 > `delegated_to_kdcube_connect_credential`.
 
-### Project membership provider
+### Membership authority
 
-Project-person Control Card administration uses the descriptor-owned
-`project_membership` block:
+Project-person Control Card administration asks the descriptor's named
+`membership` authority (W374):
 
 ```yaml
-project_membership:
-  provider:
+authorities:
+  membership:
     bundle_id: problem-board@1-0
     operation: project_membership_resolve
-  administrative_roles: [owner, admin]
+    administrative_roles: [owner, admin]
 ```
 
 Connection Hub calls the named operation through the request-bound local
 bundle bridge with the current platform session and validates its canonical
-membership response. An unconfigured provider returns the named
-`project_membership_resolver_missing` refusal. The Card and identity-edge
+membership response. An unconfigured authority returns the named
+`project_membership_resolver_missing` refusal. The legacy
+`project_membership.provider` block is deprecated: it is still read, but only
+when the descriptor has no `authorities` block. The Card and identity-edge
 lifecycle, provider response contract, and enforcement order are canonical in
 [Delegated Access Cards](../../../../../docs/connection-hub/package/delegated-cards.md#project-held-control-cards-for-people).
 
@@ -175,6 +183,77 @@ identity. Binding consumes the pending Card before it creates person-side
 authority. The pending lifecycle, privacy boundary, full initial My Card, and
 retry rules are owned by
 [Delegated Access Cards](../../../../../docs/connection-hub/package/delegated-cards.md#pending-invitations).
+
+### Externally managed credentialless Card writes
+
+`connections.delegated_credentials.issuer_authorities.<opaque-kind>` selects a
+trusted remote issuer adapter with `bundle_id`, `operation`, `service_id`,
+`peer_proof_secret_ref` and `adapter_id`. Optional `prepare_operation` and
+`finalize_operation` provide server-only actual-candidate context and outcome
+reporting. The host uses its existing bundle-secret provider and authenticated
+public POST bridge, not a browser-supplied proof or forwarded person credential.
+No new secret is provisioned by this configuration parser.
+
+Update/revoke of an externally managed credentialless Card requires the exact
+issuer decision in addition to ordinary Card checks. Missing/invalid authority
+configuration fails closed; an owner or administrator alone cannot bypass it.
+Legacy managed snapshots return `issuer_snapshot_requires_explicit_migration`
+before repair or mutation. Public payloads cannot supply `_issuer_decision`,
+`_issuer_context_ref`, workload identity or a service proof to authorize a write.
+Unconfirmed remote terminal recording is explicit as
+`issuer_outcome_confirmed: false`, including after a successful local commit.
+Caller-recorded revoke preconditions are not issuer decisions. Invalid or
+incomplete pairs return `delegated_access_revoke_precondition_invalid` (400);
+missing managed preconditions or a changed target return a 409 refusal.
+`delegated_card_revision_conflict` with `retryable: false` requires caller
+reconciliation, not a retry against the replacement revision. No cross-owner
+or legacy multi-Card lifecycle authority is added.
+See the [portable issuer contract](../../../../../docs/connection-hub/issuer-managed-writes.md)
+for request binding, expiry, lock-local revalidation and qualification boundaries.
+
+### Protected issuer full snapshots
+
+`issuer_managed_card_snapshots` is POST on the operations route, restricted to
+the actual registered/privileged platform human and runtime tenant/project,
+with CSRF protection. Its body is `{data: {context_ref, request_id, targets}}`;
+the two targets contain exactly `owner_subject`, `access_id`, `issuer_kind`,
+and `issuer_ref`. Extra query fields cannot select an actor, policy or export.
+Context movement while constructing the request-local service refuses.
+The caller must be trusted server orchestration wrapping its request-bound SDK
+call in the public `bind_issuer_snapshot_orchestration()` scope. Direct browser
+and HTTP calls refuse; headers cannot supply this scope. It grants no issuer
+authority, and the calling app must never return the raw result to a browser.
+
+The trusted issuer row must explicitly configure `full_snapshot_operation`.
+The separately signed `issuer-snapshot.v1` protocol rechecks fresh policy before
+and after a fenced raw storage read. Identity-read or write configuration never
+implies this capability. Both complete original authorities and their full
+fingerprints are returned, or neither; credential-shaped material refuses the
+whole pair instead of being redacted. This is an internal orchestration result,
+not a widget/Team listing API. The
+[full-snapshot contract](../../../../../docs/connection-hub/issuer-full-snapshot.md)
+owns the wire, credential-refusal and qualification boundaries.
+
+### Protected exact issuer update
+
+`issuer_managed_card_update` is POST on the operations route, with CSRF and
+actual registered/privileged human/runtime context. The trusted server must
+wrap its existing request-bound SDK call with the public
+`bind_issuer_update_orchestration()` scope; direct HTTP calls refuse. Raw
+updated authority stays inside that server.
+
+The body is `{data: {context_ref, request_id, target, delta}}`. `target` binds
+owner, Card ID, issuer coordinates, exact revision and full original
+fingerprint. `delta` binds one resource's final sorted unique `operations` and
+`grants`; only widening is supported. Every other Card field and all live
+credential handles remain unchanged. The configured write issuer authorizes
+the complete server-built candidate; caller-supplied context is not approval.
+
+Identical mutation-key retry recovers the original durable outcome, never a
+second revision. Changed replay refuses. `202` may mean committed with serving
+or issuer-finalization work pending, not no write. The
+[portable issuer contract](../../../../../docs/connection-hub/issuer-managed-writes.md)
+owns storage visibility, deadline, recovery and qualification boundaries.
 
 ### Public OAuth routes
 
@@ -247,7 +326,7 @@ It is disabled by default.
 
 | Alias | Method | Route | Purpose |
 | --- | --- | --- | --- |
-| `project_agent_github_token_issue` | POST | public | An attending agent's Card bearer, sent in the `X-Connection-Hub-Card-Bearer` header (never `Authorization`, which would make the platform require a Card operation no Card can select), asks for its owner's GitHub token for one `repository` (`owner/name`) of `project_ref`. The route authenticates the live Card for identity only; the owner and the Card come from its verified facts. The project host (`project_membership.provider`) decides attendance, the Card's `project.github.use` and whether the repository is on the project card, answering a question Connection Hub signs with `peer_proof_secret_ref`. Then the owner's My Card link issues the token through the broker. Returns `token`, `expires_at`, `login` and `commit_email`. The audit log line never holds the token. Named refusals include `github_not_linked`, `commit_email_not_set`, `github_reconnect_required`, `project_github_peer_proof_not_configured`, `project_github_board_update_required`, and the host's `not_attending`, `repository_not_on_card`, `card_denies`, `worker_unknown` and `grantor_mismatch`. |
+| `project_agent_github_token_issue` | POST | public | An attending agent's Card bearer, sent in `Authorization` after the deployment publishes and grants the exact `project_agent_github_token_issue` operation, or in the legacy `X-Connection-Hub-Card-Bearer` header, asks for its owner's GitHub token for one `repository` (`owner/name`) of `project_ref`. The route authenticates the live Card for identity only; the owner and the Card come from its verified facts. The project host, the descriptor's `credential_release` authority, decides attendance, the Card's `project.github.use` and whether the repository is on the project card, answering a question Connection Hub signs with `peer_proof_secret_ref`. Then the owner's My Card link issues the token through the broker. Returns `token`, `expires_at`, `login` and `commit_email`. The audit log line never holds the token. Named refusals include `github_not_linked`, `commit_email_not_set`, `github_reconnect_required`, `project_github_peer_proof_not_configured`, `project_github_board_update_required`, and the host's `not_attending`, `repository_not_on_card`, `card_denies`, `worker_unknown` and `grantor_mismatch`. |
 | `delegated_admission` | POST | public | Authenticate the protected service, reject replay, resolve the opaque bearer to its current card, intersect it with the active catalog and optional account scope, then return a bounded allow/deny decision. |
 
 ```http
@@ -383,6 +462,14 @@ Example response:
 
 ## Request payload shapes
 
+### Peer candidate registration
+
+`POST card_candidate_set_register` uses peer admission and a single-use nonce.
+It accepts the exact signed lifecycle plan with its Hub-only attestation, a
+project incarnation, business request ID and deadline. Its authenticated
+reply carries the bounded sealed set reference. Registration defaults to
+disabled. See [Card transactions](../../../../../docs/connection-hub/package/card-transactions.md#sealing-write-candidates-for-a-compact-authority-response).
+
 `delegated_to_kdcube_start_oauth`:
 
 ```json
@@ -401,6 +488,31 @@ Example response:
 ```json
 { "data": { "provider": "slack", "account_id": "<workspace_account_id>" } }
 ```
+
+The authenticated user's account store supplies the provider; the payload's
+`provider` is not authority. Before removing a connected account, the handler
+requires the grant-pruning service to confirm the complete result with
+`ok: true`, an empty `not_pruned` list and consistent `pruned` / `grants` fields.
+An unreadable account, unavailable service, partial pruning, or incomplete
+response returns `ok: false`, `removed: false`,
+`error: account_binding_not_pruned`, `status: 409` and `retryable: true` without
+calling disconnect. An already absent account returns the ordinary not-removed
+result without a destructive call. Successful removals retain
+`bindings_cleared` and `bindings_cleared_grants` when bindings were pruned.
+
+When the provider can be told that the access ends (GitHub), a removal also
+returns `provider_access`: `ended` once the provider confirmed it, or
+`not_confirmed` with `provider_settings_url`, the provider's own page where the
+person ends it, and a `message` for the person. The account is removed in both
+cases.
+
+Pruning may already have narrowed some grants before a refusal. Retry only
+after the reported dependency or pending Card operation is resolved. This
+ordering does not atomically fence a concurrent new binding or account
+replacement, and a later disconnect failure does not undo completed pruning.
+Those cases require the shared prepare/decision/recovery participant boundary.
+Re-approval through **Reconnect**, without disconnecting, keeps existing
+bindings.
 
 `delegated_to_kdcube_connect_credential` (iCloud):
 

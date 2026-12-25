@@ -1,13 +1,16 @@
 from __future__ import annotations
 
+import asyncio
 import json
+import re
+import secrets
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any, Protocol
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from connection_hub.caller.authorization.models import (
     AuthorizationServerMetadata,
@@ -16,10 +19,45 @@ from connection_hub.caller.authorization.models import (
     validate_resource_identifier,
     validate_web_url,
 )
+from connection_hub.caller.authorization import request_records
+from connection_hub.caller.authorization.client_pool import oauth_http_client
+from connection_hub.caller.authorization.sign_in_wait import AWAY_STATUSES, server_away
 from connection_hub.caller.errors import AuthorizationError
 
 MAX_OAUTH_RESPONSE_BYTES = 1024 * 1024
 MAX_OAUTH_ERROR_REASON_CHARS = 512
+
+
+# Every OAuth discovery, metadata and token request carries one random id
+# that the relay logs with any failure, and that a proxy can log with the
+# request, so a client failure can be matched with what the server side saw
+# (W461, 2026-10-02: failing token requests left no proxy line, and nothing
+# joined the two sides). It is random per request and carries no identity.
+REQUEST_ID_HEADER = "X-Request-ID"
+
+
+def _record_probe(
+    request_id: str,
+    started: float,
+    status: int | None,
+    outcome: str,
+    phases: request_records.RequestPhases,
+) -> None:
+    """The MCP endpoint probe's request record; a 401 challenge is its expected answer."""
+
+    request_records.record(
+        request_id=request_id,
+        kind="mcp_probe",
+        method="POST",
+        status=status,
+        outcome=outcome,
+        elapsed_seconds=time.monotonic() - started,
+        phases=phases,
+    )
+
+
+def new_request_id() -> str:
+    return secrets.token_hex(8)
 
 
 def _request_label(failure_code: str) -> str:
@@ -105,6 +143,46 @@ def _token_error_code(body: bytes) -> str:
     return code if isinstance(code, str) and code in OAUTH_TOKEN_ERROR_CODES else ""
 
 
+# W929: the longest token-error description shown. A refused token request whose description was
+# dropped left the operator with only "temporarily_unavailable" for a deterministic server fault.
+MAX_TOKEN_ERROR_DESCRIPTION = 240
+# A run this long of token characters is a code, key or token, not prose.
+_TOKEN_RUN = re.compile(r"[A-Za-z0-9._~+/=-]{16,}")
+
+
+def _token_error_description(body: bytes, submitted: Mapping[str, str] | None) -> str:
+    """The server's ``error_description`` when it is safe to show, or "".
+
+    Safe means printable ASCII, bounded, and containing none of the values this
+    request submitted (a code, verifier, refresh token or client id the server
+    might echo). Anything else stays out of the error and its message.
+    """
+
+    try:
+        payload = json.loads(body)
+    except (UnicodeError, ValueError):
+        return ""
+    description = payload.get("error_description") if isinstance(payload, Mapping) else None
+    if (
+        not isinstance(description, str)
+        or not description.strip()
+        or len(description) > MAX_TOKEN_ERROR_DESCRIPTION
+        or any(not 0x20 <= ord(character) <= 0x7E for character in description)
+    ):
+        return ""
+    if _TOKEN_RUN.search(description):
+        return ""  # an opaque run (a code, key or token) is never server prose
+    haystacks = {description.lower(), unquote(description).lower()}
+    for value in (submitted or {}).values():
+        text = str(value or "").lower()
+        if len(text) < 8:
+            continue
+        windows = {text[start:start + 8] for start in range(len(text) - 7)}
+        if any(window in haystack for window in windows for haystack in haystacks):
+            return ""  # even part of a submitted value, in any case or percent-encoded
+    return description.strip()
+
+
 # The longest wait a server's Retry-After is taken at, so a wrong or hostile
 # value cannot silence a client for days.
 MAX_RETRY_AFTER_SECONDS = 86_400
@@ -155,10 +233,13 @@ def _request_error(
     failure_kind: str = "",
     oauth_error: str = "",
     retry_after_seconds: int | None = None,
+    request_id: str = "",
 ) -> AuthorizationError:
     safe_url = _safe_request_url(endpoint, failure_code=failure_code)
     label = _request_label(failure_code)
     details: dict[str, Any] = {"method": method, "url": safe_url}
+    if request_id:
+        details["request_id"] = request_id
     if status is not None:
         details["status"] = int(status)
     if retry_after_seconds is not None:
@@ -179,6 +260,8 @@ def _request_error(
         if server_reason:
             message += f": {server_reason}"
         message += "."
+    if request_id:
+        message = f"{message[:-1]} (request_id {request_id})."
     error = AuthorizationError(failure_code, message)
     error.status = int(status) if status is not None else None
     error.details = details
@@ -232,33 +315,35 @@ class HttpxOAuthTransport:
             failure_code="oauth_token_request_failed",
         )
 
-    async def _request_json(
+    async def _exchange(
         self,
         method: str,
-        url: str,
+        endpoint: str,
         *,
-        json_payload: Mapping[str, Any] | None = None,
-        form_payload: Mapping[str, str] | None = None,
+        request_id: str,
+        json_payload: Mapping[str, Any] | None,
+        form_payload: Mapping[str, str] | None,
         expected_statuses: set[int],
         failure_code: str,
-    ) -> Mapping[str, Any]:
-        endpoint = validate_web_url(url, code="oauth_endpoint_invalid")
+        phases: request_records.RequestPhases,
+    ) -> tuple[bytearray, int]:
+        """One HTTP exchange: the response body and status, or the classified failure."""
+
         try:
             import httpx2
 
             async with (
-                httpx2.AsyncClient(
-                    timeout=httpx2.Timeout(self._timeout_seconds),
-                    follow_redirects=False,
-                    transport=self._transport,
-                    trust_env=False,
+                oauth_http_client(
+                    transport=self._transport, timeout_seconds=self._timeout_seconds
                 ) as client,
                 client.stream(
                     method,
                     endpoint,
                     json=json_payload,
                     data=form_payload,
-                    headers={"Accept": "application/json"},
+                    headers={"Accept": "application/json", REQUEST_ID_HEADER: request_id},
+                    timeout=httpx2.Timeout(self._timeout_seconds),
+                    extensions={"trace": phases.trace},
                 ) as response,
             ):
                 content_length = response.headers.get("content-length")
@@ -290,6 +375,9 @@ class HttpxOAuthTransport:
                     elif failure_code == "oauth_token_request_failed":
                         oauth_error = _token_error_code(bytes(body))
                         server_reason = oauth_error
+                        description = _token_error_description(bytes(body), form_payload)
+                        if oauth_error and description:
+                            server_reason = f"{oauth_error} ({description})"
                     raise _request_error(
                         failure_code=failure_code,
                         method=method,
@@ -300,6 +388,7 @@ class HttpxOAuthTransport:
                         retry_after_seconds=_retry_after_seconds(
                             response.headers, bytes(body)
                         ),
+                        request_id=request_id,
                     )
         except AuthorizationError:
             raise
@@ -309,7 +398,54 @@ class HttpxOAuthTransport:
                 method=method,
                 endpoint=endpoint,
                 failure_kind=type(exc).__name__,
+                request_id=request_id,
             ) from None
+        return body, response.status_code
+
+    async def _request_json(
+        self,
+        method: str,
+        url: str,
+        *,
+        json_payload: Mapping[str, Any] | None = None,
+        form_payload: Mapping[str, str] | None = None,
+        expected_statuses: set[int],
+        failure_code: str,
+    ) -> Mapping[str, Any]:
+        endpoint = validate_web_url(url, code="oauth_endpoint_invalid")
+        request_id = new_request_id()
+        started = time.monotonic()
+        phases = request_records.RequestPhases(started)
+        status: int | None = None
+        outcome = "ok"
+        try:
+            body, status = await self._exchange(
+                method,
+                endpoint,
+                request_id=request_id,
+                json_payload=json_payload,
+                form_payload=form_payload,
+                expected_statuses=expected_statuses,
+                failure_code=failure_code,
+                phases=phases,
+            )
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        except AuthorizationError as exc:
+            outcome = exc.code
+            status = exc.details.get("status") if isinstance(exc.details, Mapping) else None
+            raise
+        finally:
+            request_records.record(
+                request_id=request_id,
+                kind=request_records.kind_of(failure_code),
+                method=method,
+                status=status if isinstance(status, int) else None,
+                outcome=outcome,
+                elapsed_seconds=time.monotonic() - started,
+                phases=phases,
+            )
         try:
             value = json.loads(bytes(body))
         except (UnicodeError, ValueError):
@@ -355,6 +491,33 @@ def _rate_limited(error: AuthorizationError) -> bool:
     return int(getattr(error, "status", 0) or 0) == 429
 
 
+# A metadata candidate the server says is not there. Only these answers move
+# discovery on to the next candidate as an absence.
+METADATA_ABSENT_STATUSES = frozenset({404, 410})
+
+
+def _metadata_absent(error: AuthorizationError) -> bool:
+    return (
+        error.code == "oauth_metadata_request_failed"
+        and int(getattr(error, "status", 0) or 0) in METADATA_ABSENT_STATUSES
+    )
+
+
+def _metadata_transient(error: AuthorizationError) -> bool:
+    """A metadata request that did not get the server's answer.
+
+    No status (timeout, refused or dropped connection), a request timeout or a
+    server error says nothing about whether the document exists (W461,
+    2026-10-02: a timed-out candidate fell through to the root fallback's 404
+    and was reported as metadata unavailable).
+    """
+
+    if error.code != "oauth_metadata_request_failed":
+        return False
+    status = getattr(error, "status", None)
+    return status is None or int(status) == 408 or int(status) >= 500
+
+
 class OAuthDiscovery:
     def __init__(self, *, transport: OAuthTransport) -> None:
         self._transport = transport
@@ -379,6 +542,7 @@ class OAuthDiscovery:
             expected_resource=expected_resource,
         )
         server_payload: Mapping[str, Any] | None = None
+        away: AuthorizationError | None = None
         for candidate in authorization_server_metadata_urls(
             resource.authorization_server
         ):
@@ -391,7 +555,11 @@ class OAuthDiscovery:
                 # it into "unavailable" would lose the Retry-After it carries.
                 if _rate_limited(exc):
                     raise
+                if away is None and getattr(exc, "status", None) in AWAY_STATUSES:
+                    away = exc
                 continue
+        if server_payload is None and away is not None:
+            raise away   # a server that restarts, not one without metadata
         if server_payload is None:
             raise AuthorizationError(
                 "oauth_server_metadata_unavailable",
@@ -437,19 +605,21 @@ class McpOAuthEndpointDiscovery:
         from mcp.types import LATEST_PROTOCOL_VERSION
 
         target = validate_web_url(endpoint, code="oauth_mcp_endpoint_invalid")
+        request_id = new_request_id()
+        probe_started = time.monotonic()
+        probe_phases = request_records.RequestPhases(probe_started)
         try:
             import httpx2
 
             async with (
-                httpx2.AsyncClient(
-                    timeout=httpx2.Timeout(self._timeout_seconds),
-                    follow_redirects=False,
-                    transport=self._http_transport,
-                    trust_env=False,
+                oauth_http_client(
+                    transport=self._http_transport, timeout_seconds=self._timeout_seconds
                 ) as client,
                 client.stream(
                     "POST",
                     target,
+                    timeout=httpx2.Timeout(self._timeout_seconds),
+                    extensions={"trace": probe_phases.trace},
                     json={
                         "jsonrpc": "2.0",
                         "id": "connection-hub-oauth-discovery",
@@ -467,6 +637,7 @@ class McpOAuthEndpointDiscovery:
                         "Accept": "application/json, text/event-stream",
                         "Content-Type": "application/json",
                         "MCP-Protocol-Version": LATEST_PROTOCOL_VERSION,
+                        REQUEST_ID_HEADER: request_id,
                     },
                 ) as response,
             ):
@@ -488,13 +659,38 @@ class McpOAuthEndpointDiscovery:
                             "oauth_response_too_large",
                             "The MCP endpoint response is too large.",
                         )
-        except AuthorizationError:
+        except AuthorizationError as exc:
+            _record_probe(request_id, probe_started, None, exc.code, probe_phases)
             raise
-        except Exception:  # noqa: BLE001
-            raise AuthorizationError(
+        except asyncio.CancelledError:
+            _record_probe(request_id, probe_started, None, "cancelled", probe_phases)
+            raise
+        except Exception as exc:  # noqa: BLE001
+            _record_probe(request_id, probe_started, None, "oauth_mcp_endpoint_unreachable", probe_phases)
+            # The exception class says whether the endpoint timed out, refused
+            # the connection or dropped it; its text may carry the URL and is
+            # not kept.
+            unreachable = AuthorizationError(
                 "oauth_mcp_endpoint_unreachable",
-                "The MCP endpoint could not be reached for OAuth discovery.",
-            ) from None
+                "The MCP endpoint could not be reached for OAuth discovery "
+                f"({type(exc).__name__}, request_id {request_id}).",
+            )
+            unreachable.details = {
+                "phase": "mcp_probe",
+                "method": "POST",
+                "url": _safe_request_url(target, failure_code=""),
+                "failure_kind": type(exc).__name__,
+                "request_id": request_id,
+            }
+            raise unreachable from None
+        _record_probe(request_id, probe_started, response.status_code, "ok", probe_phases)
+        if response.status_code in AWAY_STATUSES:
+            raise server_away(
+                response.status_code,
+                _retry_after_seconds(response.headers, bytes(body)),
+                {"phase": "mcp_probe", "method": "POST", "url": _safe_request_url(target, failure_code=""),
+                 "request_id": request_id},
+            )
         if response.status_code != 401:
             raise AuthorizationError(
                 "oauth_challenge_not_advertised",
@@ -505,14 +701,24 @@ class McpOAuthEndpointDiscovery:
         challenge_scope = str(extract_scope_from_www_auth(response) or "").strip()
         metadata_url = ""
         resource: ProtectedResourceMetadata | None = None
+        unanswered: AuthorizationError | None = None
         for candidate in build_protected_resource_metadata_discovery_urls(
             challenge_metadata,
             target,
         ):
             try:
                 payload = await self._transport.get_json(candidate)
-            except AuthorizationError:
-                continue
+            except AuthorizationError as exc:
+                if _metadata_absent(exc):
+                    continue
+                if _metadata_transient(exc):
+                    # The next candidate may still answer; if none does, this
+                    # failure is what discovery reports.
+                    unanswered = unanswered or exc
+                    continue
+                # A rate limit, a refusal (401, 403, other 4xx) or a malformed
+                # document is the answer: it is not an absence to skip past.
+                raise
             published_resource = validate_resource_identifier(payload.get("resource"))
             requested_resource = resource_url_from_server_url(target)
             if not check_resource_allowed(
@@ -533,6 +739,8 @@ class McpOAuthEndpointDiscovery:
             )
             break
         if resource is None:
+            if unanswered is not None:
+                raise unanswered
             raise AuthorizationError(
                 "oauth_resource_metadata_unavailable",
                 "The MCP protected-resource metadata is unavailable.",

@@ -30,15 +30,57 @@ class _Request:
         self.base_url = f"{scheme}://{netloc}/"
 
 
-def test_forwarded_proto_and_host_win_over_every_other_source():
+_FORWARDED_HOST_HEADERS = [
+    {"x-forwarded-host": "evil.example"},
+    {"forwarded": "host=evil.example"},
+    {"forwarded": "proto=https;host=evil.example", "x-forwarded-host": "evil.example"},
+    {"forwarded": 'for=198.51.100.7;host="evil.example:443";proto=https'},
+]
+
+
+@pytest.mark.parametrize("forged", _FORWARDED_HOST_HEADERS)
+def test_a_forwarded_host_never_chooses_the_origin(forged):
+    """Any client can send Forwarded or X-Forwarded-Host. The deployment's proxy
+    sets Host to the host the viewer used, so only Host names this deployment."""
     origin = request_origin(
-        _Request({"host": "chat-proc:8010", "x-forwarded-proto": "http",
-                  "forwarded": "proto=https;host=demo.kdcube.tech"})
+        _Request({"host": "demo.kdcube.tech", "x-forwarded-proto": "https", **forged})
     )
     assert origin == "https://demo.kdcube.tech"
 
 
-def test_x_forwarded_proto_is_taken_when_there_is_no_forwarded_header():
+def test_a_forwarded_host_is_not_read_even_when_host_is_internal():
+    """A proxy that left Host as its upstream name must configure a public origin;
+    a forwarded host is still never taken for it."""
+    origin = request_origin(
+        _Request({"host": "chat-proc:8010", "x-forwarded-host": "demo.kdcube.tech"})
+    )
+    assert origin == "http://chat-proc:8010"
+
+
+def test_a_forwarded_proto_does_not_override_x_forwarded_proto():
+    origin = request_origin(
+        _Request({"host": "localhost:8020", "x-forwarded-proto": "http",
+                  "forwarded": "proto=https"})
+    )
+    assert origin == "http://localhost:8020"
+
+
+@pytest.mark.parametrize(
+    "proto",
+    ["https://evil.example/#", "javascript:alert(1)//", "https evil.example", "ftp"],
+)
+def test_a_crafted_forwarded_proto_cannot_name_a_host(proto):
+    """The scheme sits before "://", so a scheme taken verbatim would choose the
+    host after all; only http and https survive."""
+    assert request_origin(
+        _Request({"host": "demo.kdcube.tech", "x-forwarded-proto": proto})
+    ) == "https://demo.kdcube.tech"
+    assert request_origin(
+        _Request({"host": "localhost:8020", "x-forwarded-proto": proto})
+    ) == "http://localhost:8020"
+
+
+def test_x_forwarded_proto_is_taken():
     assert request_origin(
         _Request({"host": "wildcat.ngrok-free.dev", "x-forwarded-proto": "https"})
     ) == "https://wildcat.ngrok-free.dev"

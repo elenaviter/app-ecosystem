@@ -56,18 +56,6 @@ def connection_hub_bundle_id(entrypoint: Any, *, default: str = DEFAULT_CONNECTI
     return _str(default) or DEFAULT_CONNECTION_HUB_BUNDLE_ID
 
 
-def _forwarded_parts(raw: Any) -> dict[str, str]:
-    """First element of an RFC 7239 ``Forwarded`` header, as key/value pairs."""
-    out: dict[str, str] = {}
-    for item in _str(raw).split(",", 1)[0].split(";"):
-        key, _, value = item.partition("=")
-        key = key.strip().lower()
-        value = value.strip().strip('"')
-        if key and value:
-            out[key] = value
-    return out
-
-
 def _first_header_value(raw: Any) -> str:
     return _str(raw).split(",", 1)[0].strip()
 
@@ -103,29 +91,28 @@ def public_proto(proto: Any, host: Any) -> str:
 def request_origin(request: Any) -> str:
     """Public origin for links and callbacks returned to a browser.
 
-    Scheme provenance in descending order of authority: RFC 7239 ``Forwarded``,
-    then ``X-Forwarded-Proto`` (what the deployment's proxy sets under its
-    declared ``proxy.forwarded_proto.source`` policy), then the scheme the
-    request actually arrived on. Never a constant: a deployment reached over
-    plain http must not be told it is https, or every callback and RP origin it
-    mints is unreachable.
+    The host is the request's own ``Host`` header (else the URL it arrived on).
+    ``Forwarded`` and ``X-Forwarded-Host`` are never read: any client can send
+    them, and a deployment's proxy sets ``Host`` to the host the viewer used,
+    so a forwarded host can only ever be the client's choice. The scheme is
+    ``X-Forwarded-Proto`` (what the deployment's proxy sets under its declared
+    ``proxy.forwarded_proto.source`` policy), else the scheme the request
+    arrived on; ``public_proto`` keeps it to ``http`` or ``https``. Never a
+    constant: a deployment reached over plain http must not be told it is
+    https, or every callback and RP origin it mints is unreachable.
     """
 
     if request is None:
         return ""
     try:
         headers = request.headers
-        forwarded = _forwarded_parts(headers.get("forwarded"))
         proto = (
-            forwarded.get("proto")
-            or _first_header_value(headers.get("x-forwarded-proto"))
+            _first_header_value(headers.get("x-forwarded-proto"))
             or _str(getattr(getattr(request, "url", None), "scheme", ""))
             or "http"
         )
         host = (
-            forwarded.get("host")
-            or _first_header_value(headers.get("x-forwarded-host"))
-            or _first_header_value(headers.get("host"))
+            _first_header_value(headers.get("host"))
             or _str(getattr(getattr(request, "url", None), "netloc", ""))
         )
         if host:

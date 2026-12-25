@@ -1,5 +1,5 @@
 import { createAsyncThunk, createSlice, type PayloadAction } from '@reduxjs/toolkit';
-import { getOp, postOp } from '../../api/client';
+import { getOp, postOp, postReadOp } from '../../api/client';
 import type {
   ConnectionEdge,
   ConnectionEdgeChallengeResult,
@@ -12,6 +12,8 @@ export interface IdentityState {
   edges: ConnectionEdge[];
   telegramChallenge: ConnectionEdgeChallengeResult | null;
   loading: boolean;
+  /** W3046: the list was read at least once; until then an empty ``edges`` says nothing. */
+  read: boolean;
   busy: boolean;
   error: string;
 }
@@ -21,6 +23,7 @@ const initialState: IdentityState = {
   edges: [],
   telegramChallenge: null,
   loading: true,
+  read: false,
   busy: false,
   error: '',
 };
@@ -136,7 +139,7 @@ export const loadTelegramLinkChallengeStatus = createAsyncThunk<
   'identity/loadTelegramChallengeStatus',
   async (challengeId, { rejectWithValue }) => {
     try {
-      const res = await postOp<ConnectionEdgeChallengeResult>('connection_edge_challenge_status', {
+      const res = await postReadOp<ConnectionEdgeChallengeResult>('connection_edge_challenge_status', {
         challenge_id: challengeId,
       });
       if (res && res.ok === false) {
@@ -164,6 +167,7 @@ const identitySlice = createSlice({
     builder
       .addCase(loadConnectionEdges.fulfilled, (state, action: PayloadAction<ConnectionEdgesResult>) => {
         state.loading = false;
+        state.read = true;
         state.platformUserId = action.payload.platform_user_id || '';
         state.edges = Array.isArray(action.payload.edges) ? action.payload.edges : [];
       })

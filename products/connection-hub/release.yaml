@@ -1,8 +1,19 @@
 product:
   id: connection-hub
-  ref: "2026.09.29.1142"
+  ref: "2026.12.23.0445"
   description: |
-    Allow Problem Board workers to wait through slow initial Data Bus namespace admission, so Card verification can finish and returning sessions can reconnect and publish their current provider account.
+    connection-hub 2026.12.23.0445 follows 2026.12.20.1945. The source is App Ecosystem `91facaae`, the commit it was tested on. app-foundation and service-foundation stay at 2026.12.20.1340: their code is unchanged since then.
+
+    What changed since 2026.12.20.1945 (source `2d4e5a7c`):
+    - connection-hub: A person can consent once to agents that a project starts, within the limits the consent names, and the project's host reads which consents are in force (#1605, #1610, #1611, #1617).
+    - connection-hub: The consent page for these agents explains its fields, and its number says what it counts and which agents hold the places (#1615, #1616).
+    - connection-hub: A launch consent survives a catalog change that only alters wording (#1612).
+    - connection-hub: A renewed key is not announced as a changed Card, so connections do not ask again for nothing (#1614, #1618).
+    - connection-hub: A Card whose new version is still taking effect gives a temporary refusal that a caller may try again (#1619).
+    - connection-hub: A failed catalog replacement leaves no previous catalog serving (#1607).
+    - connection-hub: A platform session is accepted for lifecycle actions under any of the platform's authority ids (#1609).
+    - connection-hub: A sign-in provider button keeps the account chooser (#1613).
+
   documentation: docs/connection-hub
 
 components:
@@ -14,16 +25,16 @@ components:
     distribution: connection-hub
     import_name: connection_hub
     path: products/connection-hub/packages/connection-hub
-    version: "2026.09.29.1142"
+    version: "2026.12.23.0445"
     version_source: products/connection-hub/packages/connection-hub/pyproject.toml
     workflow: .github/workflows/publish-python-package.yml
   cli_package:
     distribution: connection-hub-cli
     import_name: connection_hub_cli
     path: products/connection-hub/packages/connection-hub-cli
-    version: "2026.09.29.1142"
+    version: "2026.10.25.0200"
     version_source: products/connection-hub/packages/connection-hub-cli/pyproject.toml
     workflow: .github/workflows/publish-python-package.yml
 
 config:
-  version: "2026.09.29.1142"
+  version: "2026.12.23.0445"

@@ -49,9 +49,19 @@ test('only an explicit false leaves an operation off a person\'s Card', () => {
   assert.equal(offeredOnPersonCard({ person_card: false }), false)
 })
 
-test('a person\'s Control Card is offered every operation except the role-only ones', () => {
+// W560 + W739: the role-only outer operations stay in the row (so Save keeps them exactly as held) and are
+// managed: shown disabled as "Set by the application", never hidden (operator, 2026-10-11: "we still show
+// this (simply disabled)", "ie.. we must"). Named-service tools keep the W360 narrowing for Save.
+test('a person\'s Control Card keeps every outer operation; the role-only ones are managed and shown', () => {
   const offered = resourceForPersonCard(ROW)
-  assert.deepEqual(offered.operations.map((op) => op.name), ['review.assign', 'plan.item.create', 'project.plan.index'])
+  assert.deepEqual(offered.operations.map((op) => op.name), ROW.operations.map((op) => op.name))
+  assert.deepEqual(offered.operations.filter((op) => op.managed).map((op) => op.name).sort(),
+    ['project.coordinator.hand_over', 'project.people.invite'])
+  assert.deepEqual(offered.operations.filter((op) => op.hidden).map((op) => op.name), [])
+  assert.deepEqual(offered.operations.filter((op) => op.person_undecided).map((op) => op.name).sort(),
+    ['project.coordinator.hand_over', 'project.people.invite'])
+  assert.deepEqual(offered.operations.filter((op) => !op.managed).map((op) => op.name),
+    ['review.assign', 'plan.item.create', 'project.plan.index'])
   const tools = offered.named_services[0].tools
   assert.deepEqual(Object.keys(tools), ['get', 'action'], 'a tool with no offered operation, or marked itself, is not offered')
   assert.deepEqual(Object.keys(tools.action.operations), ['object.action.review.assign'])

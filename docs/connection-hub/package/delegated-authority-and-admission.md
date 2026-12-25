@@ -4,8 +4,8 @@ title: "Delegated Authority And Admission"
 summary: "Delegated-card and invocation-policy decisions across transport-neutral service operations, managed REST/MCP surfaces, direct Data Bus admission, external services, connected-account claims, and relayed provider invocation."
 status: current
 tags: ["arch", "security", "admission", "connection-hub", "delegated-access", "mcp", "rest", "named-services", "data-bus"]
-keywords: ["delegated authority", "managed surface guard", "delegated access card", "access_id", "active catalog", "resource grants", "resource operations", "application operations", "delegated role", "canonical service operation", "MCP tool grants", "connected account claims", "NamedServiceAdmission", "Data Bus relay"]
-updated_at: 2026-09-23
+keywords: ["delegated authority", "managed surface guard", "delegated access card", "access_id", "active catalog", "resource grants", "resource operations", "application operations", "delegated role", "canonical service operation", "MCP tool grants", "connected account claims", "NamedServiceAdmission", "Data Bus relay", "what a check reads", "CheckedCard", "named operations"]
+updated_at: 2026-12-20
 see_also:
   - ../connection-hub-architecture.md
   - ./delegated-cards.md
@@ -176,6 +176,52 @@ Card reuse, ordinary edits, and Control Card seeding. Without the marker, the
 application-operation gate retains the pre-policy behavior; after the user
 reviews the Application APIs section, even an empty selection is authoritative.
 
+At each KDCube invocation boundary, the chosen Card role is also bounded by a
+typed cast to the target platform identity's current native roles. The host
+reads the native bundle-session user record, never a derived delegated session;
+unwired providers/missing identities are unresolved 403 and store outages are
+503. Consent snapshots, scope-resolver payloads and refresh records are not
+role or billing proof. Source provenance, freshness, legacy handling and the
+consumer contract are defined in
+[Delegation Edges](https://github.com/kdcube/kdcube/blob/main/app/ai-app/docs/sdk/solutions/connections/delegated-credentials/delegation-edges-README.md#runtime-use).
+
+### What One Check Reads
+
+Every check reads current state, and only the part that decides:
+
+```text
+ guard                                    Redis
+ ─────                                    ─────
+ Card id, operation ── one script ──────► the Card and every Control above it,
+                    ◄── the deciding part ─ read in one moment
+ resource ───────────────────────────────► an index of the active catalog
+                    ◄── the rows that can answer for this resource
+ intersect ──► allow or deny              nothing is kept for the next check
+```
+
+| What | A check gets | The whole is for |
+| --- | --- | --- |
+| A Card and its Controls | a `CheckedCard`: everything but what the owner accepted for each tool | saves, the settings and consent pages, drift |
+| The Card's operations | only the named ones, when the check names them (`resolve_live_grant_for`) | checks that depend on their number or on named services |
+| The active catalog | the rows that can answer for the resource (`resolve_for_check`) | the pages that list what exists |
+
+- **No Card, answer or catalog stays in memory between two checks.** A guard
+  that kept one would allow something that was withdrawn meanwhile. This also
+  holds for what a check for another request read a moment ago.
+- **A part says that it is a part.** Reading what was not fetched raises an
+  error, such as `CheckedCardIncomplete` or `OperationNotAsked`. It never looks
+  like an empty list or a "no".
+- **A host may ask in two steps.** A transport that decides on no operation, such
+  as a socket's admission, asks only whether the Card is valid and what it
+  grants on the resource. The operation is decided where it runs, with a new
+  read.
+- **Hearing of a change is not a check.** Connection Hub announces a changed
+  Card or Control, and a host can ask about many Cards at once
+  (`card_states`). Both only say that asking again is worth it.
+
+The record behind this, its two packed parts and what an earlier version does
+with it, is in [Durable record and live cache](./delegated-cards.md#durable-record-and-live-cache).
+
 ## Direct Card Admission To Data Bus
 
 A client that already holds a delegated Card can present that bearer directly
@@ -284,7 +330,14 @@ hosted agent's chat can open the focused card and submit only that operation;
 an external OAuth/MCP client receives the same focused Connection Hub route.
 Grant completion emits a passive `connections.consent.granted` event only for
 the matching caller, resource, and operation. Approval does not replay the
-refused call.
+refused call. When the linked Control Card is what excludes the operation (an
+administrator narrowing or the descriptor), the evidence names the Control as
+the blocker with `recovery.request_user_consent: false`, and no consent block is
+added: no user consent can lift a Control limit. The native grant state and the
+managed MCP door attribute the refusal the same way. A missing claim is treated
+alike: the credential carries only the effective claims, so the per-agent grant
+denial consults the request's live composition and, when the Control excludes
+the claim, returns the Control-blocked evidence instead of a consent block.
 
 Conversation MCP demonstrates a plain managed operation with no connected
 provider account. Its `conversations_export` tool requires
@@ -330,6 +383,11 @@ guarded request-local snapshot         delegated selector           application 
 ```
 
 ## Reusing This System For Another Service
+
+The admission service registry also gates one non-delegated read, the
+service-only [identity provider-subject lookup](../identity-provider-subject-lookup.md)
+(W609). It has its own token-less signature, so a delegated-admission proof
+never verifies there.
 
 An app author can use the same delegated-authority system for a plain managed
 REST or MCP surface:

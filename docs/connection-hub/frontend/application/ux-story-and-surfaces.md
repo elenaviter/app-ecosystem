@@ -87,16 +87,65 @@ read every card.
   service catalog before the editor appears, so descriptor changes and drift
   review match the standalone page. A refused save stays in the editor and its
   reason appears beside the pinned actions.
+- **A change the project must make is refused, not conflicted.** While Card
+  transactions are on, a save or revoke of a Card that only its project's
+  transaction may change (a project Control Card, a Card bound under a
+  Control) answers `card_transactions_direct_write_refused`, never retryable:
+  status 409 with a message from the writer's own guard, or status 403 with no
+  message from the shared persist check (see
+  [Card transactions](../../package/card-transactions.md), activation
+  condition 9). The editor keys on the error code, not the status. It shows the
+  server's message when there is one, otherwise a readable fallback, and keeps
+  the Card, its focus, the credential banner and the unsaved draft. It clears
+  the busy state and never treats the answer as a revision conflict to
+  reconcile, nor retries the write.
 - **A selection route owns its service hierarchy.** The `remote_mcp_proxy`
   transport route appears as **My MCP connectors**. Selecting it exposes the
   owner's configured MCP servers directly beneath it, and each server row
-  owns its exact tools and permissions. The hierarchy explains reachability;
-  the saved card keeps the route and every selected server as separate
-  authority rows.
+  owns its exact tools and permissions. The hierarchy explains reachability.
+  What the save stores depends on the card kind: a connected app or client
+  card keeps the route and every selected server as separate authority rows,
+  because its caller enters through the route; a hosted Agent Card and an
+  application's descriptor Control never submit the route, which is the
+  discovery container its resource family contributes (see
+  [Two classes of authority](../../package/delegated-cards.md#two-classes-of-authority)).
+- **A Card's personal MCP servers change only by its owner.** The Hub refuses
+  a non-owner's addition or change of a connector on any Save and allows
+  removing one whole (`owner_only_connectors.py`). So for a viewer whose
+  platform user id is not exactly the Card's `grantor_subject` (no alias is
+  folded; an unknown viewer counts as not the owner), each connector row's
+  grants, tools, "Accept update" and invocation choices are disabled. The
+  row's **Remove** stays, and neither offer picker offers a connector. One
+  line, "Only the Card's owner changes these.", is shown once for the
+  servers as a family (operator, 2026-10-22: "once under the list because
+  these custom services are a \"family of services\" that can be only edited
+  by the owner because they are namely per owner"): under the route section
+  that lists them, or, when another person's server is not in the viewer's
+  own catalog and so shows as a top-level row, once at the end of the
+  resource list. Never per row. The owner's own editor is
+  unchanged. A connector is recognised by the Hub's own id namespace,
+  `urn:connection-hub:remote-mcp:`. The editor only shows this rule; the Hub
+  enforces it on every Save whatever the editor sends.
 - **A permission appears only where it decides something.** The service
   permissions required by an operation live in the row's tooltip. The row
   names them only when the card does not carry one ("needs canvas:read"),
   because then the person has to act.
+- **A person's Card edits only what the person decides, and shows the rest
+  disabled.** An application marks an operation `person_card: false` when it
+  decides that operation for a person by role, not by the Card. With a
+  non-empty `person_card_operations` declaration, every operation outside it
+  is undecided too. A person's Control Card and My Card show every undecided
+  operation, outer and named-service alike, disabled, "Set by the application";
+  none is hidden (operator, 2026-10-11: "we still show this (simply disabled)",
+  "ie.. we must"). Its tick says whether it is in effect for the person: an
+  operation in the application's `person_member_operations` declaration (held
+  by every member, such as a membership read) is ticked, any other undecided
+  one is not (operator, 2026-10-11: "read is not ticked btw"); without that
+  declaration the tick shows what the Card holds. Showing never edits
+  authority: Save keeps an undecided operation, and the grants it needs,
+  exactly as the Card holds them, and never adds one the Card does not hold.
+  A My Card without a declaration shows its named services as before. Agent
+  Cards show the whole catalog.
 - **Every dense level is a disclosure.** Each card resource is a bounded,
   collapsible section. Service permissions, tools, service actions, and
   connected-account permissions have their own summaries and selected counts,
@@ -234,3 +283,7 @@ Still open:
   closed by default, All / None per namespace, door tokens as tooltip.
 - `src/styles.css`, the block "Folded chip rows, claim groups, compact
   operations".
+- `src/features/delegatedAccess/delegatedAccessSlice.ts`: the update and
+  revoke thunks reject `card_transactions_direct_write_refused` before the
+  generic 409 reconciliation, with tests in
+  `tests/card-transaction-refusal.test.mjs`.
