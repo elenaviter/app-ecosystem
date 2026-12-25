@@ -213,7 +213,8 @@ bundles:
         # access here. While this list is empty no server is lent at all.
         own_hosts: []
         # The projects this counts for at all, by their exact references.
-        # While this list is empty it counts for none.
+        # While this list is empty it counts for none. Each must be listed under
+        # `project_accounts.projects` too: an agent's owner has one switch for both.
         projects: []
       # Accounts a project may use: an owner or admin of a project lets its
       # agents use an account of their own. The application is asked at each

@@ -48,7 +48,8 @@ person's sign-in isn't passed on. That stops a server that repeats what it was s
 ## When it ends
 
 As with accounts, and also when the person removes the server or signs in to it anew. Its use in every project ends
-before the server is removed; if that fails, the server stays.
+before the server is removed; if that fails, the server stays. A server that can't be found at a call is only refused:
+its record may be away for a moment.
 
 ## Operations
 
@@ -76,3 +77,6 @@ connections:
     own_hosts: []   # the host names this deployment answers at, each with all below it; empty: no server is lent
     projects: []    # the projects this counts for, by their exact references; empty: none
 ```
+
+A project counts here only when `project_accounts` is on and lists it too: an agent's owner takes it out of both with one
+switch, and that switch is shown only there.

@@ -329,7 +329,7 @@ def test_a_change_after_the_list_is_refused_with_its_reason_and_written_down(wor
     go(body())
 
 
-def test_a_server_the_lender_removed_or_signed_in_to_anew_ends_the_loan(world):
+def test_a_new_sign_in_at_the_server_ends_the_loan(world):
     async def body():
         loan = await world.lend()
         await world.servers.replace_credential(
@@ -337,10 +337,24 @@ def test_a_server_the_lender_removed_or_signed_in_to_anew_ends_the_loan(world):
             expected_revision=(await world.servers.get(owner_subject="ana", connector_id=world.connector.connector_id)).revision,
             credential_mode=AUTH_BEARER, credential_value="another-sign-in-0002")
         assert (await world.listed())[1] == {} and loan["ended_at"]
-        second = await world.lend(await world.add("https://second.example/mcp"))
-        await world.servers.delete(owner_subject="ana", connector_id=world.connector.connector_id,
-                                   expected_revision=world.connector.revision)
-        assert (await world.listed())[1] == {} and second["ended_at"]
+    go(body())
+
+
+def test_a_record_that_is_away_for_a_moment_ends_nothing(world):
+    async def body():
+        loan = await world.lend(names=("search",))
+        tool = (await world.listed())[1]["search"]
+        there = world.servers._store.read_current_connector
+
+        async def away(**_):
+            return None
+        world.servers._store.read_current_connector = away
+        assert (await world.listed())[1] == {}
+        with pytest.raises(accounts_use.ProjectAccountRefused) as refused:
+            await world.door().server(loan)
+        assert refused.value.retryable and not loan["ended_at"]
+        world.servers._store.read_current_connector = there
+        assert not (await world.call(tool)).is_error and not loan["ended_at"]
     go(body())
 
 
@@ -508,8 +522,13 @@ def test_the_settings_are_off_and_empty_unless_written_exactly():
     for raw in ({}, {"project_servers": None}, {"project_servers": {"enabled": "true", "projects": LIBRARY, "own_hosts": "hub.example"}}):
         config = read(raw)
         assert not config.enabled and not config.own_hosts and not config.counts_for(LIBRARY)
-    config = read({"project_servers": {"enabled": True, "projects": [LIBRARY], "own_hosts": [" Hub.Example. "]}})
-    assert config.own_hosts == {"hub.example"} and config.counts_for(LIBRARY) and not config.counts_for(CHOIR)
+    servers = {"enabled": True, "projects": [LIBRARY, CHOIR], "own_hosts": [" Hub.Example. "]}
+    config = read({"project_servers": servers, "project_accounts": {"enabled": True, "projects": [LIBRARY]}})
+    assert config.own_hosts == {"hub.example"} and config.counts_for(LIBRARY)
+    # listed for servers alone: the owners of the agents there would have no switch to take them out
+    assert not config.counts_for(CHOIR)
+    for accounts in ({}, {"project_accounts": {"enabled": False, "projects": [LIBRARY]}}):
+        assert not read({"project_servers": servers, **accounts}).counts_for(LIBRARY)
 
 
 D1, D2 = "1" * 64, "2" * 64

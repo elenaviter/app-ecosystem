@@ -23,6 +23,7 @@ from connection_hub.remote_mcp.models import CONNECTOR_ACTIVE
 
 from .project_account_loan import END_ADMIN, END_LENDER, ProjectAccountLoanError
 from .project_account_use import ProjectAccountRefused
+from .project_accounts import ProjectAccountsConfig
 from .project_server_loan import PostgresProjectServerLoans, checked_tools, incarnation_of
 from .project_server_use import ServerRule, sign_in_in
 
@@ -39,6 +40,8 @@ class ProjectServersConfig:
     projects: frozenset[str]   # the projects this counts for at all, by their exact names
 
     def counts_for(self, project_ref: str) -> bool:
+        """``projects`` are those named for servers and for accounts: an agent's owner takes it out of both with one switch,
+        and that switch is shown only where a project may use accounts."""
         return self.enabled and project_ref in self.projects
 
     @classmethod
@@ -50,7 +53,8 @@ class ProjectServersConfig:
                  if isinstance(host, str)]
         named = raw.get("projects")
         projects = [one for one in (named if isinstance(named, (list, tuple)) else ()) if isinstance(one, str) and one]
-        return cls(raw.get("enabled") is True, frozenset(filter(None, hosts)), frozenset(projects))
+        accounts = ProjectAccountsConfig.read(connections)
+        return cls(raw.get("enabled") is True, frozenset(filter(None, hosts)), frozenset(filter(accounts.counts_for, projects)))
 
 
 def questions_of(application: str) -> str:
