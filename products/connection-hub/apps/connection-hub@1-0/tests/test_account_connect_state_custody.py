@@ -8,6 +8,7 @@ accumulated and were billed monthly.
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -186,10 +187,8 @@ class _Operations:
         )
         return {"ok": True, "state": created["state"]}
 
-    async def complete_oauth(self, *, code, state, callback_url, state_store, state_secret, client_secret_resolver, refresh_lock):
-        from connection_hub.delegated_to_kdcube.oauth import consume_oauth_state
-
-        payload = await consume_oauth_state(state_store, state=state, secret=state_secret)
+    async def complete_oauth(self, *, consumed_state, **_kwargs):
+        payload = consumed_state
         return {"provider_id": payload["provider_id"], "connector_app_id": payload["connector_app_id"], "account": {"account_id": "acc-1"}}
 
 
@@ -264,47 +263,55 @@ async def test_a_missing_state_secret_is_coded_at_start_and_at_callback(routes, 
     _assert_coded_page(await _callback(module, entrypoint, started["state"]), module.ACCOUNT_CONNECT_STATE_UNAVAILABLE)
 
 
-def _signed(exp_offset: int, *, secret: str = "account-connect-state-secret") -> str:
-    import time as _time
-
+def _readable(exp_offset: int, *, secret: str = "account-connect-state-secret") -> str:
+    """A state in the form issued before: its context readable, under a signature."""
     from connection_hub.delegated_to_kdcube.oauth import sign_state
 
     return sign_state(
-        {"v": 1, "user_id": "u1", "provider_id": "google", "connector_app_id": "google-app", "nonce": "n", "exp": int(_time.time()) + exp_offset},
+        {"v": 1, "user_id": "u1", "provider_id": "google", "connector_app_id": "google-app", "nonce": "n", "exp": int(time.time()) + exp_offset},
         secret,
     )
 
 
 @pytest.mark.asyncio
-async def test_an_authentic_expired_state_is_classified_after_verification(routes):
-    module, entrypoint, _redis = routes
-    _assert_coded_page(await _callback(module, entrypoint, _signed(-5)), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
-
-
-@pytest.mark.asyncio
-async def test_an_inauthentic_state_is_refused_even_when_its_payload_says_expired(routes):
-    module, entrypoint, _redis = routes
-    forged_expired = _signed(-5, secret="someone-else")
-    forged_live = _signed(600, secret="someone-else")
-    for state in (forged_expired, forged_live, "not-a-state"):
-        _assert_coded_page(await _callback(module, entrypoint, state), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
-
-
-@pytest.mark.asyncio
-async def test_a_state_expiring_during_the_exchange_is_classified_from_the_verified_payload(routes, monkeypatch):
-    """The package's own verification runs after ours; a state that crosses
-    its expiry in between reaches the same coded outcome."""
-    import time as _time
-
+async def test_an_authentic_expired_state_is_an_unavailable_attempt(routes, monkeypatch):
     module, entrypoint, _redis = routes
     started = await _start(module, entrypoint)
-    real_time = _time.time
+    real_time = time.time
+    monkeypatch.setattr("connection_hub.delegated_to_kdcube.oauth.time.time", lambda: real_time() + 3600)
+    _assert_coded_page(await _callback(module, entrypoint, started["state"]), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
+
+
+@pytest.mark.asyncio
+async def test_a_forged_or_readable_state_is_refused_and_uses_nothing_up(routes):
+    module, entrypoint, redis = routes
+    started = await _start(module, entrypoint)
+    kept = dict(redis.values)
+    nonce = started["state"].rsplit(".", 1)[0]
+    for state in (
+        f"{nonce}.{'0' * 64}",
+        f"{nonce}.\u00e9",
+        _readable(600),
+        _readable(600, secret="someone-else"),
+        "not-a-state",
+    ):
+        _assert_coded_page(await _callback(module, entrypoint, state), module.ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE)
+    assert redis.values == kept
+    assert "Connection complete" in await _callback(module, entrypoint, started["state"])
+
+
+@pytest.mark.asyncio
+async def test_a_state_expiring_during_the_exchange_is_classified_from_the_consumed_context(routes, monkeypatch):
+    """A state that crosses its expiry while the provider answers reaches the
+    same coded outcome when that exchange then fails."""
+    module, entrypoint, _redis = routes
+    started = await _start(module, entrypoint)
+    real_time = time.time
 
     class _LateOperations(_Operations):
         async def complete_oauth(self, **kwargs):
             monkeypatch.setattr(module.time, "time", lambda: real_time() + 3600)
-            monkeypatch.setattr("connection_hub.delegated_to_kdcube.oauth.time.time", lambda: real_time() + 3600)
-            return await super().complete_oauth(**kwargs)
+            raise RuntimeError("the provider refused a late code")
 
     monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _LateOperations())
 

@@ -229,12 +229,11 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube
     RedisOAuthStateStore,
     DelegatedToKdcubeStore,
     operations_for_user,
-    peek_state_payload,
     delegated_to_kdcube_config,
     state_digest,
 )
 import connection_hub.delegated_to_kdcube.providers  # noqa: F401
-from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore, sign_state
+from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore, consume_oauth_state
 from connection_hub.one_time_state import OneTimeStateError
 from connection_hub.delegated_to_kdcube.refresh_lock import RedisRefreshLock
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
@@ -2522,31 +2521,22 @@ def _account_connect_attempt_unavailable(state: str, *, why: str) -> OneTimeStat
     return OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON)
 
 
-def _verified_account_connect_state(state: str, secret: str) -> dict[str, Any]:
-    """The callback state's payload, authenticated first, then checked for expiry.
+async def _consumed_account_connect_state(
+    state_store: OAuthStateStore, state: str, secret: str
+) -> dict[str, Any]:
+    """The connection context behind the callback state, consumed once.
 
-    Authenticity uses the package's own signer over the decoded payload (its
-    encoding is canonical: sorted keys, compact JSON), so only a state this
-    Hub signed passes. Only then is its ``exp`` read. Unreadable, inauthentic
-    and expired states are all ``account_connect_attempt_unavailable``: the
-    person starts again. The package verifies the state once more when it
-    consumes it; a state crossing its expiry in between is classified by the
-    caller from this verified payload.
+    The state is a random reference with this Hub's signature; its context is
+    only in the state store. The package checks the signature before it touches
+    the store, then the record's nonce and expiry. An unreadable, inauthentic
+    or expired state is ``account_connect_attempt_unavailable``: the person
+    starts again. The store's own coded outcomes pass through unchanged.
     """
     raw = str(state or "").strip()
     try:
-        payload = peek_state_payload(raw)
-        authentic = hmac.compare_digest(sign_state(payload, secret), raw)
-    except Exception:
-        raise _account_connect_attempt_unavailable(raw, why="unreadable") from None
-    if not authentic:
-        raise _account_connect_attempt_unavailable(raw, why="not_authentic")
-    try:
-        expires_at = int(payload.get("exp") or 0)
-    except (TypeError, ValueError):
-        expires_at = 0
-    if expires_at < int(time.time()):
-        raise _account_connect_attempt_unavailable(raw, why="expired")
+        payload = await consume_oauth_state(state_store, state=raw, secret=secret)
+    except ValueError:
+        raise _account_connect_attempt_unavailable(raw, why="not_valid") from None
     if not str(payload.get("user_id") or "").strip():
         raise _account_connect_attempt_unavailable(raw, why="no_user")
     return payload
@@ -9584,7 +9574,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         verified: dict[str, Any] = {}
         try:
             state_secret = await _account_connect_state_secret(self)
-            verified = _verified_account_connect_state(state, state_secret)
+            state_store = _delegated_to_kdcube_oauth_state_store(self)
+            # The state names nothing: the callback consumes it (one use) to
+            # learn whose store to open, and hands what it consumed to the
+            # completion, which must not consume it again.
+            verified = await _consumed_account_connect_state(state_store, state, state_secret)
             preview = verified
             platform_user_id = str(verified.get("user_id") or "").strip()
             LOGGER.info(
@@ -9608,9 +9602,10 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 code=code,
                 state=state,
                 callback_url=_delegated_to_kdcube_oauth_callback_url(self, request),
-                state_store=_delegated_to_kdcube_oauth_state_store(self),
+                state_store=state_store,
                 state_secret=state_secret,
                 client_secret_resolver=_client_secret_resolver,
+                consumed_state=verified,
                 refresh_lock=_delegated_to_kdcube_refresh_lock(self),
             )
             account = result.get("account") or {}
