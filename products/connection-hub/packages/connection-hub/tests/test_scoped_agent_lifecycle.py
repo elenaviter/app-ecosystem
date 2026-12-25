@@ -150,7 +150,7 @@ class _Succession(_Host):
 
 
 def _agent_card(access_id="new-card", **changes):
-    return _card(access_id, **{"card_kind": "agent", **changes})
+    return _card(access_id, **{"card_kind": "automation", **changes})
 
 
 async def _bind(host, card, *, actor=CREATOR):
@@ -174,7 +174,7 @@ async def test_another_actor_is_refused_when_one_ground_is_missing(ground):
 
 
 @pytest.mark.parametrize("change, code", [
-    ({"card_kind": "automation"}, "agent_plan_scoped_actor_not_owner"),
+    ({"card_kind": "connector"}, "agent_plan_target_invalid"),
     ({"bound_under": _p()}, "agent_plan_scoped_card_not_new"),
     ({"scope": PROJECT}, "agent_plan_scoped_card_not_new"),
     ({"provenance": {AUDIT_KEY: {"action": ATTACH_SCOPED_AGENT}}}, "agent_plan_scoped_card_not_new"),
