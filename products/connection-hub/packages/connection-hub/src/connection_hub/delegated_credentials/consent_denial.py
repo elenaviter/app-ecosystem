@@ -58,6 +58,18 @@ def granted_resource_from_request(request: Any) -> str:
     return delegated_credential_view(request).resource
 
 
+CONVERSATION_HEADER = "x-connection-hub-conversation"
+
+
+def request_conversation_id(request: Any) -> str:
+    """The conversation a resident agent's gateway call names beside its turn token (checked at approval)."""
+    headers = getattr(request, "headers", None)
+    try:
+        return str((headers or {}).get(CONVERSATION_HEADER) or "").strip()
+    except Exception:
+        return ""
+
+
 def connection_hub_grant_url(
     *,
     tenant: str,
@@ -82,6 +94,8 @@ def connection_hub_grant_url(
     request_authority_revision: str = "",
     request_approval_ticket: str = "",
     approval_context: Mapping[str, str] | None = None,
+    conversation_id: str = "",
+    conversation_epoch: int | None = None,
 ) -> str:
     """An absolute Connection Hub deep link that lands on the Delegated by
     KDCube tab with THIS client's access request focused (the pending pane:
@@ -100,7 +114,11 @@ def connection_hub_grant_url(
     Openable outside the app origin — an external agent (Claude Code) relays
     it verbatim; the user signs in with their platform credentials and sees the
     focused card. Absolute when the deployment's public base URL is known,
-    relative otherwise; empty only when the card cannot be addressed at all."""
+    relative otherwise; empty only when the card cannot be addressed at all.
+
+    ``conversation_id`` (and ``conversation_epoch``, when the caller knows it)
+    names the conversation a hosted agent's demand was raised in, so the
+    approval adds the grant to that conversation's slice as well."""
     from urllib.parse import quote, urlencode
 
     from connection_hub.delegated_to_kdcube.public_base import (
@@ -199,6 +217,10 @@ def connection_hub_grant_url(
         query["account_id"] = str(account_id).strip()
     if str(account_claim or "").strip():
         query["account_claim"] = str(account_claim).strip()
+    if str(conversation_id or "").strip():
+        query["conversation_id"] = str(conversation_id).strip()
+        if conversation_epoch is not None:
+            query["conversation_epoch"] = str(int(conversation_epoch))
     params = urlencode(query)
     return connection_hub_public_url(
         f"/api/integrations/bundles/"
@@ -244,6 +266,62 @@ def connection_hub_invocation_policy_url(
     )
 
 
+def _control_blocked_claim_denial(
+    request: Any,
+    missing: Sequence[str],
+    *,
+    namespace: str,
+    tool: str,
+    operation: str,
+) -> dict[str, Any] | None:
+    """A missing claim the linked Control Card excludes is not a consent case.
+
+    The credential carries only the effective claims (Agent Card AND Control),
+    but the guard keeps the live composition for this request. When the
+    attribution names the Control as a blocker of a missing claim, no user
+    consent can supply it, so the denial names the Control and asks for none.
+    Without a request-local composition nothing changes.
+    """
+    from connection_hub.delegated_credentials.catalog.authorization import (
+        CAPABILITY_RESOURCE_CLAIM,
+        CapabilityRequest,
+        CardProvenance,
+        card_boundary_denial,
+    )
+    from connection_hub.named_service_admission import MANAGED_ADMISSION_STATE_ATTR
+
+    snapshot = getattr(getattr(request, "state", None), MANAGED_ADMISSION_STATE_ATTR, None)
+    composition = getattr(snapshot, "card_composition", None)
+    if composition is None or getattr(composition, "control_card", None) is None or not missing:
+        return None
+    resource = str(getattr(snapshot, "resource", "") or "").strip()
+    provenance = CardProvenance(
+        access_id=str(getattr(snapshot, "access_id", "") or ""),
+        card_revision=int(getattr(snapshot, "card_revision", 0) or 0),
+        catalog_version=str(getattr(snapshot, "card_catalog_version", "") or ""),
+    )
+    for claim in missing:
+        denial = card_boundary_denial(
+            provenance=provenance,
+            request=CapabilityRequest(
+                kind=CAPABILITY_RESOURCE_CLAIM,
+                resource=resource,
+                request_resource=str(getattr(snapshot, "request_resource", "") or ""),
+                surface="named_service",
+                namespace=namespace,
+                operation=operation,
+                claim=claim,
+            ),
+            card_composition=composition,
+        )
+        recovery = (denial.get("ret") or {}).get("recovery") or {}
+        if recovery.get("request_user_consent") is False:
+            denial.update({"namespace": namespace, "tool": tool, "operation": operation,
+                           "missing_grants": list(missing)})
+            return denial
+    return None
+
+
 def agent_grant_consent_denial(
     request: Any,
     *,
@@ -281,6 +359,11 @@ def agent_grant_consent_denial(
             "whose initial consent includes this grant."
         ),
     }
+    blocked = _control_blocked_claim_denial(
+        request, missing_list, namespace=namespace, tool=tool, operation=operation,
+    )
+    if blocked is not None:
+        return blocked
     view = delegated_credential_view(request)
     client_id = view.agent_client_id
     # An external OAuth client (Claude Code) takes the SAME focused path: the
@@ -306,6 +389,8 @@ def agent_grant_consent_denial(
         # the concrete URL the client consented at, which ``resource`` is not.
         access_id=view.registry_access_id,
         agent_card_consent=bool(client_id),
+        # A hosted agent's consent also joins the conversation it was asked in.
+        conversation_id=request_conversation_id(request) if client_id else "",
     )
     if not client_id and not external_client_id:
         LOGGER.info(
@@ -388,6 +473,15 @@ def card_capability_consent_denial(
     )
 
     if not denial_is_capability_not_granted(payload):
+        return payload
+    # The boundary attribution already decided no consent can help: the linked
+    # Control Card (an administrator or the descriptor) excludes the operation.
+    # Adding a consent block would ask the user for what nobody can grant here:
+    # an administrator's narrowing would reach the agent as an unsatisfiable
+    # consent demand.
+    ret = payload.get("ret") if isinstance(payload.get("ret"), Mapping) else {}
+    recovery = ret.get("recovery") if isinstance(ret.get("recovery"), Mapping) else {}
+    if recovery.get("request_user_consent") is False:
         return payload
     error = payload.get("error") if isinstance(payload.get("error"), Mapping) else {}
     details = error.get("details") if isinstance(error.get("details"), Mapping) else {}
@@ -674,6 +768,8 @@ async def connect_first_denial_for_identity(
 
 
 __all__ = [
+    "CONVERSATION_HEADER",
+    "request_conversation_id",
     "agent_client_id_from_request",
     "agent_grant_consent_denial",
     "card_capability_consent_denial",

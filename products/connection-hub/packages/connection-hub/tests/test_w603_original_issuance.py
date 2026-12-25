@@ -34,13 +34,15 @@ from connection_hub.delegated_credentials.cards.persistence import DurableCardPe
 from connection_hub.delegated_credentials.cards.service import DelegatedCardService
 from connection_hub.delegated_credentials.cards.store import BundleStorageDelegatedCardStore, subject_hash_for
 from connection_hub.delegated_credentials.oauth.authority import build_delegated_client_credential
+from connection_hub.delegated_credentials.oauth.authority_schema import TABLE_FAMILIES
 from connection_hub.delegated_credentials.oauth.authority_store import PostgresOAuthAuthorityStore
 from connection_hub.delegated_credentials.oauth.bearers import bearer_sha256
-from connection_hub.delegated_credentials.oauth.store import GrantStore
+from connection_hub.delegated_credentials.oauth.store import REFRESH_TTL_SECONDS, GrantStore
 from connection_hub.delegated_credentials.oauth_issuance import (
     ISSUANCE_DELIVERY_SECONDS, IssuanceRefused, OAuthIssuancePlan,
 )
 from connection_hub.delegated_credentials.oauth.config import oauth_delegated_config_from_connections
+from test_an_approval_moves_with_use import _days_pass
 from test_card_service import _Cache
 from test_project_control_cards import _Redis
 from test_resident_profile_cards import _Catalog, _connections
@@ -183,12 +185,12 @@ def _records(w, plan: OAuthIssuancePlan, **credential_changes):
                         "resource": RESOURCE, "identity_scope": "", "credential": credential}}
 
 
-async def _reserve(w, plan, slots=("access", "refresh")):
+async def _reserve(w, plan, slots=("access", "refresh"), ttl_seconds=3600):
     tokens = {slot: secrets.token_urlsafe(32) for slot in slots}
     records = _records(w, plan)
     for slot in slots:
         await w.service.reserve_oauth_issuance(plan=plan, slot=slot, token_sha256=bearer_sha256(tokens[slot]),
-                                               record=records[slot], ttl_seconds=3600)
+                                               record=records[slot], ttl_seconds=ttl_seconds)
     return tokens
 
 
@@ -241,6 +243,46 @@ async def test_a_first_consent_creates_the_card_and_activates_its_original_crede
         assert again == result
         assert await tx.list_in_doubt(w.store) == [] and await w.decisions.list_in_doubt(limit=10) == []
         w.service.notify_change.assert_awaited_once()
+
+
+async def _connected(w):
+    """One app connected through the browser: its Card, and the refresh token its client holds."""
+    plan = await _begin(w)
+    tokens = await _reserve(w, plan, ttl_seconds=REFRESH_TTL_SECONDS)
+    assert (await w.service.complete_oauth_issuance(transaction_id=plan.transaction_id)).state == "committed"
+    return plan, tokens["refresh"], GrantStore(
+        object(), tenant=w.authority.tenant, project=w.authority.project, authority_store=w.authority)
+
+
+@pytest.mark.asyncio
+async def test_an_app_connected_through_the_browser_goes_on_with_use(tmp_path):
+    async with _world(tmp_path) as w:
+        plan, token, grants = await _connected(w)
+        assert await grants.card_credentials_fixed_end(plan.access_id) is None
+        for day in (100, 200, 300, 400):
+            await _days_pass(w.pool, w.authority, 100)
+            token = await grants.rotate_refresh_token(token)
+            assert token, f"cut off on day {day}, though in use"
+
+
+@pytest.mark.asyncio
+async def test_an_app_connected_before_is_freed_by_its_next_renewal_and_a_chosen_end_stays(tmp_path):
+    async with _world(tmp_path) as w:
+        plan, token, grants = await _connected(w)
+
+        async def after_a_renewal(end, revision):
+            nonlocal token
+            await w.pool.execute(
+                f"UPDATE {w.authority.schema}.{TABLE_FAMILIES} SET cap_expires_at = to_timestamp($1), card_revision = $2",
+                end, revision)
+            assert await grants.card_credentials_fixed_end(plan.access_id) == end
+            token = await grants.rotate_refresh_token(token)
+            assert token
+            return await grants.card_credentials_fixed_end(plan.access_id)
+        issued, revision = plan.expires_at, plan.candidate_revision
+        assert await after_a_renewal(issued, revision) is None, "as the previous version issued it"
+        assert await after_a_renewal(issued - 1000, revision + 1) == issued - 1000
+        assert await after_a_renewal(issued, revision + 1) == issued, "chosen, and by chance the same moment"
 
 
 @pytest.mark.asyncio

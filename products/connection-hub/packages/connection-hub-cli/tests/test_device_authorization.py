@@ -157,8 +157,9 @@ class _Clock:
 
 
 class _ScriptedClient:
-    def __init__(self, outcomes):
+    def __init__(self, outcomes, expires_in=60):
         self.outcomes = list(outcomes)
+        self.expires_in = expires_in
         self.polls = 0
 
     async def register_device_client(self, **kwargs):
@@ -173,7 +174,7 @@ class _ScriptedClient:
                 "device_code": "private-device-code",
                 "user_code": "BCDF-GHJK",
                 "verification_uri": "https://auth.example.test/device",
-                "expires_in": 60,
+                "expires_in": self.expires_in,
                 "interval": 5,
             }
         )
@@ -247,6 +248,82 @@ async def test_device_flow_honors_pending_and_slow_down_before_returning_token()
     assert client.polls == 3
     assert clock.now == 20
     assert [prompt.user_code for prompt in prompts] == ["BCDF-GHJK"]
+
+
+@pytest.mark.asyncio
+async def test_device_flow_waits_when_the_server_asks_for_fewer_calls():
+    """Too many requests (429) says nothing about the approval: the client asks again later and still gets its token."""
+
+    busy = AuthorizationError("oauth_token_request_failed", "too many requests")
+    busy.details = {"status": 429}
+    token = OAuthTokenSet(access_token="access", refresh_token="refresh", expires_at=3600, access_id="aut_one", card_kind="agent")
+    clock = _Clock()
+    flow = DeviceAuthorizationFlow(client=_ScriptedClient([busy, busy, token]), sleep=clock.sleep, monotonic=clock.monotonic)
+    grant = await flow.authorize_discovered(
+        protected_resource_metadata_url="https://runtime.example.test/metadata",
+        discovered=_discovered(),
+        resource="https://runtime.example.test/mcp",
+        presenter=lambda _prompt: None,
+    )
+    assert grant.token is token
+    assert clock.now == 5 + 10 + 20
+
+
+@pytest.mark.asyncio
+async def test_device_flow_waits_as_long_as_the_server_says_and_asks_less_after_a_minute():
+    busy = AuthorizationError("oauth_token_request_failed", "too many requests")
+    busy.details = {"status": 429, "retry_after_seconds": 50}
+    pending = AuthorizationError("oauth_token_request_failed", "pending")
+    pending.details = {"oauth_error": "authorization_pending"}
+    token = OAuthTokenSet(access_token="access", refresh_token="refresh", expires_at=3600, access_id="aut_one", card_kind="agent")
+    clock = _Clock()
+    client = _ScriptedClient([pending, busy, pending, pending, token], expires_in=600)
+    flow = DeviceAuthorizationFlow(client=client, sleep=clock.sleep, monotonic=clock.monotonic)
+    grant = await flow.authorize_discovered(
+        protected_resource_metadata_url="https://runtime.example.test/metadata",
+        discovered=_discovered(),
+        resource="https://runtime.example.test/mcp",
+        presenter=lambda _prompt: None,
+    )
+    assert grant.token is token
+    assert clock.now == 5 + 5 + 50 + 10 + 10
+
+
+@pytest.mark.asyncio
+async def test_device_flow_outlives_a_restart_of_the_server():
+    """An approval given while the server restarts still arrives: a gateway's answer and a lost connection say nothing
+    about the request, so the client asks again, less and less often, until the server is back."""
+
+    def away(**details) -> AuthorizationError:
+        error = AuthorizationError("oauth_token_request_failed", "no answer")
+        error.details = details
+        return error
+
+    token = OAuthTokenSet(access_token="access", refresh_token="refresh", expires_at=3600, access_id="aut_one", card_kind="agent")
+    client = _ScriptedClient([
+        away(status=502), away(failure_kind="ConnectError"), _oauth_failure("authorization_pending"), token,
+    ])
+    clock = _Clock()
+    flow = DeviceAuthorizationFlow(client=client, sleep=clock.sleep, monotonic=clock.monotonic)
+    grant = await flow.authorize_discovered(
+        protected_resource_metadata_url="https://runtime.example.test/metadata",
+        discovered=_discovered(),
+        resource="https://runtime.example.test/mcp",
+        presenter=lambda _prompt: None,
+    )
+    assert grant.token is token
+    assert clock.now == 5 + 10 + 20 + 5
+
+    refused = _ScriptedClient([away(status=500)])
+    flow = DeviceAuthorizationFlow(client=refused, sleep=clock.sleep, monotonic=clock.monotonic)
+    with pytest.raises(AuthorizationError):
+        await flow.authorize_discovered(
+            protected_resource_metadata_url="https://runtime.example.test/metadata",
+            discovered=_discovered(),
+            resource="https://runtime.example.test/mcp",
+            presenter=lambda _prompt: None,
+        )
+    assert refused.polls == 1
 
 
 @pytest.mark.asyncio

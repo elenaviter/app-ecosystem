@@ -3,7 +3,7 @@
    cards with very subtle borders and kind-colored dots, JetBrains Mono
    entity names, uppercase micro-labels, pill badges. Status colors come from the
    website status palette (success/warn/danger). */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600&display=swap');
+@import './fonts/fonts.css';
 
 :root {
   color-scheme: light;
@@ -36,6 +36,8 @@
   --warn:         #f59e0b;
   --warn-rgb:     245, 158, 11;
   --warn-text:    #B45309;
+  --warn-surface: #fffbe6;   /* every notice box */
+  --warn-line:    #f0d978;
   --danger:       #f87171;
   --danger-rgb:   248, 113, 113;
   --danger-text:  #B91C1C;
@@ -145,6 +147,9 @@ body {
   align-items: center;
   flex-wrap: nowrap;
   overflow-x: auto;
+  /* W1150 part 2: the strip stops on a tab's edge, so no label is ever cut in half at a narrow width. */
+  scroll-snap-type: x mandatory;
+  scroll-padding-inline: 0;
   scrollbar-width: thin;
   gap: 4px;
   border-bottom: 1px solid var(--line-soft);
@@ -175,6 +180,7 @@ body {
 .tabs-wrap[data-fade-right]::after { opacity: 1; }
 
 .tab {
+  scroll-snap-align: start;
   appearance: none;
   border: 0;
   border-bottom: 2px solid transparent;
@@ -228,6 +234,13 @@ h2 {
   border-radius: var(--r-lg);
   padding: 10px 12px;
   margin: 0 0 16px;
+}
+
+/* Something changed under the person's choices and asks them to look again. */
+.note.note-warning {
+  background: var(--warn-surface);
+  color: var(--warn-text);
+  border-color: var(--warn-line);
 }
 
 /* Per-tab guide: one line on what the tab does + expandable doc links. */
@@ -327,9 +340,9 @@ h2 {
 }
 
 .notice.warning {
-  background: rgba(var(--warn-rgb), 0.1);
+  background: var(--warn-surface);
   color: var(--warn-text);
-  border-color: rgba(var(--warn-rgb), 0.4);
+  border-color: var(--warn-line);
 }
 
 .muted {
@@ -720,6 +733,15 @@ h2 {
 }
 .icon-btn:hover { color: var(--teal-dark); border-color: var(--teal); background: var(--surface-2); }
 .icon-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+.icon-btn:disabled { opacity: .5; cursor: not-allowed; }
+.icon-btn--danger { color: var(--danger-text); }
+.icon-btn--danger:hover:not(:disabled) {
+  color: var(--danger-text);
+  background: rgba(var(--danger-rgb), 0.08);
+  border-color: rgba(var(--danger-rgb), 0.4);
+}
+.icon-btn--save { color: #fff; background: var(--blue); border-color: transparent; }
+.icon-btn--save:hover:not(:disabled) { color: #fff; background: var(--blue-dark); border-color: transparent; }
 
 /* The card's action column. Without an explicit basis the text column
    (flex: 1 1 240px) crushes it and the armed revoke row overlaps the buttons
@@ -1453,6 +1475,51 @@ code {
 .claim-card h1 {
   margin-top: 10px;
 }
+
+.agent-launch-consent {
+  padding: clamp(16px, 4vw, 28px);
+}
+
+.agent-launch-project { margin: 0; color: var(--text-2); font-weight: 600; }
+.agent-launch-status { color: var(--text-2); font-size: .85rem; }
+.agent-launch-consent form { display: grid; gap: 16px; }
+.agent-launch-consent form > p { margin: 0; }
+.agent-launch-consent fieldset {
+  min-width: 0;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.agent-launch-consent legend { padding: 0 5px; font-weight: 600; }
+.agent-launch-options { display: flex; flex-wrap: wrap; gap: 12px 18px; }
+.agent-launch-options label { display: flex; align-items: center; gap: 6px; }
+.agent-launch-options input { margin: 0; accent-color: var(--blue); }
+.agent-launch-account, .agent-launch-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+  align-items: start;
+  gap: 8px;
+}
+.agent-launch-account { display: flex; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+.agent-launch-account select { flex: 1 1 130px; }
+.agent-launch-account input { flex: 3 1 170px; }
+.agent-launch-consent .icon-btn { width: 32px; height: 32px; }
+.agent-launch-field { display: grid; gap: 5px; align-content: start; }
+.agent-launch-field label { font-weight: 500; }
+.agent-launch-account input, .agent-launch-account select, .agent-launch-limits input {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  padding: 8px;
+  font: inherit;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+}
+.agent-launch-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 
 .grant-list {
   display: grid;
@@ -3277,9 +3344,9 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
   container: resource-drift / inline-size;
   margin: 8px 0 0;
   padding: 8px 10px;
-  border: 1px solid rgba(var(--warn-rgb), 0.5);
+  border: 1px solid var(--warn-line);
   border-radius: var(--r-md);
-  background: rgba(var(--warn-rgb), 0.06);
+  background: var(--warn-surface);
   font-size: 12.5px;
   line-height: 1.45;
 }
@@ -4454,3 +4521,223 @@ fieldset.resource-edit-section__body { border: 0; margin: 0; min-width: 0; }
 .operation-group:first-child > .operation-group__label {
   margin-top: 0;
 }
+
+/* W1150 (the operator, 5 Dec 2026): a card's ids and addresses sit in one closed Details, not on its face; the linked
+   card view leads with the way back to every card. */
+.card-id-details { margin-top: 6px; color: var(--muted); font-size: 12px; }
+.card-id-details > summary { cursor: pointer; width: fit-content; }
+.card-id-details[open] { display: flex; flex-direction: column; gap: 4px; }
+.card-link-view__head { justify-content: flex-start; }
+.card-link-back { font-weight: 600; }
+
+/* W1150 part 2: the user id and a provider account's raw identifiers wait behind a small Details. */
+.whose-list-details > summary,
+.provider-account-details > summary { cursor: pointer; font-size: 11px; color: var(--text-2); }
+.whose-list-details[open] { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.provider-account-details { display: grid; gap: 2px; margin-top: 2px; }
+.tab-guide-more { margin: 4px 0 0; color: var(--text-2); }
+
+/* Project Board's walk (6 Dec 2026): a machine joining as its person's own reads one sentence and one button. */
+.oauth-machine-join__sentence { margin: 0 0 12px; font-size: 16px; font-weight: 600; }
+.oauth-machine-join__owner { margin: -6px 0 12px; color: var(--muted); font-size: 13px; }
+.oauth-device-notice p { margin: 0; }
+.oauth-device-notice p + p { margin-top: 6px; }
+.oauth-machine-join__details { margin-top: 14px; }
+.oauth-machine-join__details > summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+/* the composer under Details shows no second pair of actions: Approve and Cancel above are the page's only ones */
+.oauth-machine-join__details .form-actions { display: none; }
+/* The page is often a small frame in another page: the question, when to say yes and the two answers are in sight at any
+   height; the rest scrolls behind them. */
+.oauth-machine-join > .oauth-device-notice { margin: 0 0 14px; }
+/* the shadow closes the pixel that rounding leaves open under the row */
+.oauth-machine-join > .form-actions--sticky { margin: 8px -14px 0; padding: 10px 14px; box-shadow: 0 2px 0 var(--surface); }
+/* whatever the keyboard reaches is scrolled clear of the row, as high as it is just now */
+.oauth-machine-join :is(summary, button, input, select, textarea, a) { scroll-margin-bottom: calc(var(--answer-row, 110px) + 4px); }
+.oauth-machine-join > .form-actions--sticky > :is(.error, .note, .muted) { flex: 1 0 100%; margin: 0; }
+.oauth-agent-join__more { flex: 1 0 100%; margin: 0; color: var(--text-2); font-size: 12.5px; }
+/* a low frame, or large text: the line stands beside the buttons, so the code to compare stays in sight too */
+@media (max-height: 340px) {
+  .oauth-machine-join > .form-actions--sticky { padding-block: 5px; }
+  .oauth-machine-join > .oauth-device-notice { padding-block: 6px; }
+  .oauth-agent-join__more { flex: 1 1 110px; order: 1; min-width: 0; font-size: 12px; line-height: 1.3; }
+}
+.oauth-agent-join .oauth-card-request__facts { grid-template-columns: max-content minmax(0, 1fr); gap: 4px 12px; margin: 0 0 14px; font-size: 13px; }
+.oauth-agent-join .oauth-card-request__facts dd { margin-bottom: 0; }
+.oauth-agent-join__may { margin: 0 0 14px; }
+.oauth-agent-join__may ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0 18px; }
+.oauth-agent-join__may summary { cursor: pointer; padding: 4px 0; font-size: 13px; }
+.oauth-agent-join__may p { margin: 0 0 6px 16px; font-size: 12px; overflow-wrap: anywhere; }
+
+/* A descriptor Control whose descriptor allows every action of a service. */
+.resource-boundaries-open-actions {
+  margin: 8px 0;
+  padding: 10px 12px;
+  border: 1px solid var(--warn-line);
+  border-radius: 8px;
+  background: var(--warn-surface);
+}
+
+.resource-boundaries-open-actions p {
+  margin: 4px 0 0;
+}
+
+/* The optional extras of the Agent Card consent review. Every group is a
+   disclosure that reads as one (a chevron, a framed head that reacts to the
+   pointer); selectable rows are full strength, a picked row is marked, and only
+   entries the owner cannot change (already allowed, outside the Control) are
+   muted. The editor's own `.namespace-operation` fades unselected rows; here an
+   unselected row is still an open choice, so it is not faded. */
+.agent-card-consent-extras > summary,
+.agent-card-consent-group > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--surface-3);
+  cursor: pointer;
+  list-style: none;
+}
+
+.agent-card-consent-extras > summary::-webkit-details-marker,
+.agent-card-consent-group > summary::-webkit-details-marker {
+  display: none;
+}
+
+.agent-card-consent-extras > summary::before,
+.agent-card-consent-group > summary::before {
+  content: '\25B8';
+  flex: 0 0 auto;
+  color: var(--kind);
+  font-size: 14px;
+  transition: transform 0.12s ease;
+}
+
+.agent-card-consent-extras[open] > summary::before,
+.agent-card-consent-group[open] > summary::before {
+  transform: rotate(90deg);
+}
+
+.agent-card-consent-extras > summary:hover,
+.agent-card-consent-group > summary:hover {
+  border-color: var(--kind);
+  background: rgba(var(--kind-rgb), 0.06);
+}
+
+.agent-card-consent-extras > summary > span:first-child,
+.agent-card-consent-group__title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.agent-card-consent-extras > summary strong,
+.agent-card-consent-extras > summary small,
+.agent-card-consent-group__title strong,
+.agent-card-consent-group__title small {
+  display: block;
+}
+
+.agent-card-consent-extras > summary small,
+.agent-card-consent-group__title small {
+  margin-top: 2px;
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.agent-card-consent-group__count {
+  flex: 0 0 auto;
+  color: var(--text-2);
+  font-size: 11.5px;
+}
+
+.agent-card-consent-extras__note {
+  display: block;
+  margin: 8px 0;
+}
+
+.agent-card-consent-group {
+  margin-top: 8px;
+}
+
+.agent-card-consent-group__body {
+  padding: 8px 0 0 14px;
+}
+
+.agent-card-consent-extra-resource {
+  margin-top: 10px;
+}
+
+.namespace-operation.agent-card-consent-row {
+  opacity: 1;
+}
+
+.agent-card-consent-row.agent-card-consent-outside,
+.agent-card-consent-chip.agent-card-consent-outside {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* A decided choice (requested, or already on the Card): selected in the normal
+   colour, fixed, never greyed out like an unavailable one. */
+.agent-card-consent-row.agent-card-consent-held,
+.agent-card-consent-chip.agent-card-consent-held,
+label:has(> .agent-card-consent-fixed) {
+  cursor: default;
+}
+
+.agent-card-consent-fixed {
+  accent-color: var(--kind);
+  cursor: default;
+}
+
+.agent-card-consent-row.agent-card-consent-picked {
+  border-left: 3px solid var(--kind);
+  background: rgba(var(--kind-rgb), 0.08);
+}
+
+.agent-card-consent-chip {
+  color: var(--ink);
+}
+
+.agent-card-consent-chip.agent-card-consent-picked {
+  border-color: var(--kind);
+  background: rgba(var(--kind-rgb), 0.12);
+  font-weight: 600;
+}
+
+/* All / None of a group act on its addable entries only. */
+.agent-card-consent-group__bulk {
+  display: inline-flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.agent-card-consent-group__bulk button {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface-1, #fff);
+  color: var(--kind);
+  font-size: 11.5px;
+  cursor: pointer;
+}
+
+.agent-card-consent-group__bulk button:hover:not(:disabled) {
+  border-color: var(--kind);
+}
+
+/* W1347: the person's Anonymize switch, on their own card */
+.my-card-anonymize { margin-top: 10px; padding-top: 8px; border-top: 1px solid var(--line-soft); }
+.anonymize-switch { display: grid; grid-template-columns: auto 1fr; align-items: center; column-gap: 8px; row-gap: 2px; font-size: 12.5px; cursor: pointer; }
+.anonymize-switch small { grid-column: 2; color: var(--muted); font-size: 11.5px; }
+
+/* Control cards tab */
+.control-cards-table { width: 100%; border-collapse: collapse; margin: 8px 0 16px; font-size: 13px; }
+.control-cards-table th, .control-cards-table td { text-align: left; vertical-align: top; padding: 6px 8px; border-bottom: 1px solid var(--border, #e3e3e3); }
+.control-cards-table code { font-size: 11px; word-break: break-all; }
+.control-cards-migration { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border, #e3e3e3); }
+.control-cards-change .gain { color: var(--success, #1b7f3b); }
+.control-cards-change .lose, .control-cards-migration .lose { color: var(--danger, #b42318); }

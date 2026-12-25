@@ -232,6 +232,7 @@ def connected_account_consent_payload(
     agent_client_id: str = "",
     agent_resource: str = "",
     agent_claims: Iterable[str] = (),
+    conversation_id: str = "",
 ) -> dict[str, Any]:
     failure = _first_failure(missing)
     tool_names = _clean_list(item.get("tool_name") for item in missing)
@@ -306,6 +307,7 @@ def connected_account_consent_payload(
             hub_bundle_id=connection_hub_bundle_id,
             account_id=focus_account,
             account_claim=claims[0] if claims else "",
+            conversation_id=conversation_id,
         )
         if grant_url:
             url = grant_url

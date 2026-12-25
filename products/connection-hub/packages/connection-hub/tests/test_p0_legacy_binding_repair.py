@@ -85,6 +85,18 @@ async def test_a_legacy_c_and_my_are_bound_as_new_cards_and_the_plan_check_passe
 
 
 @pytest.mark.asyncio
+async def test_another_application_s_project_is_repaired_the_same_way(tmp_path, redis_client, monkeypatch):  # noqa: F811
+    """The Hub reads no form in a project's reference: whatever a person's Control names exactly is bound."""
+    import sys
+    reference = "urn:example-host:project:7"
+    for module in list(sys.modules.values()):
+        if getattr(module, "PROJECT_REF", None) == PROJECT_REF and module.__name__.startswith("test_"):
+            monkeypatch.setattr(module, "PROJECT_REF", reference)
+    await test_a_legacy_c_and_my_are_bound_as_new_cards_and_the_plan_check_passes(tmp_path, redis_client)
+    assert PROJECT_REF == reference
+
+
+@pytest.mark.asyncio
 async def test_a_second_load_changes_nothing(tmp_path, redis_client):  # noqa: F811
     h = await _service(tmp_path, redis_client)
     await _legacy_world(h)

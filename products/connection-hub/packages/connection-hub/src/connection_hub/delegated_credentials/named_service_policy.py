@@ -268,18 +268,33 @@ def narrow_named_service_config(
     return narrowed
 
 
+def _joined(target: Any, source: Any, *inner: str) -> Any:
+    """Both mappings in one, the source's value where both have a key. What they hold under ``inner`` is joined too,
+    level by level: ``inner`` starts with the key to descend into, and ``*`` stands for every key."""
+    if not isinstance(target, Mapping) or not isinstance(source, Mapping):
+        return copy.deepcopy(source)
+    joined = copy.deepcopy(dict(target))
+    for key, value in source.items():
+        joined[key] = _joined(joined[key], value, *inner[1:]) if (
+            key in joined and inner and inner[0] in ("*", key)) else copy.deepcopy(value)
+    return joined
+
+
 def merge_named_service_configs(
     target: dict[str, Any],
     source: Mapping[str, Any],
 ) -> dict[str, Any]:
+    """The policies of two resources in one tree, with every operation of both.
+
+    The tree does not say which resource an operation came from, so it can't decide alone: the Card's selection
+    says for which resource an operation was chosen (``NamedServiceSelection.selects``).
+    """
     if not target:
         return copy.deepcopy(dict(source))
     merged = copy.deepcopy(target)
     for key, value in source.items():
         if key == "namespaces" and isinstance(value, Mapping):
-            namespaces = merged.setdefault("namespaces", {})
-            if isinstance(namespaces, dict):
-                namespaces.update(copy.deepcopy(dict(value)))
+            merged["namespaces"] = _joined(merged.get("namespaces") or {}, value, "*", "tools", "*", "operations")
             continue
         merged.setdefault(key, copy.deepcopy(value))
     return merged

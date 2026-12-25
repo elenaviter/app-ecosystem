@@ -13,6 +13,8 @@ CARD_SAVE_CODES = frozenset({
     "account_scope_policy_requires_control_card",  # W941: only a Control Card carries an account policy
     "account_scope_policy_requires_control_transaction",  # W941: only the Control's own transaction sets its account policy
     "agent_card",
+    "agent_descriptor_control_needs_publication",  # only the agent's application can make its Control current (retryable)
+    "descriptor_control_changed",  # a publication first changed the Control under the Save; names what it removed
     "agent_plan_already_bound",
     "agent_plan_authorization_invalid",
     "agent_plan_catalog_unavailable",
@@ -21,12 +23,19 @@ CARD_SAVE_CODES = frozenset({
     "agent_plan_profile_not_declared",
     "agent_plan_profile_resource_missing",
     "agent_plan_project_control_invalid",
+    "agent_plan_replacement_invalid",  # W1055: a replaced agent Card ends only in the plan that attaches its replacement
+    "agent_plan_scoped_actor_not_owner",  # W1060: only the Card's owner links a further project
+    "agent_plan_scoped_card_not_new",  # W1060: a further project needs a new Card of the owner's consent
+    "agent_plan_scoped_card_scope_mismatch",  # W1060: only a Card scoped to this project is ended by leaving it
+    "agent_plan_scoped_card_step_invalid",  # W1060: a scoped Card is never merely attached, detached or replaced
     "agent_plan_target_invalid",
     "agent_plan_update_invalid",
     "card_custom_mcp_owner_only",  # W918: only the Card's owner adds or changes their MCP connectors
     "card_entry_bound_row_not_selectable",  # W937: a Card editor never adds an entry-bound row
     "card_grantor_inventory_unavailable",  # W918 H2: an addition only the Card's owner can prove
     "card_grantor_proof_invalid",  # W918 H1: the owner's authority proof does not verify for this edit
+    "conversation_targets_invalid",  # an owner's ungoverned Card Save names an invalid conversation application
+    "card_plan_remove_person_agents_incomplete",  # W1060: a person's Cards scoped to the project end with the removal
     "delegated_access_grants_not_delegable",  # W941: an addition beyond what this saver may add, named
     "card_group_control_read_missing",
     "card_group_member_duplicate",
@@ -87,6 +96,7 @@ CARD_SAVE_CODES = frozenset({
     "card_plan_already_applied",
     "card_plan_accepted_operations_invalid",  # W723: a malformed "Accept update" set
     "card_plan_catalog_moved",  # W723: the catalog an acceptance was reviewed under is no longer active
+    "card_plan_catalog_unavailable",  # W1165: a resident Card's resources are read from the active catalog
     "card_edit_admin_grant_role_only",
     "card_plan_revision_invalid",
     "card_plan_revoke_not_active",
@@ -157,7 +167,7 @@ CARD_SAVE_CODES = frozenset({
     "project_authorization_request_id_missing",
     "project_authorization_target_mismatch",
     "project_authorization_target_missing",
-    "project_board_restarting",
+    "project_host_restarting",
     "project_card_edit",
     "project_control",
     "project_control_locator_invalid",
@@ -191,6 +201,7 @@ CARD_SAVE_CODES = frozenset({
     "project_person_my_selection_empty",
     "project_ref",
     "project_target_membership_missing",
+    "resident_card_not_exact",  # W1165: a deleted project retires only an OAuth resident Card whose resources all declare the resident profile
     "resource_acceptance",
     "resource_grants",
     "resource_operations",

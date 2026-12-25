@@ -16,6 +16,7 @@ def host(monkeypatch, *, account=SimpleNamespace(provider_id="slack"), prune=Non
     m = module()
     operations = MagicMock()
     operations.store.get_account = AsyncMock(return_value=account)
+    operations.ends_access = MagicMock(return_value=False)
     operations.disconnect = AsyncMock(return_value={
         "ok": True, "removed": True, "account_id": "account-1",
     })
@@ -219,3 +220,25 @@ def test_w578_every_account_store_the_app_builds_carries_the_shared_redis_accoun
     store = m._delegated_to_kdcube_store(entrypoint, "user-1")
     assert isinstance(store._account_lock, RedisAccountLock)
     assert store._account_lock.prefix == "connection-hub:tenant-a:project-b:account-lock:"
+
+
+@pytest.mark.asyncio
+async def test_a_provider_that_ends_access_is_told_after_the_same_verified_removal(monkeypatch):
+    pruned = {"ok": True, "pruned": 1, "grants": ["grant-1"], "not_pruned": []}
+    m, operations, _, service, _ = host(monkeypatch, account=SimpleNamespace(provider_id="github"), prune=pruned)
+    operations.ends_access.return_value = True
+    lock, secret = object(), AsyncMock(return_value="client-secret")
+    monkeypatch.setattr(m, "_delegated_to_kdcube_refresh_lock", lambda _entry: lock)
+    monkeypatch.setattr(m, "_delegated_to_kdcube_client_secret", secret)
+
+    async def ending(account, *, remove, client_secret_resolver, refresh_lock):
+        assert account.provider_id == "github" and refresh_lock is lock
+        assert await client_secret_resolver(provider_id="github", connector_app_id="app", connector_app=None) == "client-secret"
+        return {**await remove(), "provider_access": "ended"}
+
+    operations.disconnect_ending_access = ending
+    result = await m.ConnectionHubEntrypoint.delegated_to_kdcube_disconnect(authenticated_entry(m), account_id="account-1")
+    service.prune_account_from_grants.assert_awaited_once()
+    operations.disconnect.assert_awaited_once_with(account_id="account-1")
+    assert result["removed"] is True and result["provider_access"] == "ended"
+    assert result["bindings_cleared_grants"] == ["grant-1"]

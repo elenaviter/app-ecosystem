@@ -44,6 +44,10 @@ class _Service:
         self.calls.append(("get", {"user": user, **kwargs}))
         return {"ok": True}
 
+    async def project_person_controls_get(self, user, **kwargs):
+        self.calls.append(("get_many", {"user": user, **kwargs}))
+        return {"ok": True, "people": []}
+
     async def project_person_control_create(self, user, **kwargs):
         self.calls.append(("create", {"user": user, **kwargs}))
         return {"ok": True}
@@ -106,6 +110,7 @@ def test_operations_are_declared_as_csrf_protected_posts() -> None:
         )
         for alias in (
             "project_person_control_get",
+            "project_person_controls_get",
             "project_person_control_create",
             "project_person_control_update",
             "project_person_control_revoke",
@@ -996,3 +1001,36 @@ async def test_bind_project_passes_only_project_and_person(entrypoint) -> None:
         "target_subject": "person-1",
         "request_id": "host-request-bind-project",
     })
+
+
+@pytest.mark.asyncio
+async def test_the_read_of_several_people_takes_its_actor_from_the_session_and_only_names(entrypoint) -> None:
+    """W2203: ``project_person_controls_get`` forwards the project and the names, never an actor or a request id."""
+    request = SimpleNamespace(state=SimpleNamespace(request_id="host-request-people"), scope={})
+    forged = {"project_ref": "work:project:quickstart", "target_subjects": ["platform-user-2", "platform-user-3"],
+              "actor_subject": "forged-admin", "request_id": "forged-request", "_active": "forged-catalog"}
+    answer = await entrypoint.module.ConnectionHubEntrypoint.project_person_controls_get(
+        entrypoint.instance, data=forged, request=request)
+    assert answer == {"ok": True, "people": []}
+    kind, call = entrypoint.service.calls[-1]
+    assert kind == "get_many"
+    assert call == {"user": {"user_id": "authenticated-admin"}, "project_ref": "work:project:quickstart",
+                    "target_subjects": ["platform-user-2", "platform-user-3"], "request_id": "host-request-people"}
+    for subjects in ("platform-user-2", None, [1], {"a": "b"}):
+        refused = await entrypoint.module.ConnectionHubEntrypoint.project_person_controls_get(
+            entrypoint.instance, data={"project_ref": "work:project:quickstart", "target_subjects": subjects},
+            request=request)
+        assert refused["error"] == "project_person_controls_targets_invalid"
+    assert entrypoint.service.calls[-1][0] == "get_many" and len(
+        [c for c in entrypoint.service.calls if c[0] == "get_many"]) == 1
+
+
+def test_the_read_of_several_people_is_in_the_interface() -> None:
+    bundle_root = Path(__file__).resolve().parents[1]
+    spec = yaml.safe_load((bundle_root / "interface" / "connection-hub.openapi.yaml").read_text(encoding="utf-8"))
+    operation = spec["paths"]["/bundles/{tenant}/{project}/{bundle_id}/operations/project_person_controls_get"]["post"]
+    assert operation["operationId"] == "project_person_controls_get"
+    body = operation["requestBody"]["content"]["application/json"]["schema"]
+    assert body["required"] == ["project_ref", "target_subjects"]
+    assert body["properties"]["target_subjects"]["maxItems"] == 200
+    assert "`project_person_controls_get`" in (bundle_root / "interface" / "README.md").read_text(encoding="utf-8")

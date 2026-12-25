@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import copy
 import dataclasses
+import re
 import time
 from typing import Any, Callable, Mapping, Sequence
 
@@ -29,10 +30,17 @@ from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
     ControlCardBinding,
 )
+from connection_hub.delegated_credentials.cards.identity import CARD_KIND_AUTOMATION
 from connection_hub.delegated_credentials.cards.resolver import CardUnavailable
 from connection_hub.delegated_credentials.cards.service import replace_state
 from connection_hub.delegated_credentials.cards.store import subject_hash_for
-from connection_hub.delegated_credentials.catalog.descriptors import next_resource_acceptance
+from connection_hub.delegated_credentials.catalog.descriptors import (
+    RESOURCE_KIND_CATALOG,
+    next_resource_acceptance,
+)
+from connection_hub.delegated_credentials.catalog.drift import DRIFT_CHANGED, card_drift
+from connection_hub.delegated_credentials.catalog.models import CatalogDocument
+from connection_hub.delegated_credentials.oauth.config import oauth_delegated_config_from_connections
 from connection_hub.delegated_credentials.catalog.reservations import catalog_version_digest
 from connection_hub.delegated_credentials.catalog.resolver import CatalogUnavailable
 from connection_hub.delegated_credentials.controls.model import new_credentialless_card
@@ -504,6 +512,64 @@ def retired_project_control(
     return dataclasses.replace(candidate, provenance=provenance)
 
 
+# W1165: a machine's Problem Board resident Card, which serves one project's PM Center. It is the OAuth Card the
+# machine's relay got from a project admin's device approval: an automation Card (keyed by grantor and client), from
+# OAuth (automation_access.ACCESS_SOURCE_OAUTH), consented under the resources' declared ``resident`` profile.
+RESIDENT_PROFILE = "resident"
+_RESIDENT_CARD_SOURCE = "oauth"
+
+
+def _require_project_delete(decision: ProjectAuthorizationDecision, *, project_ref: str, actor_subject: str,
+                            request_id: str) -> None:
+    """The project host's ``project.delete`` decision for exactly this project, actor and request."""
+    if (not decision.allowed or decision.operation != PROJECT_DELETE or decision.project_ref != project_ref
+            or decision.target_subject != project_ref or decision.actor_subject != actor_subject
+            or decision.request_id != request_id):
+        raise CardLifecyclePlanRefused("card_plan_authorization_invalid", 403)
+
+
+def resident_card_shape(original: CardAuthority) -> bool:
+    """Whether a Card has a resident Card's own shape, before its resources are read from the catalog."""
+    asserted = dict(original.client_metadata or {})
+    nested = asserted.get("client_metadata")
+    profile = str((nested if isinstance(nested, Mapping) else asserted).get("kdcube_authorization_profile") or "")
+    return (original.card_kind == CARD_KIND_AUTOMATION and original.source == _RESIDENT_CARD_SOURCE
+            and original.control_card is None and not original.scope_ref and bool(original.resource_grants)
+            and profile.strip().lower() == RESIDENT_PROFILE)
+
+
+def retired_resident_card(
+    original: CardAuthority, *, project_ref: str, decision: ProjectAuthorizationDecision,
+    actor_subject: str, request_id: str, now: int, resources_resident: bool,
+) -> CardAuthority | None:
+    """W1165: a deleted project's resident Card, revoked; ``None`` when it is already not active.
+
+    Only the project host's ``project.delete`` decision for this exact project retires it. No field the Hub vouches
+    for names a resident Card's project (its id is the grantor's and the client's, and the client's metadata is
+    self-asserted), so the project host names the Card from its own record of the link a project admin confirmed,
+    and the Hub refuses anything that is not a resident Card: an OAuth automation Card with no Control and no
+    scope, whose every resource declares the ``resident`` profile (``resources_resident``, read from the active
+    catalog by the caller), so retiring it takes nothing the grantor holds outside this project host's resident
+    access. The client's own metadata must also say ``resident``; that is a consistency check, never the authority.
+
+    A resident Card that is already not active (revoked by its person in Connection Hub, or by an earlier retirement)
+    is already applied: the step only takes access away, and that Card holds none. Unlike P, no project identity
+    rides on it, so how it ended does not matter.
+    """
+    _require_project_delete(decision, project_ref=project_ref, actor_subject=actor_subject, request_id=request_id)
+    if not resident_card_shape(original) or not resources_resident:
+        raise CardLifecyclePlanRefused("resident_card_not_exact")
+    if original.state != CARD_STATE_ACTIVE:
+        return None
+    candidate = replace_state(original, CARD_STATE_REVOKED)
+    provenance = dict(candidate.provenance or {})
+    provenance[PROJECT_RETIREMENT_PROVENANCE] = {
+        "schema": "connection-hub.project-retirement.v1", "project_ref": project_ref,
+        "actor_subject": actor_subject, "request_id": request_id, "at": now,
+    }
+    return dataclasses.replace(candidate, provenance=provenance)
+
+
 def _grantor_edit(raw: Mapping[str, Any]) -> dict[str, Any]:
     """W918 H1: the edit a saver's authority proof must cover, read from the planned update itself.
 
@@ -513,6 +579,78 @@ def _grantor_edit(raw: Mapping[str, Any]) -> dict[str, Any]:
 
     return edit_of(raw, target_kind=PROJECT_CONTROL if raw.get("kind") == "reselect_project_control"
                    else AGENT_CARD)
+
+
+_BOARD_DRIFT_OPERATION = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+
+
+async def _app_stage_drift(
+    host: Any,
+    app: str,
+    active: CatalogDocument,
+    originals: Mapping[tuple[str, str], Mapping[str, Any] | None],
+) -> dict[tuple[str, str], dict[str, Any]]:
+    """The proven drift of the app's own MCP resource, and of nothing else, on each exact original."""
+    config = oauth_delegated_config_from_connections(active.connections)
+    resources = {
+        row.resource for row in config.resources
+        if row.resource.rstrip("*").rpartition("/")[0].endswith(f"/{app}/public/mcp")
+    }
+    baselines: dict[str, tuple[CatalogDocument | None, str]] = {}
+    evidence = {}
+    for key, original in originals.items():
+        if original is None:
+            continue
+        matching = resources.intersection(original["resource_grants"])
+        if len(matching) != 1:
+            continue
+        resource = matching.pop()
+        card = CardAuthority.from_mapping(original)
+        if card.state != CARD_STATE_ACTIVE:
+            continue
+        selected = set(card.resource_operations.get(resource, ()))
+        if "*" in selected:
+            continue
+        accepted = card.resource_acceptance.get(resource)
+        if accepted is not None and accepted.kind != RESOURCE_KIND_CATALOG:
+            continue
+        saved_version = card.catalog_version
+        if not saved_version:
+            continue
+        if saved_version == active.version:
+            baseline, reason = active, ""
+        else:
+            if saved_version not in baselines:
+                baselines[saved_version] = await host._baseline_document(saved_version)
+            baseline, reason = baselines[saved_version]
+        if (reason or baseline is None or baseline.version != saved_version or not any(
+            row.resource == resource
+            for row in oauth_delegated_config_from_connections(baseline.connections).resources
+        )):
+            continue
+        # The saved catalog proves the complete prior operation set. A
+        # valid, incomplete acceptance map must not turn a known option new.
+        baseline_card = dataclasses.replace(
+            card, resource_acceptance={key: value for key, value in card.resource_acceptance.items()
+                                       if key != resource},
+        )
+        drift = card_drift(card=baseline_card, active=active, baseline=baseline, active_config=config)
+        operations = set()
+        if drift["status"] == DRIFT_CHANGED:
+            operations = {
+                row["operation"] for row in drift["added"]["outer_operations"]
+                if row["resource"] == resource
+            } - selected
+        accepted_revision = accepted.revision if accepted is not None else ""
+        if accepted is not None:
+            operations.difference_update(accepted.operations)
+        if (len(saved_version) > 256 or len(accepted_revision) > 256 or len(resource) > 512
+                or len(operations) > 64 or any(not _BOARD_DRIFT_OPERATION.fullmatch(name) for name in operations)):
+            continue
+        evidence[key] = {"resource": resource, "accepted_catalog_version": saved_version,
+                         "accepted_resource_revision": accepted_revision or None,
+                         "drift_added": sorted(operations)}
+    return evidence
 
 
 async def plan_card_lifecycle(
@@ -525,6 +663,9 @@ async def plan_card_lifecycle(
     actor_kind: str,
     request_id: str,
     authorization: LifecyclePlanAuthorization,
+    drift_of_app: str = "",
+    construction_at: int | None = None,
+    save_observation: bool = False,
 ) -> dict[str, Any]:
     """Propose a canonical Card group using only current reads and catalog resolution.
 
@@ -587,7 +728,13 @@ async def plan_card_lifecycle(
         )
         digest = catalog_version_digest(catalog_version, content_hash)
         cards = host._cards()
-        now = int(time.time())
+        validation_now = int(time.time())
+        now = validation_now if construction_at is None else construction_at
+        if type(now) is not int or now < 1 or construction_at is not None and not save_observation:
+            raise CardLifecyclePlanRefused("card_plan_audit_time_invalid", 400)
+        if save_observation and (creations or len(updates) != 1
+                or updates[0].get("kind") not in {"reselect_agent_card", "role_selection"}):
+            raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
         planned: dict[str, CardAuthority] = {}
         members: list[dict[str, Any]] = []
         # W607: each member's exact original (None for a creation), for the public before/after display.
@@ -954,7 +1101,10 @@ async def plan_card_lifecycle(
                 raise CardLifecyclePlanRefused("card_plan_parent_cycle")
 
         removals: dict[str, dict[str, CardAuthority]] = {}
+        # W1060: the scoped agent Cards this plan ends, for a removal's completeness check.
+        scoped_revoked: set[tuple[str, str]] = set()
         already_applied = 0
+        from connection_hub.delegated_credentials.agent_lifecycle_plan import PROFILE_OPTIONS, profile_options_valid
         for index, raw in enumerate(updates):
             if (not isinstance(raw, Mapping)
                     or not {"kind", "target_subject", "access_id", "subject_hash", "original_revision"} <= set(raw)
@@ -963,7 +1113,10 @@ async def plan_card_lifecycle(
                                    "add_grants", "add_operations", "remove_operations", "operation_grants",
                                    "protected_grants", "accepted_operations", "expected_catalog_version",
                                    "composition_mode", "label", "invocation_modes", "external_mcp_family",
-                                   "a2a_family", "grantor_proof", "account_scope_policy", "governed_resources"}
+                                   "a2a_family", "grantor_proof", "account_scope_policy", "governed_resources",
+                                   *PROFILE_OPTIONS}
+                    # W2955: what a new role leaves alone travels only on the step that applies an agent's profile.
+                    or not profile_options_valid(raw)
                     or ("selection" in raw) != (raw.get("kind") in {"reselect", "reselect_project_control",
                                                                     "reselect_agent_card",
                                                                     "reselect_invitation_control", "set_person_properties"})
@@ -1012,8 +1165,13 @@ async def plan_card_lifecycle(
             # loads now; the member carries it and PREPARE fences exactly that.
             # W661: a role_selection likewise applies PB's policy delta to the Card's current version.
             # W661 P4: a person's removal likewise ends the C and My the Hub reads now (PB reads no Card).
+            # W1055: an agent's replaced Card likewise ends at the revision the Hub reads now.
+            # W1060: a scoped agent Card is linked and ended at the revision the Hub reads now.
+            # W1165: a resident Card too: the project host records its id, never its revision.
             read_current = (raw.get("kind") in {"attach_agent", "detach_agent", "apply_agent_profile",
-                                                "role_selection", "remove_person"}
+                                                "revoke_replaced_agent", "role_selection", "remove_person",
+                                                "attach_scoped_agent", "revoke_scoped_agent",
+                                                "retire_resident_card", "remove_agent"}
                             and original_revision == 0)
             if type(original_revision) is not int or (original_revision < 1 and not read_current):
                 raise CardLifecyclePlanRefused("card_plan_revision_invalid", 400)
@@ -1043,6 +1201,33 @@ async def plan_card_lifecycle(
                 candidate = retired_project_control(
                     original, project_ref=scope, decision=decision, actor_subject=actor,
                     request_id=request_id, now=now)
+                if candidate is None:
+                    already_applied += 1
+                    continue
+                members.append(group_member(original=original, candidate=candidate, action="revoke"))
+                originals[(subject_hash, access_id)] = original.to_dict()
+                continue
+            if raw["kind"] == "retire_resident_card":
+                # W1165: no parent, the project itself as the target, and every resource it holds declares the
+                # resident profile in the active catalog.
+                if "parent" in raw or target != scope:
+                    raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
+                # The decision first: nothing of the catalog is read for a request this host may not make.
+                _require_project_delete(decision, project_ref=scope, actor_subject=actor, request_id=request_id)
+                if not resident_card_shape(original):
+                    raise CardLifecyclePlanRefused("resident_card_not_exact")
+                if active is None:
+                    raise CardLifecyclePlanRefused("card_plan_catalog_unavailable")
+                config = await host._catalog_config(active, owner_subject=original.grantor_subject)
+                resident = True
+                for key in original.resource_grants:
+                    row = host._configured_resource(key, config=config)
+                    declared = {str(item.name).strip().lower()
+                                for item in (getattr(row, "authorization_profiles", ()) or ())}
+                    resident = resident and row is not None and RESIDENT_PROFILE in declared
+                candidate = retired_resident_card(
+                    original, project_ref=scope, decision=decision, actor_subject=actor,
+                    request_id=request_id, now=now, resources_resident=resident)
                 if candidate is None:
                     already_applied += 1
                     continue
@@ -1113,7 +1298,8 @@ async def plan_card_lifecycle(
                     governed_resources=raw.get("governed_resources"),
                     invocation_modes=raw.get("invocation_modes"), grantor_proof=raw.get("grantor_proof"),
                     grantor_edit=_grantor_edit(raw), load_live=load_live,
-                    allow_unchanged=_carries_held_mode(original, raw))
+                    allow_unchanged=save_observation or _carries_held_mode(original, raw),
+                    **({"validation_now": validation_now} if save_observation else {}))
                 members.append(built["member"])
                 originals[(subject_hash, access_id)] = original.to_dict()
                 continue
@@ -1146,13 +1332,21 @@ async def plan_card_lifecycle(
                         raise CardLifecyclePlanRefused("card_plan_update_scope_invalid")
                     selection = role_selection(original, raw)
                     if selection is None:
+                        if save_observation:
+                            # Successful exact planner observation, never exception-to-success conversion.
+                            members.append(group_member(original=original, candidate=dataclasses.replace(
+                                original, card_revision=original.card_revision + 1), action="update"))
+                            originals[(subject_hash, access_id)] = original.to_dict()
+                            continue
                         already_applied += 1  # the Card already holds every operation: a read, no revision
                         continue
                     try:
                         built = await build_managed_card_selection_update(
                             host, original=original, kind="agent_card", selection=selection, active=active,
                             decision=decision, project_ref=scope, actor_subject=actor, request_id=request_id,
-                            now=now, load_live=load_live)
+                            now=now, load_live=load_live,
+                            **({"allow_unchanged": True, "validation_now": validation_now}
+                               if save_observation else {}))
                     except DecisionRefused as exc:
                         # An added operation the active catalog does not declare resolves away (W810).
                         if getattr(exc, "reason", str(exc)) != "card_plan_selection_unchanged":
@@ -1204,20 +1398,30 @@ async def plan_card_lifecycle(
             if ("display_digest" in raw or "control" in raw
                     or ("profile" in raw or "resource" in raw) and raw["kind"] != "apply_agent_profile"):
                 raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
-            if raw["kind"] in {"attach_agent", "detach_agent", "apply_agent_profile"}:
-                if ("parent" in raw) != (raw["kind"] == "attach_agent"):
+            if raw["kind"] in {"attach_agent", "detach_agent", "apply_agent_profile", "revoke_replaced_agent",
+                               "attach_scoped_agent", "revoke_scoped_agent", "remove_agent"}:
+                attaches = raw["kind"] in {"attach_agent", "attach_scoped_agent"}
+                if ("parent" in raw) != attaches:
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
                 from connection_hub.delegated_credentials.agent_lifecycle_plan import (
                     build_agent_lifecycle_update,
                 )
-                parent = await parent_for(raw["parent"]) if raw["kind"] == "attach_agent" else None
+                parent = await parent_for(raw["parent"]) if attaches else None
                 built = await build_agent_lifecycle_update(
                     host, original=original,
                     update={**raw, "original_revision": original.card_revision} if read_current else raw, active=active, decision=decision,
                     project_ref=scope, actor_subject=actor, request_id=request_id, now=now,
-                    parent=parent)
+                    parent=parent, plan_updates=updates)
+                if built is None:
+                    # W1055: a replacement already applied (its replaced Card ended, its new Card bound).
+                    # W1060: a scoped Card's unlink already applied (the Card ended).
+                    already_applied += 1
+                    continue
                 members.append(built["member"])
                 originals[(subject_hash, access_id)] = original.to_dict()
+                if raw["kind"] == "revoke_scoped_agent" or raw["kind"] == "remove_agent" and original.scope_ref:
+                    # W2032: remove_agent on a Card scoped here ends it, as revoke_scoped_agent does.
+                    scoped_revoked.add((subject_hash, access_id))
                 continue
             if raw["kind"] == "remove_person":
                 if "parent" in raw:
@@ -1310,6 +1514,15 @@ async def plan_card_lifecycle(
                     raise CardLifecyclePlanRefused("card_plan_remove_person_incomplete")
             # A revoked member composes no chain, but the decision still holds
             # the Control it was bound under: a group member, or read present.
+            # W1060: the person's agents leave with them. Every live agent Card scoped to this
+            # project that the person owns ends in this same decision; the Hub reads the owner's
+            # current Cards itself and refuses a plan that leaves one out. (Their
+            # first project's own Card is unlinked by the host's detach_agent, and stays live.)
+            owner_hash = subject_hash_for(target)
+            for owned in await cards.list_current(subject_hash=owner_hash):
+                if (owned.state == CARD_STATE_ACTIVE and owned.scope_ref == scope
+                        and (owner_hash, owned.access_id) not in scoped_revoked):
+                    raise CardLifecyclePlanRefused("card_plan_remove_person_agents_incomplete")
             member_keys = {(member["subject_hash"], member["access_id"]) for member in members}
             for card in removed.values():
                 binding = card.control_card
@@ -1336,13 +1549,18 @@ async def plan_card_lifecycle(
             members=members, actor_subject=actor, actor_kind=actor_kind,
             reads=reads, catalog_version_digest=digest,
         )
-        return {"ok": True, "plan": {
+        plan = {
             "candidate_value": candidate_value,
             "participant_input": participant_input,
             "reads": reads,
             "catalog_digest": digest,
             "display": display,
-        }}
+        }
+        if save_observation:
+            plan["save_observation"] = {"originals": originals}
+        if drift_of_app:
+            plan["board_drift"] = await _app_stage_drift(host, drift_of_app, active, originals)
+        return {"ok": True, "plan": plan}
     except CardLifecyclePlanRefused as exc:
         return {"ok": False, "error": exc.reason, "status": exc.status}
     except ProjectAuthorizationError:

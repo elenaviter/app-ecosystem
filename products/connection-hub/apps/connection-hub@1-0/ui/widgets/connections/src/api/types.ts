@@ -203,6 +203,8 @@ export interface DelegatedControlCardBinding {
   issuer_label?: string;
   manage_url?: string;
   control_revision?: number;
+  /** The application's holder of a shared descriptor Control. */
+  holder_subject?: string;
 }
 
 export interface DelegatedControlCardAuthority {
@@ -215,8 +217,43 @@ export interface DelegatedControlCardAuthority {
   properties?: Record<string, unknown>;
 }
 
+/** What a Card keeps that its Control no longer allows. The choices stay
+ *  on the Card as provenance, grant nothing, and apply again once allowed. */
+export interface DelegatedOutsideControl {
+  by?: 'administrator' | 'descriptor' | string;
+  named_service_operations?: Record<string, Record<string, string[]>>;
+  outer_operations?: Record<string, string[]>;
+  claims?: Record<string, string[]>;
+}
+
+/** The last refused descriptor sync; it changed no Card. */
+export interface DelegatedAgentSyncRefusal {
+  error: string;
+  reason?: string;
+  retryable?: boolean;
+  at?: number;
+  descriptor_revision?: string;
+}
+
+/** What the agent's application answered when asked to publish its descriptor
+ *  before an administrator opened or saved its shared descriptor Control. */
+export interface DelegatedDescriptorPublication {
+  state: 'published' | 'unchanged' | 'recent' | 'busy' | 'unavailable' | 'not_bound' | 'failed' | string;
+  /** The Control shown carries the application's current descriptor. */
+  current?: boolean;
+  /** Publishing first changed the Control. */
+  control_changed?: boolean;
+  published_revision?: number;
+  published_at?: string;
+}
+
 export interface DelegatedControlCardView {
   state: 'not_controlled' | 'active' | 'unavailable' | string;
+  /** False when this viewer may not open the linked Control
+   *  itself (a descriptor Control opens only for a platform administrator). */
+  viewer_may_open?: boolean;
+  outside_control?: DelegatedOutsideControl;
+  agent_sync_refusal?: DelegatedAgentSyncRefusal;
   fail_closed?: boolean;
   reason?: string;
   binding?: DelegatedControlCardBinding;
@@ -301,7 +338,8 @@ export interface DelegatedAccessRecord {
   /** When the OAuth token endpoint last issued credentials for this card — at
    *  consent, and on each refresh rotation. Absent on a manual or agent card,
    *  which never reaches that endpoint. Not a "last used": a client holding a
-   *  valid access token need not have renewed recently. */
+   *  valid access token need not have renewed recently. Written at most once a
+   *  day, so it can be up to a day old. */
   last_issued_at?: number;
   /** The server's word, against its own clock: the credential has expired.
    *  The card stays listed so its grants can be renewed. */
@@ -320,8 +358,13 @@ export interface DelegatedAccessRecord {
   catalog_version?: string;
   /** Backend-computed comparison with the active catalog. */
   catalog_drift?: DelegatedCatalogDrift;
+  /** The last refused descriptor sync of this agent, if any. */
+  agent_sync_refusal?: DelegatedAgentSyncRefusal;
+  /** An application's shared descriptor Control: what its application answered when asked to publish first. */
+  descriptor_publication?: DelegatedDescriptorPublication;
   /** Invocation limits live beside card authority and are enforced immediately
-   *  before the operation is admitted. An absent row means reusable. */
+   *  before the operation is admitted. An absent row means reusable; an absent list means the page has not read
+   *  them yet (`invocationPolicyReads.ts`). */
   invocation_policies?: DelegatedInvocationPolicy[];
   /** Per resource: the descriptor authority (catalog row or connector), the
    *  revision and digest the card accepted at its last save, and one digest
@@ -538,11 +581,23 @@ export type DelegatedAccessRenewResult = DelegatedAccessCreateResult;
 
 export interface DelegatedAccessRevokeResult {
   ok?: boolean;
+  /** W2212: the Card as read again before Revoke, when a right changed and nothing was sent. */
+  current?: DelegatedAccessRecord;
+  /** W2212: the revision the page sent after reading the Card again. */
+  sent_card_revision?: number;
   removed?: boolean;
   session_removed?: boolean;
   error?: string;
   message?: string;
   status?: number;
+}
+
+/** `delegated_invocation_policies_read`: the policies of the named Cards, by access id. */
+export interface DelegatedInvocationPoliciesReadResult {
+  ok?: boolean;
+  error?: string;
+  message?: string;
+  invocation_policies?: Record<string, DelegatedInvocationPolicy[]>;
 }
 
 export interface DelegatedInvocationPolicyResult {
@@ -874,6 +929,10 @@ export interface DelegatedToKdcubeMutationResult {
   account_id?: string;
   error?: string;
   message?: string;
+  /** After a disconnect: whether the provider confirmed that the access it gave has ended. */
+  provider_access?: 'ended' | 'not_confirmed';
+  /** The provider's own page where the person ends that access. */
+  provider_settings_url?: string;
 }
 
 export interface DelegatedToKdcubeOAuthStartResult {

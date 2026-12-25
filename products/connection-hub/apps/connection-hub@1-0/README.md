@@ -226,6 +226,21 @@ A server-side caller resolves the user's external credential through the
 delegated to KDCube broker. It returns an unavailable result if that user has
 not connected the requested provider/account.
 
+## Anonymize (display only)
+
+A person's own switch, at the bottom of their GitHub section on their card, for showing the UI in a video or to someone else. While it is on:
+
+- **Stand-ins on screen:** every email, GitHub account and repository name shown in Connection Hub is replaced by a stand-in, such as `person-2ac6c7@example.com`, `acct-ee6faa` or `acct-ee6faa/repo-dd003b`.
+  - The same real value always gives the same stand-in, in this app, on the Project Board and after a reload.
+- **Only the screen changes.** Editable fields show the stand-in read-only, and nothing is saved.
+- **Turning it off** restores the screen exactly as it was.
+- **A field's value** is a property that React writes on every update, without a mutation record. So while the switch is on, a frame loop reads the fields again before each paint, and the real value is never painted.
+- **The terminal:** an email split across two colour spans, or wrapped onto the next row, is not matched.
+
+**Where the state is kept:** in the browser's storage, under one key on the KDCube frame origin, `kdcube.display.anonymize` (`{"on", "salt"}`). The board reads the same key. The salt is random per browser.
+
+**The code:** `ui/widgets/connections/src/features/anonymize/` holds the contract. The board keeps the same copy, and neither app imports the other. `tests/anonymize.test.mjs` pins the shared test vector.
+
 ## Layout
 
 ```text

@@ -121,6 +121,10 @@ class InvocationPolicyStore(Protocol):
         self, *, owner_hash: str, access_id: str
     ) -> list[InvocationPolicy]: ...
 
+    async def list_card_ids_with_policies(self, *, owner_hash: str) -> set[str]:
+        """Access ids that have a policy folder under this owner, in one listing."""
+        ...
+
 
 class BundleStorageInvocationPolicyStore:
     def __init__(self, storage_root: str | os.PathLike[str]) -> None:
@@ -311,6 +315,15 @@ class BundleStorageInvocationPolicyStore:
             ),
             permit.to_dict(),
         )
+
+    async def list_card_ids_with_policies(self, *, owner_hash: str) -> set[str]:
+        root = (
+            self._root
+            / GRANTORS_DIRNAME
+            / _validated_hash(owner_hash, "owner_hash_invalid")
+            / CARDS_DIRNAME
+        )
+        return set(await list_child_names(root))
 
     async def list_policies(
         self, *, owner_hash: str, access_id: str

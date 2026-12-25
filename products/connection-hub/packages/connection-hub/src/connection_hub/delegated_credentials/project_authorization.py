@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from collections.abc import AsyncIterator, Iterable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -34,6 +34,15 @@ PROJECT_AGENT_CARD_UPDATE = "project.agent_card.update"
 PROJECT_AGENT_CARD_ATTACH = "project.agent_card.attach"
 PROJECT_AGENT_CARD_DETACH = "project.agent_card.detach"
 PROJECT_AGENT_CARD_APPLY_PROFILE = "project.agent_card.apply_profile"
+# W1055: an agent's move to a new Card ends its replaced Card in the same project transaction.
+PROJECT_AGENT_CARD_REVOKE_REPLACED = "project.agent_card.revoke_replaced"
+# W1060: a further project's agent Card is linked once, by its owner, which stamps its scope,
+# and is ended (not merely unlinked) when the agent leaves that project.
+PROJECT_AGENT_CARD_ATTACH_SCOPED = "project.agent_card.attach_scoped"
+PROJECT_AGENT_CARD_REVOKE_SCOPED = "project.agent_card.revoke_scoped"
+# W2032 (the operator, 18 Dec 2026 20:27Z): an agent leaves one project in one step; the Hub reads the Card it
+# holds and ends a Card scoped to this project or detaches the agent's own Card. The host never picks the kind.
+PROJECT_AGENT_CARD_REMOVE = "project.agent_card.remove"
 PROJECT_INVITATION_CONTROL_CREATE = "project.invitation_control.create"
 PROJECT_INVITATION_CONTROL_READ = "project.invitation_control.read"
 PROJECT_INVITATION_CONTROL_UPDATE = "project.invitation_control.update"
@@ -45,14 +54,14 @@ PROJECT_INVITATION_CONTROL_REVOKE = "project.invitation_control.revoke"
 # fails closed as retryable instead of forbidden.
 PROJECT_MEMBERSHIP_PROVIDER_UNAVAILABLE = "project_membership_provider_unavailable"
 PROJECT_MEMBERSHIP_PROVIDER_NOT_READY = "project_membership_provider_not_ready"
-PROJECT_BOARD_RESTARTING = "project_board_restarting"
+PROJECT_HOST_RESTARTING = "project_host_restarting"
 
 
 def unanswered_policy_refusal(reason: str, *, error: str) -> dict[str, Any] | None:
     """A retryable 503 for a decision the project host never gave, else None."""
 
     if reason == PROJECT_MEMBERSHIP_PROVIDER_NOT_READY:
-        error = PROJECT_BOARD_RESTARTING
+        error = PROJECT_HOST_RESTARTING
     elif reason != PROJECT_MEMBERSHIP_PROVIDER_UNAVAILABLE:
         return None
     return {"ok": False, "error": error, "reason": reason, "retryable": True, "status": 503}
@@ -81,6 +90,10 @@ PROJECT_PERSON_CONTROL_OPERATIONS = frozenset(
         PROJECT_AGENT_CARD_ATTACH,
         PROJECT_AGENT_CARD_DETACH,
         PROJECT_AGENT_CARD_APPLY_PROFILE,
+        PROJECT_AGENT_CARD_REVOKE_REPLACED,
+        PROJECT_AGENT_CARD_ATTACH_SCOPED,
+        PROJECT_AGENT_CARD_REVOKE_SCOPED,
+        PROJECT_AGENT_CARD_REMOVE,
         *PROJECT_INVITATION_CONTROL_OPERATIONS,
     }
 )
@@ -831,6 +844,8 @@ class ViewerAuthority:
 
     grants: tuple[str, ...] = ()
     platform_admin: bool = False
+    # The catalog these grants were read from, for the view of the same request. Nothing keeps it afterwards.
+    catalog: Any = field(default=None, compare=False, repr=False)
 
 
 def with_viewer_authority(
@@ -851,6 +866,24 @@ def with_viewer_authority(
         platform_admin=bool(decision.platform_admin or viewer.platform_admin),
     )
 
+
+ViewerSource = Callable[[], Awaitable[ViewerAuthority]]
+
+
+async def decision_for_viewer(
+    decision: "ProjectAuthorizationDecision",
+    viewer: ViewerSource | None,
+) -> "ProjectAuthorizationDecision":
+    """``with_viewer_authority``, asking for the viewer only when the host allowed the request.
+
+    The viewer's authority costs a read of the whole catalog. A refused request never uses it.
+    """
+
+    if viewer is None or not decision.allowed:
+        return decision
+    return with_viewer_authority(decision, await viewer())
+
+
 __all__ = [
     "LIFECYCLE_PLAN_AUTHORIZATION_SCHEMA",
     "LifecyclePlanAuthorization",
@@ -861,11 +894,13 @@ __all__ = [
     "PROJECT_CONTROL_CREATE",
     "PROJECT_DELETE",
     "ProjectControlLocator",
-    "PROJECT_BOARD_RESTARTING",
+    "PROJECT_HOST_RESTARTING",
     "PROJECT_MEMBERSHIP_PROVIDER_NOT_READY",
     "PROJECT_MEMBERSHIP_PROVIDER_UNAVAILABLE",
     "unanswered_policy_refusal",
     "ViewerAuthority",
+    "ViewerSource",
+    "decision_for_viewer",
     "with_viewer_authority",
     "PROJECT_INVITATION_CONTROL_CREATE",
     "PROJECT_INVITATION_CONTROL_OPERATIONS",

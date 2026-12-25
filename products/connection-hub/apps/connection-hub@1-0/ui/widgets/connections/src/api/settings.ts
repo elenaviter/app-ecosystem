@@ -4,6 +4,8 @@
 // fallback to the URL route context, the cp-frontend-config endpoint, and a
 // parent-window CONFIG_REQUEST bridge (used when embedded in the scene host).
 
+import { collectShown } from '../features/anonymize/anonymizeState';
+
 const PLACEHOLDER_BASE_URL = '{{CHAT_BASE_URL}}';
 const PLACEHOLDER_ACCESS_TOKEN = '{{ACCESS_TOKEN}}';
 const PLACEHOLDER_ID_TOKEN = '{{ID_TOKEN}}';
@@ -177,7 +179,9 @@ class Settings {
         signal: controller.signal,
       });
       if (!response.ok) return false;
-      return this.applyRuntimeConfig(await response.json());
+      const config = await response.json();
+      collectShown(config);
+      return this.applyRuntimeConfig(config);
     } catch {
       return false;
     } finally {

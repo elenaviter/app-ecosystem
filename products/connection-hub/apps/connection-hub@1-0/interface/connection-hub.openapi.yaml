@@ -517,6 +517,48 @@ paths:
         "200":
           description: Current Card and immutable revision audit, or a structured denial.
 
+  /bundles/{tenant}/{project}/{bundle_id}/operations/project_person_controls_get:
+    post:
+      tags: [Delegated Access]
+      summary: Read several live people's project Control Cards in one read.
+      description: >
+        The authenticated platform subject is the actor. project_ref plus
+        target_subjects (at most 200 distinct subjects) name the live people.
+        Each person is authorized and answered exactly as
+        project_person_control_get answers that person; the answers share
+        the viewer's authority, each membership, and one read of the active
+        catalog and of each saved catalog version, so every Card of one
+        answer is shown against the same catalog. Nothing is kept after the
+        read.
+      operationId: project_person_controls_get
+      x-kdcube-result-alias: project_person_controls_get
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [project_ref, target_subjects]
+              properties:
+                project_ref:
+                  type: string
+                target_subjects:
+                  type: array
+                  maxItems: 200
+                  items:
+                    type: string
+      responses:
+        "200":
+          description: >
+            people, in the order asked: each with its target_subject and the
+            answer project_person_control_get gives for that person, a
+            structured denial included; or a structured denial of the whole
+            read.
+
   /bundles/{tenant}/{project}/{bundle_id}/operations/project_person_control_create:
     post:
       tags: [Delegated Access]
@@ -913,6 +955,26 @@ paths:
       responses:
         "200":
           description: One decision per requested operation, in order, or a named refusal of the whole list.
+
+  /bundles/{tenant}/{project}/{bundle_id}/operations/delegated_invocation_policies_read:
+    post:
+      tags: [Delegated Access]
+      summary: Read the once-or-always policies of up to 50 of the signed-in person's Cards.
+      operationId: delegated_invocation_policies_read
+      x-kdcube-result-alias: delegated_invocation_policies_read
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/DelegatedInvocationPoliciesReadEnvelope"
+      responses:
+        "200":
+          description: The policies of each named Card by access id; a Card of another person answers with none.
 
   /bundles/{tenant}/{project}/{bundle_id}/operations/delegated_invocation_policy_set:
     post:
@@ -1970,6 +2032,20 @@ components:
                   uniqueItems: true
                 request_resource: { type: string }
                 surface: { type: string, default: application }
+    DelegatedInvocationPoliciesReadEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              required: [access_ids]
+              properties:
+                access_ids:
+                  type: array
+                  maxItems: 50
+                  items: { type: string }
     DelegatedInvocationPolicyEnvelope:
       allOf:
         - $ref: "#/components/schemas/Envelope"

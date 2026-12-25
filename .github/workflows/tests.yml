@@ -1,0 +1,136 @@
+name: Tests
+
+# A pull request runs the tests of what it changes and of what imports that. Started by hand, it runs all of them.
+# docs/testing.md describes both. It needs no secret. PostgreSQL and Redis are started for the tests and thrown away.
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: "Commit or branch of kdcube/kdcube whose source the tests use"
+        default: main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tests-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+jobs:
+  parts:
+    name: What to test
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.parts.outputs.python }}
+      page: ${{ steps.parts.outputs.page }}
+      go: ${{ steps.parts.outputs.go }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: parts
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: python3 .github/ci/changed_parts.py $BASE | tee -a "$GITHUB_OUTPUT"
+
+  python:
+    name: ${{ matrix.name }}
+    needs: parts
+    if: needs.parts.outputs.python != '[]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.parts.outputs.python) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ecosystem
+      # The runner of the tests is the platform's, and some tests use the platform's own source.
+      - uses: actions/checkout@v4
+        with:
+          repository: kdcube/kdcube
+          ref: ${{ inputs.platform || 'main' }}
+          path: platform
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install
+        env:
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          sdk=platform/app/ai-app/src/kdcube-ai-app
+          hub=ecosystem/products/connection-hub/packages
+          git -C platform log -1 --format='%H %s'
+          python -m pip install --quiet --upgrade pip
+          if [ "$PLATFORM" = true ]; then
+            python -m pip install --quiet -r "$sdk/requirements-chat.txt" "./$sdk/kdcube_cli"
+            echo "PYTHONPATH=$PWD/$sdk" >> "$GITHUB_ENV"
+          fi
+          python -m pip install --quiet asyncpg redis "./ecosystem/packages/app-foundation[test]" \
+            "./ecosystem/packages/service-foundation[test]" "./$hub/connection-hub[test]" \
+            "./$hub/connection-hub-cli[test]" "./ecosystem/examples/connection-hub/direct-admission-service[test]"
+          python -m pip freeze | grep -iE '^(connection-hub|app-foundation|service-foundation|kdcube|pytest|mcp)'
+      - name: Test
+        env:
+          TEST_SERVICES: "1"
+          TEST_IMPORT_MODE: prepend
+          TEST_REDIS_NAMES: W661_TEST_REDIS_URL
+          TEST_POSTGRES_NAMES: CONNECTION_HUB_TEST_POSTGRES_DSN SERVICE_FOUNDATION_TEST_POSTGRES_DSN W661_TEST_PG_DSN
+          TEST_ROOTS: ${{ matrix.folders }}
+        run: |
+          mkdir results
+          cd ecosystem
+          runner=../platform/.github/ci/whole_test_tree.py
+          python "$runner" run ../results/tests.json ${{ matrix.share }} ${{ matrix.shares }}
+          python "$runner" report ../results
+
+  page:
+    name: Connection Hub page
+    needs: parts
+    if: needs.parts.outputs.page == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: ecosystem/products/connection-hub/apps/connection-hub@1-0/ui/widgets/connections
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: ecosystem
+      - uses: actions/checkout@v4
+        with:
+          repository: kdcube/kdcube
+          ref: ${{ inputs.platform || 'main' }}
+          path: platform
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      # A running KDCube puts the platform's session helper there before it builds the page.
+      - run: |
+          mkdir -p _shared
+          cp -R "$GITHUB_WORKSPACE/platform/app/ai-app/src/kdcube-ai-app/npm/packages/components-core/src" _shared/components-core
+      - run: npm ci --no-audit --no-fund
+      - run: npx playwright-core install --with-deps chromium
+      - run: npm run build
+      - run: npm test
+
+  go:
+    name: Connection Hub Go package
+    needs: parts
+    if: needs.parts.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: products/connection-hub/packages/connection-hub-go
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: products/connection-hub/packages/connection-hub-go/go.mod
+          cache-dependency-path: products/connection-hub/packages/connection-hub-go/go.sum
+      - run: go vet ./...
+      - run: go test ./...

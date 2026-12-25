@@ -357,20 +357,20 @@ __all__ = ["OPERATION", "OUTCOME_SCHEMA", "PROTOCOL", "SCHEMA", "ManagedCardEdit
 MANAGED_REVOKE_REASONS = {
     "person_my": ("managed_card_revoke_requires_project_removal",
                   "A person's My Card ends only when the person is removed from the project, which ends their "
-                  "project Control Card and My Card together. Use People > Remove in Project Board. "
+                  "project Control Card and My Card together. Use People > Remove in the project. "
                   "Nothing was changed."),
     "agent": ("managed_card_revoke_requires_unlink",
-              "This agent's Card is linked to a project. Unlink the agent from the project in Project Board "
+              "This agent's Card is linked to a project. Unlink the agent in the project "
               "first; its own Card can then be revoked here. Nothing was changed."),
     "invitation_control": ("managed_card_revoke_requires_invitation_withdraw",
-                           "This is a pending invitation's Control Card. Withdraw the invitation in Project Board "
+                           "This is a pending invitation's Control Card. Withdraw the invitation in the project "
                            "(People > Invitations). Nothing was changed."),
     "project_control": ("managed_card_revoke_project_control_unsupported",
                         "A project's Control Card exists as long as the project and ends only when the project "
                         "is deleted. Nothing was changed."),
     "managed": ("managed_card_revoke_requires_project",
-                "This Card is managed by its project. It ends only through the project's own action in "
-                "Project Board. Nothing was changed."),
+                "This Card is managed by its project. It ends only through an action in "
+                "the project. Nothing was changed."),
 }
 
 
@@ -394,6 +394,16 @@ def managed_revoke_kind(record: Any, *, authority_from_record: Callable[[Any], A
     if owner is not None:
         return "person_my"
     if str(getattr(record, "source", "") or "").strip() == agent_source:
+        return "agent"
+    # W1055: a pb worker's Card comes from the OAuth device flow (source "oauth"). An agent or automation Card
+    # bound under a project Control is an agent Card whatever its source (the kinds agent attach accepts).
+    from .cards.identity import CARD_KIND_AGENT, CARD_KIND_AUTOMATION
+
+    try:
+        card_kind = str(record.card_kind or "").strip()
+    except AttributeError:
+        card_kind = ""
+    if bound and card_kind in {CARD_KIND_AGENT, CARD_KIND_AUTOMATION}:
         return "agent"
     return "managed"
 

@@ -22,6 +22,9 @@ from connection_hub.delegated_credentials.controls.project_mcp_family import (
     split_family_resources, strip_connectors,
 )
 
+# The most Controls above one Card.
+MAX_CONTROL_DEPTH = 32
+
 
 @dataclass(frozen=True)
 class ControlHierarchy:
@@ -85,7 +88,7 @@ def compose_resolved_control_hierarchy(
     # list them, and none may contribute one. W937: the caller's own A2A
     # connectors the same way, by the project's A2A switch. Every other chain
     # is unchanged.
-    gate = project_family_gate(card, dependencies)
+    gate = project_family_gate(card, dependencies, project_families=project_families)
     switches: dict[str, str] = {}
     if gate is None:
         effective = compose_subtree(card, dependencies)
@@ -97,7 +100,8 @@ def compose_resolved_control_hierarchy(
         for resource_kind, family_id, switch_property in FAMILY_SWITCHES:
             family = (project_families.switched_family(family_id, resource_kind)
                       if project_families is not None else None)
-            switch_on = bool(project_family_gate(card, dependencies, switch_property=switch_property))
+            switch_on = bool(project_family_gate(card, dependencies, switch_property=switch_property,
+                                                 project_families=project_families))
             switches[resource_kind] = "on" if switch_on and family is not None else "off"
             _rest, connector_grants, connector_operations = split_family_resources(card, family)
             if not (switch_on and family is not None and connector_grants):
@@ -105,13 +109,17 @@ def compose_resolved_control_hierarchy(
             admitted_grants, admitted_operations = admitted_family_resources(
                 family, connector_grants, connector_operations)
             # The caller's own acceptance evidence for an admitted connector stays the caller's.
-            acceptance = {resource: card.resource_acceptance[resource] for resource in admitted_grants
-                          if resource in (card.resource_acceptance or {})}
+            # A Card of an access check carries none.
+            acceptance = {"resource_acceptance": {
+                **effective.resource_acceptance,
+                **{resource: card.resource_acceptance[resource] for resource in admitted_grants
+                   if resource in card.resource_acceptance},
+            }} if isinstance(card, CardAuthority) else {}
             effective = replace(
                 effective,
                 resource_grants={**effective.resource_grants, **admitted_grants},
                 resource_operations={**effective.resource_operations, **admitted_operations},
-                resource_acceptance={**dict(effective.resource_acceptance or {}), **acceptance},
+                **acceptance,
             )
     folded = dependencies if gate is None else tuple(strip_connectors(control) for control in dependencies)
     effective_control = compose_subtree(folded[0], folded[1:]) if folded else None
@@ -124,7 +132,7 @@ def compose_resolved_control_hierarchy(
 async def compose_control_hierarchy(
     card: CardAuthority, *,
     load_control: Callable[..., Awaitable[CardAuthority | None]],
-    max_depth: int = 32,
+    max_depth: int = MAX_CONTROL_DEPTH,
     preloaded: Mapping[tuple[str, str], CardAuthority] | None = None,
     project_families: ProjectFamilyPolicy | None = None,
 ) -> ControlHierarchy:
@@ -172,7 +180,7 @@ async def compose_control_hierarchy(
         else:
             effective_card_authority(child, parent)
         chain.append(parent)
-        observed_hashes.append(parent.content_hash())
+        observed_hashes.append(parent.comparison_hash())
         coordinates.append(coordinate)
         seen.add(coordinate)
 
@@ -188,6 +196,6 @@ async def compose_control_hierarchy(
             if not isinstance(current, Exception):
                 raise current
             raise ControlCardMismatch("control_card_lookup_unavailable") from current
-        if current is None or current.content_hash() != observed_hash:
+        if current is None or current.comparison_hash() != observed_hash:
             raise ControlCardMismatch("control_card_dependency_changed")
     return result

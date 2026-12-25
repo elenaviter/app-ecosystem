@@ -34,10 +34,16 @@ def _connection_hub_error(exc: RemoteMcpConnectionError) -> UpstreamError:
             "The Connection Hub MCP endpoint rejected the selected caller profile."
         ),
     }
-    return UpstreamError(
+    # A rate or pressure refusal keeps the endpoint's own words, which name the
+    # wait; its status and wait stay on the wrapped error's details (the relay's
+    # pacing reads them through the cause chain) and are copied here too.
+    error = UpstreamError(
         exc.code,
-        messages.get(exc.code, "The Connection Hub MCP connection failed."),
+        messages.get(exc.code, exc.message if exc.code in {"mcp_rate_limited", "mcp_busy"} else "The Connection Hub MCP connection failed."),
     )
+    if exc.details:
+        error.details = dict(exc.details)  # type: ignore[attr-defined]
+    return error
 
 
 @asynccontextmanager

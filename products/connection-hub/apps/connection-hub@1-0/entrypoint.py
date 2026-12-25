@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import asyncio
 import copy
+import functools
 import hashlib
 import html
 import inspect
@@ -30,7 +31,8 @@ from kdcube_ai_app.apps.chat.sdk.integrations.telegram import (
     validate_telegram_init_data,
 )
 from kdcube_ai_app.apps.chat.sdk.config import get_secret, get_settings, set_bundle_prop
-from connection_hub.concurrency import bounded_gather
+from connection_hub.delegated_credentials.automation_access import _subject_from_user
+from connection_hub.phase_timing import timing_phases
 from connection_hub import request_counters
 from connection_hub.authenticators.models import RequestEnvelope
 from connection_hub.authority_registry_config import (
@@ -48,7 +50,18 @@ from kdcube_ai_app.apps.chat.sdk.solutions.named_services_providers import (
     dispatch_named_service_api_request,
 )
 from kdcube_ai_app.infra.plugin.bundle_loader import api, bundle_entrypoint, bundle_id, cron, mcp, ui_widget
-from kdcube_ai_app.infra.secrets import ephemeral_secret_store
+from kdcube_ai_app.infra.namespaces import ns_key
+from kdcube_ai_app.infra.redis.one_time_state import (
+    OneTimeStateUnavailable,
+    RedisOneTimeStatePayloadStore,
+    is_custody_failure,
+)
+from connection_hub.delegated_credentials.controls.descriptor_control import is_application_authority_subject
+from connection_hub.delegated_credentials.controls.descriptor_publication import (
+    DescriptorControlPublication,
+    DescriptorPublication,
+    descriptor_control_changed_refusal,
+)
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
 from connection_hub.delegated_credentials.cards.composition import (
     CardTransactionsUnavailable,
@@ -70,7 +83,10 @@ from connection_hub.delegated_credentials.cards.participant_descriptor import (
 from connection_hub.delegated_credentials.cards.participant_operation import CardTransactionParticipantOperation
 from connection_hub.delegated_credentials.cards.reconcile import CardProjectionReconciler
 
-SITE_BUILD_COMMAND = "cp index.html site.js styles.css <VI_BUILD_DEST_ABSOLUTE_PATH>/"
+# The standalone site shell is served as plain files, so every file index.html
+# references and every module site.js imports (directly or through another
+# module) must be in this list; tests/test_main_view_site_build.py checks it.
+SITE_BUILD_COMMAND = "cp index.html site.js site-routing.js styles.css <VI_BUILD_DEST_ABSOLUTE_PATH>/"
 from kdcube_ai_app.infra.service_hub.inventory import Config
 
 from connection_hub.hub.authenticator_store import AuthenticatorStore
@@ -105,6 +121,7 @@ from connection_hub.delegated_credentials.access_map import (
     build_delegated_access_map,
 )
 from connection_hub.delegated_credentials.admission import AdmissionConfig
+from connection_hub.delegated_credentials import action_confirmation as action_confirmations
 from connection_hub.delegated_credentials.authority_config import (
     AUTHORITY_BACKEND_POSTGRESQL,
     AUTHORITY_BACKEND_REDIS_MIGRATION_SOURCE,
@@ -216,7 +233,8 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube
     state_digest,
 )
 import connection_hub.delegated_to_kdcube.providers  # noqa: F401
-from connection_hub.delegated_to_kdcube.oauth import consume_oauth_state
+from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore, consume_oauth_state
+from connection_hub.one_time_state import OneTimeStateError
 from connection_hub.delegated_to_kdcube.refresh_lock import RedisRefreshLock
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
 from connection_hub.project_github_key import AgentGitHubTokenIssuer, ProjectGitHubKey
@@ -258,6 +276,10 @@ from .surfaces.delegated_gateway import (
 )
 from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
 from .services.durable_authority import ConnectionHubDurableAuthority
+from .services.agent_launch_consent import (
+    ROTATE_SHARED, OwnerCardsUnavailable, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
+    launch_consent_store, launch_profile_change, launch_profile_within,
+)
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -291,6 +313,7 @@ AGENT_GRANT_DEFAULT_TTL_SECONDS = 7 * 24 * 3600
 # single-use CSRF token when browser cookies carry authentication. Read-only
 # POST adapters are explicit exemptions; bearer/internal callers are unaffected.
 CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
+    "action_confirmation_decide",
     "authenticators_remove",
     "authenticators_upsert",
     "authority_provider_set",
@@ -306,15 +329,18 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "control_card_get",
     "control_card_create",
     "control_card_update",
+    "descriptor_controls_migrate",
     "project_control_card_get",
     "project_control_card_update",
     "project_control_card_attach",
     "project_control_card_detach",
     "project_person_control_get",
+    "project_person_controls_get",
     "project_agent_card_get",
     "project_agent_card_update",
     "project_agent_card_apply_profile",
     "project_agent_card_add_operations",
+    "project_agent_launch_consent",
     "agent_card_share",
     "agent_card_unshare",
     "agent_card_shares",
@@ -334,6 +360,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "delegated_access_project_control_basis",
     "delegated_access_project_control_attach",
     "delegated_access_project_control_detach",
+    "delegated_invocation_policies_read",
     "delegated_invocation_policy_set",
     "delegated_access_renew",
     "delegated_access_revoke",
@@ -366,6 +393,17 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "remote_a2a_connector_update_credential",
 })
 CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
+    # Server-to-server, proven by the service's own proof; the browser session decides nothing.
+    "action_confirmation_create",
+    "action_confirmation_poll",
+    # Read-only: the named person reads what they are asked to confirm.
+    "action_confirmation_read",
+    # Read-only, for the configured project host.
+    "project_owner_github_link_state",
+    # Restricted to the authenticated project host.
+    "project_agent_launch_authorize",
+    "project_agent_launch_pool",
+    "project_agent_launch_approve",
     # W319: read-only, asked by the project host under the person's session.
     "agent_card_shared_with_me",
     "agent_capabilities",
@@ -396,6 +434,8 @@ CSRF_EXEMPT_PUBLIC_POST_ALIASES = frozenset({
     # nonce; the browser session is discarded (``del request``) and never
     # establishes authority (test_w502_peer_endpoints_ignore_the_browser_session).
     "card_census_read",
+    "card_candidate_set_register",
+    "card_candidate_set_read_prepared",
     "card_invitation_census_read",
     "card_lifecycle_plan",
     "card_read_collection_register",
@@ -424,6 +464,13 @@ def _widget_visibility(alias: str) -> Dict[str, str]:
         "user_types_config": f"surfaces.as_provider.widget.{alias}.visibility.user_types",
         "roles_config": f"surfaces.as_provider.widget.{alias}.visibility.roles",
     }
+
+
+# The platform makes a peer call to these operations as the calling app, never with the surrounding Card, which the
+# change itself may have reserved. A platform older than the argument keeps checking that Card: the app still loads.
+_PROVED_BY_THE_PEERS_SIGNATURE = (
+    {"caller_proof": "service"} if "caller_proof" in inspect.signature(api).parameters else {}
+)
 
 
 def _payload(data: Optional[Mapping[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
@@ -513,6 +560,15 @@ def _profile_resource_scope(payload: Mapping[str, Any]) -> list[str] | None:
     return [item.strip() for item in value]
 
 
+def _revoke_requested(payload: Mapping[str, Any]) -> bool:
+    """An Agent Card Save that also withdraws every permission left unticked."""
+    if "revoke" not in payload:
+        return False
+    if not isinstance(payload.get("revoke"), bool):
+        raise ValueError("revoke must be true or false")
+    return bool(payload["revoke"])
+
+
 def _expected_card_revision(payload: Mapping[str, Any]) -> Optional[int]:
     """The revision the editor loaded. Absent means no precondition.
 
@@ -575,6 +631,50 @@ def _named_service_operations_for_resource(value: Any, resource: str) -> Any:
         return {}
     per_resource = value.get(resource)
     return dict(per_resource) if isinstance(per_resource, Mapping) else {}
+
+
+def _merge_consent_extras(payload: Mapping[str, Any], *, resource: str, claims: list[str],
+                          resource_operations: Any, named_service_operations: Any) -> tuple[dict, Any, Any]:
+    """Merge the review's extras into the request's own grant, for one Card write.
+
+    ``extras`` lists further per-resource grants chosen in the same consent
+    review: ``{resource, claims, resource_operations?, named_service_operations?}``.
+    They join the agent's own request in one Card transaction, so either all of
+    them commit or none does. Returns ``(resource_grants, resource_operations,
+    named_service_operations)`` shaped as Card maps.
+    """
+    raw = payload.get("extras")
+    grants: dict[str, list[str]] = {resource: list(claims)}
+    if raw is None:
+        return grants, resource_operations, named_service_operations
+    if not isinstance(raw, list) or isinstance(named_service_operations, str):
+        raise ValueError("extras must be a list of per-resource grants")
+    operations = dict(resource_operations) if isinstance(resource_operations, Mapping) else (
+        {} if resource_operations is None else None)
+    named = dict(named_service_operations) if isinstance(named_service_operations, Mapping) else {}
+    for extra in raw:
+        if not isinstance(extra, Mapping):
+            raise ValueError("an extra must be an object")
+        extra_resource = str(extra.get("resource") or "").strip()
+        if not extra_resource:
+            raise ValueError("an extra names its resource")
+        extra_claims = _safe_list(extra.get("claims"))
+        grants[extra_resource] = list(dict.fromkeys([*grants.get(extra_resource, []), *extra_claims]))
+        extra_operations = _resource_operations_for(extra, extra_resource)
+        if isinstance(extra_operations, Mapping):
+            if operations is None:
+                raise ValueError("extras cannot widen an unbounded operation selection")
+            for key, values in extra_operations.items():
+                operations[key] = list(dict.fromkeys([*operations.get(key, []), *values]))
+        extra_named = _named_service_operations_for(extra, extra_resource)
+        if isinstance(extra_named, str):
+            raise ValueError("an extra names exact named-service operations")
+        for key, namespaces in (extra_named or {}).items():
+            merged = dict(named.get(key) or {})
+            for namespace, values in dict(namespaces).items():
+                merged[namespace] = list(dict.fromkeys([*_safe_list(merged.get(namespace)), *_safe_list(values)]))
+            named[key] = merged
+    return grants, (operations if operations else resource_operations), (named or named_service_operations)
 
 
 def _resource_operations_for(payload: Mapping[str, Any], resource: str) -> Any:
@@ -904,6 +1004,10 @@ def _platform_user_payload(entrypoint: Any, *, user_id: Optional[str] = None) ->
     platform_user_id = _platform_user_id(entrypoint, user_id=user_id)
     if not platform_user_id:
         return {}
+    if is_application_authority_subject(platform_user_id):
+        # An application's synthetic holder is never a person; no request
+        # authenticates as it (the Hub alone acts for it, after its own checks).
+        return {}
     roles, permissions = _entrypoint_user_roles_permissions(entrypoint)
     principal = resolve_principal_roles(
         platform_user_id=platform_user_id,
@@ -919,6 +1023,20 @@ def _platform_user_payload(entrypoint: Any, *, user_id: Optional[str] = None) ->
     }
 
 
+def _platform_authority_ids(entrypoint: Any) -> set[str]:
+    """The authority ids that name KDCube's own sign-in: `platform`, `kdcube.platform` (the platform's default,
+    `auth.connection_hub.authority_id`), and any registry authority marked `platform: true`."""
+    ids = {"platform", "kdcube.platform"}
+    registry_authorities = _authority_registry_config(entrypoint).get("authorities")
+    if isinstance(registry_authorities, Mapping):
+        ids.update(
+            str(configured_id).strip()
+            for configured_id, configured in registry_authorities.items()
+            if isinstance(configured, Mapping) and _bool(configured.get("platform"), False)
+        )
+    return ids
+
+
 def _protected_lifecycle_actor(entrypoint: Any) -> str:
     """Positive platform-human context, never a grantor/metadata fallback."""
     user = getattr(getattr(entrypoint, "comm_context", None), "user", None)
@@ -928,7 +1046,9 @@ def _protected_lifecycle_actor(entrypoint: Any) -> str:
     if not isinstance(authority, Mapping) or user_type not in ("registered", "privileged"):
         return ""
     if (str(getattr(user, "username", "") or "").startswith("integration:")
-            or authority.get("authority_id", "platform") != "platform"
+            # A platform session names its authority as configured (`kdcube.platform` by default), never only
+            # "platform"; refusing it answered every signed-in person "Sign in to KDCube" in the launch-consent pane.
+            or str(authority.get("authority_id", "platform") or "").strip() not in _platform_authority_ids(entrypoint)
             or any(authority.get(key) for key in ("delegate_identity", "delegated_card_binding", "grantor_user_id"))):
         return ""
     actor = str(getattr(user, "user_id", "") or "").strip()
@@ -2048,11 +2168,25 @@ async def _automation_access_service_for(
     service.bind_project_invitation_binding_resolver(
         await _project_invitation_binding_resolver(entrypoint)
     )
+    pool = getattr(entrypoint, "pg_pool", None)
+    if card_succession_store is not None and pool is not None and hasattr(service, "bind_card_succession"):
+        service.bind_card_succession(claims=card_succession_store(entrypoint, tenant, project),
+                                     consents=launch_consent_store(entrypoint, tenant, project))
     actor, classification, snapshot_tenant, snapshot_project = _protected_lifecycle_read_context(entrypoint)
     service.bind_issuer_snapshot_registry(issuer_snapshots, actor_subject=actor,
         actor_classification=classification, tenant=snapshot_tenant, project=snapshot_project)
     if card_transactions_enabled(connections):
         await _bind_card_transactions(entrypoint, service, persistence=card_persistence, grant_store=grant_store)
+    # The Hub checks a conversation's owner and a turn's liveness in KDCube's records.
+    pg_pool = getattr(entrypoint, "pg_pool", None)
+    if pg_pool is not None:
+        from kdcube_ai_app.apps.chat.sdk.context.vector.conv_index import ConvIndex
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.conversation_registry import (
+            KDCubeConversationRegistry,
+        )
+
+        service.bind_conversation_registry(KDCubeConversationRegistry(
+            conv_index=ConvIndex(pool=pg_pool), redis=redis, tenant=tenant, project=project))
     return service
 
 
@@ -2164,6 +2298,27 @@ async def _card_participant_callers(entrypoint: Any, persistence: Any) -> Any:
         card_store=getattr(persistence, "card_store", None), card_service=getattr(persistence, "card_service", None))
 
 
+async def _candidate_attestation_secret(entrypoint: Any) -> str:
+    config = _connections_config(entrypoint)
+    options = config.get("card_transactions")
+    if (not card_transactions_enabled(config) or not isinstance(options, Mapping)
+            or options.get("candidate_registration_enabled") is not True):
+        return ""
+    reference = options.get("candidate_registration_attestation_secret_ref")
+    if type(reference) is not str or not reference.strip():
+        return ""
+    if any(reference in (descriptor.request_secret_ref, descriptor.receipt_secret_ref,
+                         descriptor.authority_secret_ref, descriptor.authority_request_secret_ref)
+           for descriptor in participant_caller_descriptors(config).values()):
+        return ""
+    try:
+        secret = await _bundle_secret_value(entrypoint, secret_path=reference,
+                                            trace_scope="candidate-set-attestation", warn_missing=False)
+    except Exception:
+        return ""
+    return secret if type(secret) is str and len(secret.encode("utf-8")) >= 32 else ""
+
+
 async def _project_authorization_service(entrypoint: Any) -> AutomationAccessService:
     """W389: the service the project authorize operations read through, without the request-wide composition.
 
@@ -2256,18 +2411,164 @@ def _delegated_to_kdcube_operations(entrypoint: Any, platform_user_id: str) -> A
     )
 
 
-def _delegated_to_kdcube_oauth_state_store(entrypoint: Any) -> RedisOAuthStateStore:
+def _incident_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+def _safe_failure_message(code: str, exc: BaseException) -> str:
+    """The message for an *unexpected* failure: its code and an incident id,
+    never the exception text, which can name internals. The exception is
+    logged with the same incident id so the operator can find it.
+
+    Deliberate rejections are different: a route that catches ``ValueError``
+    (or a record error with a reason code) returns that reason, because the
+    person needs it to correct the request ("require Once or Always").
+    """
+    incident = _incident_id()
+    LOGGER.warning(
+        "[connection-hub] request failed code=%s incident=%s error=%s",
+        code,
+        incident,
+        type(exc).__name__,
+    )
+    return f"The request could not be completed (reason code {code}, incident {incident})."
+
+
+ACCOUNT_CONNECT_STATE_UNAVAILABLE = "account_connect_state_unavailable"
+ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE = "account_connect_attempt_unavailable"
+ACCOUNT_CONNECT_FAILED = "account_connect_failed"
+_ACCOUNT_CONNECT_FAILED_REASON = "The connection could not be completed. Start the connection again."
+_ACCOUNT_CONNECT_STATE_REASON = (
+    "The connection attempt could not be stored or read right now. Start the connection again."
+)
+_ACCOUNT_CONNECT_ATTEMPT_REASON = (
+    "This connection attempt is unknown, expired or already used. Start the connection again."
+)
+
+
+class _AccountConnectStateStore(OAuthStateStore):
+    """Account-connect state with coded, safe outcomes.
+
+    A custody failure (Redis unreachable or erroring, the state secret
+    missing) becomes ``account_connect_state_unavailable``; an attempt that is
+    unknown, expired, already used, fenced by a Redis restart, or written by an
+    older release to the secret provider becomes
+    ``account_connect_attempt_unavailable``. Both carry a short reason for the
+    person and are logged with the code and the error type only.
+    """
+
+    def __init__(self, inner: OAuthStateStore) -> None:
+        self._inner = inner
+
+    @staticmethod
+    def _unavailable(exc: BaseException, *, operation: str) -> OneTimeStateUnavailable:
+        LOGGER.warning(
+            "[connection-hub.delegated_to_kdcube] account-connect state unavailable code=%s operation=%s error=%s",
+            ACCOUNT_CONNECT_STATE_UNAVAILABLE,
+            operation,
+            type(exc).__name__,
+        )
+        return OneTimeStateUnavailable(ACCOUNT_CONNECT_STATE_UNAVAILABLE, reason=_ACCOUNT_CONNECT_STATE_REASON)
+
+    async def put(self, state: str, payload: Mapping[str, Any], *, ttl_seconds: int) -> None:
+        try:
+            await self._inner.put(state, payload, ttl_seconds=ttl_seconds)
+        except Exception as exc:
+            if is_custody_failure(exc, OneTimeStateError):
+                raise self._unavailable(exc, operation="put") from exc
+            raise
+
+    async def pop(self, state: str) -> dict[str, Any] | None:
+        try:
+            payload = await self._inner.pop(state)
+        except Exception as exc:
+            if is_custody_failure(exc, OneTimeStateError):
+                raise self._unavailable(exc, operation="pop") from exc
+            raise
+        if payload is None:
+            LOGGER.info(
+                "[connection-hub.delegated_to_kdcube] account-connect attempt unavailable code=%s state=%s",
+                ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE,
+                state_digest(state) if state else "",
+            )
+            raise OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON)
+        return payload
+
+
+async def _account_connect_state_secret(entrypoint: Any) -> str:
+    """The account-connect state secret, or the coded outcome when it is missing.
+
+    Signing (start) and verification (callback) both need it; without this
+    check they fail inside the package with an uncoded ``ValueError``.
+    """
+    secret = await _delegated_to_kdcube_oauth_state_secret(entrypoint)
+    if not str(secret or "").strip():
+        LOGGER.warning(
+            "[connection-hub.delegated_to_kdcube] account-connect state secret not configured code=%s",
+            ACCOUNT_CONNECT_STATE_UNAVAILABLE,
+        )
+        raise OneTimeStateUnavailable(ACCOUNT_CONNECT_STATE_UNAVAILABLE, reason=_ACCOUNT_CONNECT_STATE_REASON)
+    return secret
+
+
+def _account_connect_attempt_unavailable(state: str, *, why: str) -> OneTimeStateUnavailable:
+    LOGGER.info(
+        "[connection-hub.delegated_to_kdcube] account-connect attempt unavailable code=%s why=%s state=%s",
+        ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE,
+        why,
+        state_digest(state) if state else "",
+    )
+    return OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON)
+
+
+async def _consumed_account_connect_state(
+    state_store: OAuthStateStore, state: str, secret: str
+) -> dict[str, Any]:
+    """The connection context behind the callback state, consumed once.
+
+    The state is a random reference with this Hub's signature; its context is
+    only in the state store. The package checks the signature before it touches
+    the store, then the record's nonce and expiry. An unreadable, inauthentic
+    or expired state is ``account_connect_attempt_unavailable``: the person
+    starts again. The store's own coded outcomes pass through unchanged.
+    """
+    raw = str(state or "").strip()
+    try:
+        payload = await consume_oauth_state(state_store, state=raw, secret=secret)
+    except ValueError:
+        raise _account_connect_attempt_unavailable(raw, why="not_valid") from None
+    if not str(payload.get("user_id") or "").strip():
+        raise _account_connect_attempt_unavailable(raw, why="no_user")
+    return payload
+
+
+def _delegated_to_kdcube_oauth_state_store(entrypoint: Any) -> OAuthStateStore:
     tenant, project = _runtime_tenant_project(entrypoint)
     settings = get_settings()
     redis = getattr(entrypoint, "redis", None) or get_async_redis_client(settings.REDIS_URL)
-    return RedisOAuthStateStore(
-        redis,
-        prefix=f"kdcube:connection-hub:{tenant}:{project}:delegated-to-kdcube:oauth-state",
-        secret_store=ephemeral_secret_store(
-            namespace="login-attempts",
-            settings=settings,
-            bundle_id=_entrypoint_bundle_id(entrypoint),
-        ),
+    # The pointer keeps its established prefix, so attempts in flight during an
+    # upgrade are still found (and then refused, see _AccountConnectStateStore).
+    pointer_prefix = f"kdcube:connection-hub:{tenant}:{project}:delegated-to-kdcube:oauth-state"
+    # The payload is new and app-owned: tenant-first through the SDK helper.
+    # It stays in Redis with the attempt's TTL, sealed with the account-connect
+    # state secret; never the deployment's secret provider, which has no expiry,
+    # bills per record, and accumulates abandoned attempts.
+    payload_prefix = ns_key(
+        "kdcube:connection-hub:delegated-to-kdcube:oauth-state",
+        tenant=tenant,
+        project=project,
+    )
+    return _AccountConnectStateStore(
+        RedisOAuthStateStore(
+            redis,
+            prefix=pointer_prefix,
+            secret_store=RedisOneTimeStatePayloadStore(
+                redis,
+                prefix=payload_prefix,
+                namespace="account-connect",
+                seal_secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint),
+            ),
+        )
     )
 
 
@@ -2889,6 +3190,196 @@ async def _describe_authorities(entrypoint: Any) -> Dict[str, Any]:
     return {"ok": True, "platform": platform_row, "authorities": authorities_out, "discovered": discovered}
 
 
+def _agent_conversation(request: Any, client_id: str) -> str:
+    """The conversation a resident agent's gateway call names, for its consent link; "" for other clients."""
+    from connection_hub.delegated_credentials.consent_denial import request_conversation_id
+
+    return request_conversation_id(request) if str(client_id or "").startswith("kdcube-agent:") else ""
+
+
+def _consent_conversation(payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """The conversation a hosted agent's consent was raised in, as its link names it."""
+    conversation_id = str(payload.get("conversation_id") or "").strip()
+    if not conversation_id:
+        return {}
+    epoch = payload.get("conversation_epoch")
+    try:
+        epoch = int(epoch) if epoch not in (None, "") else None
+    except (TypeError, ValueError):
+        raise ValueError("conversation_epoch must be an integer") from None
+    return {"conversation_id": conversation_id, "conversation_epoch": epoch}
+
+
+_DESCRIPTOR_PUBLICATION = DescriptorControlPublication()
+
+
+async def _publish_descriptor_control_first(
+    entrypoint: Any, service: Any, user: Mapping[str, Any], *, control_id: str, holder_subject: str,
+    debounce: bool,
+) -> Optional[DescriptorPublication]:
+    """Ask the agent's application to publish its descriptor before an administrator reads or saves it.
+
+    None when the request is not about an application's shared descriptor
+    Control. Called outside any Card key: the platform's publisher takes the
+    application's publication lock and calls this Hub back.
+    """
+
+    if not holder_subject:
+        return None
+    target = await service.descriptor_control_target(
+        user, control_id=control_id, holder_subject=holder_subject)
+    if target is None:
+        return None
+    tenant, project = _runtime_tenant_project(entrypoint)
+    if (target.tenant, target.project) != (tenant, project):
+        return DescriptorPublication("unavailable")
+    from kdcube_ai_app.apps.chat.sdk.infra.descriptor_control_publisher import (
+        get_current_descriptor_control_publisher,
+    )
+
+    # A catalog move (another application's reload) asks again inside the debounce window.
+    try:
+        catalog_version = await service.active_catalog_version()
+    except Exception:  # noqa: BLE001 - an unreadable catalog: a debounced ask stays per agent
+        catalog_version = ""
+    return await _DESCRIPTOR_PUBLICATION.publish_first(
+        get_current_descriptor_control_publisher(), tenant=tenant, project=project,
+        application=target.application, agent=target.agent, debounce=debounce,
+        catalog_version=catalog_version)
+
+
+def _shared_control_publisher(entrypoint: Any) -> Callable[[str], Awaitable[str]]:
+    """Ask an agent's application, in this runtime, to publish its shared descriptor Control.
+
+    The migration calls it before taking any Card key. An agent of another
+    tenant or project, or an issuer_ref that names no single agent, is
+    ``unavailable``; the platform's answer is returned as is.
+    """
+
+    async def publish(issuer_ref: str) -> str:
+        from connection_hub.delegated_credentials.application_resources import ApplicationResource
+        from kdcube_ai_app.apps.chat.sdk.infra.descriptor_control_publisher import (
+            get_current_descriptor_control_publisher,
+        )
+
+        try:
+            target = ApplicationResource.parse(issuer_ref)
+        except ValueError:
+            return "unavailable"
+        tenant, project = _runtime_tenant_project(entrypoint)
+        if (target.tenant, target.project) != (tenant, project) or "*" in (target.application, target.agent):
+            return "unavailable"
+        publication = await _DESCRIPTOR_PUBLICATION.publish_first(
+            get_current_descriptor_control_publisher(), tenant=tenant, project=project,
+            application=target.application, agent=target.agent, debounce=False)
+        return publication.state
+
+    return publish
+
+
+async def _owner_save_after_publication(
+    entrypoint: Any, service: Any, user: Mapping[str, Any], result: Any, *, access_id: str, holder_subject: str,
+    save: Callable[[], Awaitable[Any]],
+) -> Any:
+    """The owner's Save of an Agent Card whose shared Control only a publication can make current.
+
+    The Hub re-pins or re-expands a Control whose catalog moved; when it
+    cannot (an entry the Control holds was removed), the package answers
+    ``agent_descriptor_control_needs_publication``. Here, before any Card key,
+    the agent's application is asked to publish (single-flight per agent), and
+    the Save runs once more. A publication that narrowed the Control under the
+    owner's choice answers ``descriptor_control_changed``, naming what it removed.
+    """
+
+    from connection_hub.delegated_credentials.controls.descriptor_publication import removed_control_entries
+    from connection_hub.delegated_credentials.descriptor_control_current import NEEDS_PUBLICATION
+
+    if holder_subject or not isinstance(result, dict) or result.get("error") != NEEDS_PUBLICATION:
+        return result
+    owned = await service.owner_descriptor_control(user, access_id=access_id)
+    if owned is None:
+        return result
+    target, before = owned
+    tenant, project = _runtime_tenant_project(entrypoint)
+    if (target.tenant, target.project) != (tenant, project):
+        return result
+    from kdcube_ai_app.apps.chat.sdk.infra.descriptor_control_publisher import (
+        get_current_descriptor_control_publisher,
+    )
+
+    try:
+        catalog_version = await service.active_catalog_version()
+    except Exception:  # noqa: BLE001 - the ask stays per agent
+        catalog_version = ""
+    publication = await _DESCRIPTOR_PUBLICATION.publish_first(
+        get_current_descriptor_control_publisher(), tenant=tenant, project=project,
+        application=target.application, agent=target.agent, debounce=False, catalog_version=catalog_version)
+    if not publication.current:
+        return result
+    retried = await save()
+    if publication.changed and isinstance(retried, dict) and retried.get("ok") is False:
+        after = await service.owner_descriptor_control(user, access_id=access_id)
+        removed = removed_control_entries(before, after[1]) if after is not None else []
+        if removed:
+            return descriptor_control_changed_refusal(publication, removed=removed)
+    return retried
+
+
+async def _with_descriptor_publication(
+    service: Any, result: Any, publication: Optional[DescriptorPublication], *, control_id: str,
+    holder_subject: str,
+) -> Any:
+    """Add what the application answered, and the revision and time of the Control shown."""
+
+    if publication is None or not isinstance(result, dict) or result.get("ok") is False:
+        return result
+    access = result.get("access") if isinstance(result.get("access"), Mapping) else {}
+    view = publication.to_dict(
+        published_revision=access.get("card_revision"),
+        published_at=await service.descriptor_control_revision_time(
+            control_id=control_id, holder_subject=holder_subject),
+    )
+    result["descriptor_publication"] = view
+    for key in ("card", "control_card", "access"):
+        if isinstance(result.get(key), dict):
+            result[key]["descriptor_publication"] = view
+    return result
+
+
+def _removed_outside_control(payload: Mapping[str, Any]) -> Optional[Dict[str, Dict[str, list]]]:
+    """``removed_outside_control``: resource -> namespace -> operations the owner removes from the Card."""
+    raw = payload.get("removed_outside_control")
+    if raw is None:
+        return None
+    if not isinstance(raw, Mapping):
+        raise ValueError("removed_outside_control must be an object")
+    out: Dict[str, Dict[str, list]] = {}
+    for resource, namespaces in raw.items():
+        if not isinstance(namespaces, Mapping):
+            raise ValueError("removed_outside_control entries must be objects")
+        out[str(resource)] = {str(namespace): [str(op) for op in (operations or []) if str(op or "").strip()]
+                              for namespace, operations in namespaces.items()
+                              if isinstance(operations, (list, tuple))}
+    return out
+
+
+# The web apps that serve bundles in a KDCube process, the processor first. Read from
+# ``sys.modules`` only: a module this process did not load is never imported here.
+_SERVING_APP_MODULES = ("kdcube_ai_app.apps.chat.proc.web_app", "kdcube_ai_app.apps.chat.ingress.web_app")
+
+
+def _serving_process_app() -> Any:
+    """The web app of the process this code runs in, for an in-process carrier (W2437)."""
+    import sys
+    from starlette.datastructures import State
+
+    for name in _SERVING_APP_MODULES:
+        app = getattr(sys.modules.get(name), "app", None)
+        if isinstance(getattr(app, "state", None), State):
+            return app
+    return SimpleNamespace(state=State())
+
+
 def _runtime_tenant_project(entrypoint: Any) -> tuple[str, str]:
     ident = entrypoint.runtime_identity()
     tenant = str(ident.get("tenant") or "default").strip()
@@ -3083,7 +3574,14 @@ async def _validate_telegram_init_data_any(
                 "",
             )
         except Exception as exc:
-            last_error = str(exc)
+            # The reason is returned to the caller as its message: a code,
+            # never the exception text.
+            LOGGER.info(
+                "[connection-hub.telegram] init data rejected by authenticator=%s error=%s",
+                auth_id,
+                type(exc).__name__,
+            )
+            last_error = "telegram_init_data_invalid"
     return None, "", "", "", last_error
 
 
@@ -3190,14 +3688,7 @@ def _authenticated_platform_request_context(entrypoint: Any) -> Dict[str, Any]:
     if user_type not in {"registered", "paid", "privileged"}:
         return {}
 
-    platform_authority_ids = {"platform", "kdcube.platform"}
-    registry_authorities = _authority_registry_config(entrypoint).get("authorities")
-    if isinstance(registry_authorities, Mapping):
-        platform_authority_ids.update(
-            str(configured_id).strip()
-            for configured_id, configured in registry_authorities.items()
-            if isinstance(configured, Mapping) and _bool(configured.get("platform"), False)
-        )
+    platform_authority_ids = _platform_authority_ids(entrypoint)
     comm = getattr(entrypoint, "comm", None)
     platform_user_id = str(
         authority.get("platform_user_id")
@@ -3366,6 +3857,153 @@ async def _identity_provider_subject_resolve(entrypoint: Any, payload: Mapping[s
         return {"ok": False, "error": "identity_lookup_ambiguous", "provider": provider}
     _identity_subject_audit(service_id, platform_user, provider, "resolved")
     return {"ok": True, "provider": provider, "provider_subject": subjects[0]}
+
+
+# W1874: one person confirms one action on their own device, and Hub issues
+# nothing (connection_hub.delegated_credentials.action_confirmation). A
+# registered admission service whose resources name the action-confirmation
+# resource creates and polls one, with its own one-use HMAC proof; only the
+# person it names reads it and decides it, signed in to Hub as themselves.
+ACTION_CONFIRMATION_PAGE = "public/widgets/connections_settings"
+
+
+def _action_confirmation_audit(service_id: str, operation: str, outcome: str) -> None:
+    LOGGER.info("[connection-hub.action_confirmation] service=%s operation=%s outcome=%s",
+                service_id, operation, outcome)
+
+
+def _action_confirmation_store(entrypoint: Any) -> "action_confirmations.ActionConfirmationStore":
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return action_confirmations.ActionConfirmationStore(redis, tenant, project)
+
+
+async def _action_confirmation_service(entrypoint: Any, raw_proof: Any, *, operation: str, digest: str,
+                                       now: int | None = None) -> tuple[str, Dict[str, Any] | None]:
+    """The proven service id, or a refusal: the same checks as the provider-subject lookup."""
+
+    proof = {key: str((raw_proof or {}).get(key) or "") for key in ("service_id", "timestamp", "nonce", "signature")} \
+        if isinstance(raw_proof, Mapping) else {"service_id": "", "timestamp": "", "nonce": "", "signature": ""}
+    service_id = proof["service_id"]
+    if not service_id or not proof["signature"] or not proof["nonce"]:
+        _action_confirmation_audit(service_id, operation, "no_service_proof")
+        return service_id, {"ok": False, "error": "action_confirmation_requires_service_proof", "status": 403}
+    config = AdmissionConfig.from_connections(_connections_config(entrypoint))
+    service = config.service(service_id) if config.enabled else None
+    if service is None or not service.allows_resource(action_confirmations.RESOURCE):
+        _action_confirmation_audit(service_id, operation, "not_permitted")
+        return service_id, {"ok": False, "error": "action_confirmation_not_permitted", "status": 403}
+    secret = await _bundle_secret_value(
+        entrypoint, secret_path=service.secret_ref,
+        trace_scope=f"action_confirmation.service.{service.service_id}", warn_missing=True)
+    reason = ""
+    try:
+        issued_at = int(proof["timestamp"])
+    except ValueError:
+        issued_at, reason = 0, "timestamp_invalid"
+    current = int(time.time()) if now is None else int(now)
+    if len(secret.encode("utf-8")) < action_confirmations.MIN_SECRET_BYTES:
+        reason = "service_secret_unavailable"
+    elif not reason and abs(current - issued_at) > max(1, config.max_clock_skew_seconds):
+        reason = "timestamp_outside_window"
+    elif not reason:
+        expected = action_confirmations.signature(
+            secret=secret, service_id=service_id, timestamp=proof["timestamp"], nonce=proof["nonce"],
+            operation=operation, digest=digest)
+        if not hmac.compare_digest(expected, proof["signature"]):
+            reason = "signature_invalid"
+    if reason:
+        _action_confirmation_audit(service_id, operation, f"proof_refused:{reason}")
+        return service_id, {"ok": False, "error": "action_confirmation_proof_invalid", "reason": reason,
+                            "status": 403}
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    if not await redis.set(f"connection_hub:action_confirmation_nonce:{service_id}:{proof['nonce']}", "1",
+                           nx=True, ex=config.nonce_ttl_seconds):
+        _action_confirmation_audit(service_id, operation, "proof_replayed")
+        return service_id, {"ok": False, "error": "action_confirmation_proof_replayed", "status": 403}
+    return service_id, None
+
+
+def _action_confirmation_refusal(exc: Exception) -> Dict[str, Any]:
+    if isinstance(exc, action_confirmations.ActionConfirmationError):
+        return {"ok": False, "error": exc.code, "status": 404 if exc.code.endswith("not_found") else 400}
+    return {"ok": False, "error": "action_confirmation_unavailable", "status": 503}
+
+
+async def _action_confirmation_create(entrypoint: Any, payload: Mapping[str, Any],
+                                      *, now: int | None = None) -> Dict[str, Any]:
+    subject = str(payload.get("subject") or "").strip()
+    raw_lines = payload.get("lines")
+    purpose = str(payload.get("purpose") or "").strip()
+    try:
+        lines = action_confirmations.validate_lines(raw_lines)
+    except action_confirmations.ActionConfirmationError as exc:
+        return _action_confirmation_refusal(exc)
+    digest = action_confirmations.request_digest(subject=subject, lines=lines, purpose=purpose)
+    service_id, refused = await _action_confirmation_service(
+        entrypoint, payload.get("service_proof"), operation=action_confirmations.OPERATION_CREATE, digest=digest,
+        now=now)
+    if refused:
+        return refused
+    try:
+        confirmation_id, expires_at = await _action_confirmation_store(entrypoint).create(
+            service_id=service_id, subject=subject, lines=lines, now=now)
+    except (action_confirmations.ActionConfirmationError, action_confirmations.ActionConfirmationUnavailable) as exc:
+        _action_confirmation_audit(service_id, "create", "refused")
+        return _action_confirmation_refusal(exc)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    path = _append_query(f"/api/integrations/bundles/{tenant}/{project}/{BUNDLE_ID}/{ACTION_CONFIRMATION_PAGE}",
+                         {"confirm": confirmation_id})
+    _action_confirmation_audit(service_id, "create", "created")
+    return {"ok": True, "confirmation_id": confirmation_id, "expires_at": expires_at, "confirm_path": path}
+
+
+async def _action_confirmation_poll(entrypoint: Any, payload: Mapping[str, Any],
+                                    *, now: int | None = None) -> Dict[str, Any]:
+    confirmation_id = str(payload.get("confirmation_id") or "").strip()
+    service_id, refused = await _action_confirmation_service(
+        entrypoint, payload.get("service_proof"), operation=action_confirmations.OPERATION_POLL,
+        digest=action_confirmations.poll_digest(confirmation_id), now=now)
+    if refused:
+        return refused
+    try:
+        result = await _action_confirmation_store(entrypoint).poll(confirmation_id, service_id=service_id, now=now)
+    except action_confirmations.ActionConfirmationUnavailable as exc:
+        return _action_confirmation_refusal(exc)
+    if result.decided:
+        _action_confirmation_audit(service_id, "poll", result.status)
+    return {"ok": True, "status": result.status, "decided_by": result.decided_by}
+
+
+async def _action_confirmation_read(entrypoint: Any, payload: Mapping[str, Any], *, user_id: Optional[str] = None,
+                                    now: int | None = None) -> Dict[str, Any]:
+    user = _platform_user_payload(entrypoint, user_id=user_id)
+    if not user:
+        return {"ok": False, "error": "action_confirmation_requires_authenticated_user", "status": 401}
+    try:
+        seen = await _action_confirmation_store(entrypoint).read(
+            payload.get("confirmation_id"), subject=user["sub"], now=now)
+    except (action_confirmations.ActionConfirmationError, action_confirmations.ActionConfirmationUnavailable) as exc:
+        return _action_confirmation_refusal(exc)
+    config = AdmissionConfig.from_connections(_connections_config(entrypoint))
+    service = config.service(seen.service_id) if config.enabled else None
+    return {"ok": True, "confirmation_id": seen.confirmation_id, "service_id": seen.service_id,
+            "service_label": str(getattr(service, "label", "") or seen.service_id), "lines": list(seen.lines),
+            "state": seen.state, "expires_at": seen.expires_at}
+
+
+async def _action_confirmation_decide(entrypoint: Any, payload: Mapping[str, Any], *,
+                                      user_id: Optional[str] = None, now: int | None = None) -> Dict[str, Any]:
+    user = _platform_user_payload(entrypoint, user_id=user_id)
+    if not user:
+        return {"ok": False, "error": "action_confirmation_requires_authenticated_user", "status": 401}
+    decision = str(payload.get("decision") or "").strip()
+    try:
+        await _action_confirmation_store(entrypoint).decide(
+            payload.get("confirmation_id"), subject=user["sub"], decision=decision, now=now)
+    except (action_confirmations.ActionConfirmationError, action_confirmations.ActionConfirmationUnavailable) as exc:
+        return _action_confirmation_refusal(exc)
+    return {"ok": True, "state": decision}
 
 
 # W615: a project operation authorized for one PROVEN person, not the request's caller.
@@ -3600,6 +4238,55 @@ email_settings.configure_email_settings(
 )
 
 
+# A Card listing slower than this logs where its time went, phase by phase.
+_SLOW_LISTING_MS = 1000.0
+
+
+# One call reads the policies of at most this many Cards: what a page shows open, never a person's whole list.
+_INVOCATION_POLICY_READ_LIMIT = 50
+
+
+async def _delegated_access_listing(
+    entrypoint: Any, request: Any, user: Mapping[str, Any], timer: Any, *, policies_omitted: bool = False
+) -> Dict[str, Any]:
+    service = await _automation_access_service(entrypoint, request)
+    timer.lap("service")
+    response = await service.list_access(user)
+    if response.get("ok") is not True or policies_omitted:
+        return response
+    owner = str(response.get("platform_user_id") or "").strip()
+    try:
+        policy_service = _invocation_policy_service(entrypoint)
+        items = list(response.get("items") or [])
+        # One listing of the owner's policy folders, then a read only for the
+        # Cards that have one: most Cards have no policy.
+        access_ids = [str(item.get("access_id") or "") for item in items]
+        policies = (
+            await policy_service.list_for_cards(owner_subject=owner, access_ids=access_ids)
+            if access_ids
+            else {}
+        )
+        for item, access_id in zip(items, access_ids):
+            item["invocation_policies"] = [
+                policy.to_public_dict() for policy in policies[access_id]
+            ]
+    except Exception as exc:
+        return _invocation_policy_failure(exc)
+    timer.lap("policies")
+    return response
+
+
+def _succeeding_device_approval(entrypoint: Any) -> Any:
+    """The approval of a Card that takes over from another, when every part of it is here; else ``None``."""
+    try:
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import routes
+    except ImportError:
+        return None
+    if card_succession_store is None or not ROTATE_SHARED or getattr(entrypoint, "pg_pool", None) is None:
+        return None
+    return getattr(routes, "approve_succeeding_device", None)
+
+
 @bundle_entrypoint(
     name=ENTRYPOINT_NAME,
     version="0.1.0",
@@ -3718,6 +4405,9 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         pg_pool = self.pg_pool or kwargs.get("pg_pool")
         if pg_pool is not None:
             self.pg_pool = pg_pool
+            await launch_consent_store(self, *_runtime_tenant_project(self)).ensure_schema()
+            if card_succession_store is not None:
+                await card_succession_store(self, *_runtime_tenant_project(self)).ensure_schema()
         authority_config = _delegated_authority_config(self)
         if authority_config.backend == AUTHORITY_BACKEND_POSTGRESQL:
             if pg_pool is None:
@@ -3783,12 +4473,15 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "delegated_access_create": {"visibility": {"user_types": []}},
                             "control_card_get": {"visibility": {"user_types": []}},
                             "control_card_create": {"visibility": {"user_types": []}},
+                            "descriptor_controls_migrate": {"visibility": {"user_types": []}},
+                            "control_cards_list": {"visibility": {"user_types": []}},
                             "control_card_update": {"visibility": {"user_types": []}},
                             "project_control_card_get": {"visibility": {"user_types": []}},
                             "project_control_card_update": {"visibility": {"user_types": []}},
                             "project_control_card_attach": {"visibility": {"user_types": []}},
                             "project_control_card_detach": {"visibility": {"user_types": []}},
                             "project_person_control_get": {"visibility": {"user_types": []}},
+                            "project_person_controls_get": {"visibility": {"user_types": []}},
                             "project_agent_card_get": {"visibility": {"user_types": []}},
                             "project_agent_card_update": {"visibility": {"user_types": []}},
                             "project_agent_card_apply_profile": {"visibility": {"user_types": []}},
@@ -3817,6 +4510,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "delegated_access_project_control_attach": {"visibility": {"user_types": []}},
                             "delegated_access_project_control_detach": {"visibility": {"user_types": []}},
                             "delegated_invocation_policy_set": {"visibility": {"user_types": []}},
+                            "delegated_invocation_policies_read": {"visibility": {"user_types": []}},
                             "delegated_access_revoke": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_catalog": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_start_oauth": {"visibility": {"user_types": []}},
@@ -4507,8 +5201,16 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             except Exception as exc:  # noqa: BLE001 - retention retries next tick; recovery's report stands
                 LOGGER.warning("[connection-hub.card-transactions] collection retention failed reason=%s",
                                type(exc).__name__)
+        candidates = None
+        if callable(getattr(card_service, "candidate_set_section", None)):
+            try:
+                from connection_hub.delegated_credentials.cards.candidate_custody import CandidateCustody
+                candidates = await CandidateCustody(store=persistence.card_store, service=card_service).sweep_unadopted()
+            except Exception as exc:
+                LOGGER.warning("[connection-hub.card-transactions] candidate custody sweep failed reason=%s",
+                               type(exc).__name__)
         return {"enabled": True, **report, "stale_catalog_marker_cleared": stale_marker_age is not None,
-                "collections": collections, "resident_originals": resident_originals}
+                "collections": collections, "candidate_sets": candidates, "resident_originals": resident_originals}
 
     # ── named-service over HTTP (serves the whole contract) ──────────────────
 
@@ -4604,6 +5306,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     client_id_metadata_document_supported=(
                         parsed_cfg.client_id_metadata_documents.enabled
                     ),
+                    device_succession_supported=_succeeding_device_approval(self) is not None,
                 )
             )
         if path in {".well-known/oauth-protected-resource", "protected-resource"}:
@@ -4707,7 +5410,277 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
         return JSONResponse(status_code=404, content={"error": "oauth_route_not_found", "path": path})
 
+    @api(method="POST", alias="project_agent_launch_consent", route="operations", csrf=True,
+         **_api_visibility("project_agent_launch_consent"))
+    async def project_agent_launch_consent(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        owner = _protected_lifecycle_actor(self)
+        if not owner:
+            return {"ok": False, "error": "agent_launch_consent_requires_person", "status": 403}
+
+        async def approval_profile(resource: str) -> dict[str, Any]:
+            from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.routes import (
+                prepare_board_launch_profile,
+            )
+            if request is None:
+                return {"ok": False, "error": "agent_launch_approval_profile_unavailable", "status": 503}
+            await _bind_delegated_client_request_config(self, request)
+            return await prepare_board_launch_profile(request, owner=_platform_user_payload(self), resource=resource)
+
+        return await agent_launch_consent(
+            self, _payload(data, **kwargs), owner=owner, tenant_project=_runtime_tenant_project(self),
+            approval_profile=approval_profile,
+        )
+
+    async def _launch_owner_cards(
+        self, request: Any, owner: str, project_ref: str, resource: str, required_grants: list[str],
+        operation: str = "project.link_worker",
+    ) -> bool:
+        answer = await (await _automation_access_service(self, request)).project_operation_authorize(
+            {"user_id": owner}, project_ref=project_ref, resource=resource, operation=operation,
+            required_grants=required_grants, surface="application",
+        )
+        if answer.get("allowed") is not True and answer.get("retryable") is True:
+            raise OwnerCardsUnavailable("card_unreadable")   # a Card nobody can read now is not a missing one
+        return answer.get("ok") is True and answer.get("allowed") is True
+
+    @api(method="POST", alias="project_agent_launch_authorize", route="operations")
+    async def project_agent_launch_authorize(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        async def owner_cards(owner: str, project_ref: str, resource: str, required_grants: list[str], **asked: str) -> bool:
+            return await self._launch_owner_cards(request, owner, project_ref, resource, required_grants, **asked)
+
+        return await agent_launch_permission(
+            self, _payload(data, **kwargs), tenant_project=_runtime_tenant_project(self), owner_cards=owner_cards,
+        )
+
+    @api(method="POST", alias="project_agent_launch_pool", route="operations")
+    async def project_agent_launch_pool(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """W2585: the launch consents in force for the people the project host names; read-only, for that host."""
+        return await agent_launch_pool(self, _payload(data, **kwargs), tenant_project=_runtime_tenant_project(self))
+
+    def _launch_peer_request(self, request: Any) -> Any:
+        if request is not None:
+            return request
+        # The local bundle bridge has a platform actor but no HTTP request. This
+        # carrier supplies OAuth configuration and stores. It carries no credentials.
+        # W2437: the OAuth helpers read ``request.app.state`` for the services the
+        # serving process installed (the delegated serving readers, the stores), and
+        # Starlette's ``Request.app`` is ``scope["app"]``. The carrier names the app
+        # of the process it runs in, so every such read finds what a real request
+        # finds; only a process without one gets an empty state.
+        from starlette.requests import Request
+        from .surfaces.oauth_original_exchange_host import configured_issuer
+
+        delegated = _connections_config(self).get("delegated_credentials") or {}
+        issuer = urlsplit(configured_issuer((delegated.get("oauth") or {}).get("issuer")))
+        return Request({
+            "type": "http", "method": "POST", "scheme": issuer.scheme, "path": issuer.path or "/",
+            "root_path": "", "headers": [], "query_string": b"", "app": _serving_process_app(),
+            "server": (issuer.hostname, issuer.port or (443 if issuer.scheme == "https" else 80)),
+        })
+
+    async def _bind_launch_serving_resolvers(self, request: Any) -> None:
+        """Give the in-process carrier the delegated serving readers (W2437).
+
+        chat-proc installs these readers on its own web app's state; the carrier's
+        empty app has none, so the approve read the active catalog as "" and refused
+        every request with ``consent_catalog_changed``. The readers are built by the
+        SDK's own builder, once per entrypoint, and read the catalog fresh each time.
+        A request that already resolves them (a real HTTP request) is left alone.
+        """
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.serving import (
+            SERVING_RESOLVERS_ATTR,
+            build_delegated_serving_resolvers,
+            delegated_serving_resolvers,
+        )
+
+        if delegated_serving_resolvers(request) is not None:
+            return
+        resolvers = getattr(self, "_launch_serving_resolvers", None)
+        if resolvers is None:
+            tenant, project = _runtime_tenant_project(self)
+            resolvers = await build_delegated_serving_resolvers(
+                redis=getattr(self, "redis", None) or get_async_redis_client(get_settings().REDIS_URL),
+                tenant=tenant, project=project,
+            )
+            if resolvers is None:
+                return
+            self._launch_serving_resolvers = resolvers
+        setattr(request.state, SERVING_RESOLVERS_ATTR, resolvers)
+
+    async def _launch_consent_catalog(self, request: Any, profile: Mapping[str, Any], resource: str) -> Dict[str, Any]:
+        """The catalog version a delegated approve may use for this consent, and what it may give at most.
+
+        The consent stands until the person withdraws it, and it covers what they approved. It names the catalog
+        version it was saved under. When another version serves now, both are read and the standard worker profile they
+        give the resource is compared without prose. Equal: the approve goes on under the active version. Different: it
+        goes on too, with ``within``, the approved rights that still stand; what is new is left out. It is refused,
+        naming the change, only when the saved version is gone, when nothing that was approved can be told to stand, or
+        when the platform under this app cannot keep a Card within a limit.
+        """
+        import inspect
+
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.routes import (
+            approve_board_launch_device,
+        )
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.serving import (
+            delegated_serving_resolvers,
+        )
+
+        saved = str(profile.get("catalog_version") or "")
+        resolvers = delegated_serving_resolvers(request)
+        if not saved or resolvers is None:
+            return {"ok": True, "catalog_version": saved}
+        try:
+            active = await resolvers.catalog.resolve_active()
+            if not active or not getattr(active, "version", "") or active.version == saved:
+                return {"ok": True, "catalog_version": saved}
+            baseline = await resolvers.catalog.resolve_version(saved)
+        except Exception:  # noqa: BLE001 - an unreadable catalog decides nothing; the approve is not made
+            LOGGER.warning("W2478 launch consent catalog unreadable saved=%s", saved, exc_info=True)
+            return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
+        change = launch_profile_change(
+            saved=getattr(baseline, "connections", None) if baseline is not None else None,
+            active=getattr(active, "connections", None), resource=resource, permissions=profile.get("permissions"),
+        )
+        if change:
+            within = launch_profile_within(
+                saved=getattr(baseline, "connections", None) if baseline is not None else None,
+                active=getattr(active, "connections", None), resource=resource, permissions=profile.get("permissions"),
+            )
+            keeps_within = "within" in inspect.signature(approve_board_launch_device).parameters
+            LOGGER.info("launch consent catalog changed saved=%s active=%s kept=%s change=%s", saved, active.version,
+                        within is not None and keeps_within, json.dumps(change, sort_keys=True))
+            if within is not None and keeps_within:
+                return {"ok": True, "catalog_version": str(active.version), "within": within}
+            return {"ok": False, "error": "consent_catalog_changed", "status": 409, "change": change,
+                    "saved_catalog_version": saved, "active_catalog_version": active.version}
+        LOGGER.info("W2478 launch consent kept across a wording-only catalog change saved=%s active=%s",
+                    saved, active.version)
+        return {"ok": True, "catalog_version": str(active.version)}
+
+    @api(method="POST", alias="project_agent_launch_approve", route="operations")
+    async def project_agent_launch_approve(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Decide the new agent's exact machine-attested device request."""
+        from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.routes import (
+            approve_board_launch_device,
+            prepare_board_launch_profile,
+        )
+        from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import current_peer_caller_bundle_id
+        from .services.project_membership import project_membership_config
+
+        payload = _payload(data, **kwargs)
+        provider = project_membership_config(self)
+        if not provider.provider_bundle_id or current_peer_caller_bundle_id() != provider.provider_bundle_id:
+            return {"ok": False, "error": "agent_launch_consent_project_host_required", "status": 403}
+        from .surfaces.oauth_original_exchange_host import OriginalExchangeHostingUnavailable
+
+        try:
+            request = self._launch_peer_request(request)
+        except (OriginalExchangeHostingUnavailable, ValueError):
+            return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
+        fields = ("project_ref", "owner_subject", "resource", "machine", "runtime", "runtime_session_id",
+                  "run_request_id", "account_fingerprint", "user_code")
+        if any(not isinstance(payload.get(key), str) or not payload[key] or len(payload[key]) > 512 for key in fields):
+            return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
+
+        async def owner_cards(owner: str, project_ref: str, resource: str, required_grants: list[str]) -> bool:
+            return await self._launch_owner_cards(request, owner, project_ref, resource, required_grants)
+
+        await _bind_delegated_client_request_config(self, request)
+        await self._bind_launch_serving_resolvers(request)
+        succeeds, approve = payload.get("succeeds"), approve_board_launch_device
+        if succeeds is not None:
+            # The new agent takes over from another of the same person in this project: its Card is no wider than that
+            # one's, and the person allowed this act by its own name.
+            approve = _succeeding_device_approval(self)
+            if approve is None:
+                return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
+            names = ("proof_access_id", "predecessor_access_id")
+            if (payload.get("delegated") is not True or not isinstance(succeeds, Mapping) or set(succeeds) != set(names)
+                    or any(not isinstance(succeeds[name], str) or not 0 < len(succeeds[name]) <= 256 for name in names)):
+                return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
+            approve = functools.partial(
+                approve, **succeeds, claims=card_succession_store(self, *_runtime_tenant_project(self)))
+        owner, resource = payload["owner_subject"], payload["resource"]
+        principal_ref = payload.get("actor_principal")
+        if payload.get("delegated") is True:
+            if not isinstance(principal_ref, str) or not principal_ref.startswith("card:") or not 5 < len(principal_ref) <= 256:
+                return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
+            grant = await agent_launch_permission(
+                self, {**payload, "action": "approve" if succeeds is None else ROTATE_SHARED},
+                tenant_project=_runtime_tenant_project(self),
+                owner_cards=owner_cards, include_approval_profile=True,
+            )
+            if grant.get("ok") is not True:
+                return grant
+            profile = grant.get("approval_profile")
+            if not isinstance(profile, Mapping) or profile.get("resource") != resource:
+                return {"ok": False, "error": "agent_launch_approval_requires_updated_consent", "status": 409}
+            # The stored grant contains only the catalog-pinned worker grants the
+            # person selected. The live owner Cards and launch grant stood above.
+            principal = {"user_id": owner, "permissions": profile.get("permissions") or []}
+            grant_version = grant["grant_version"]
+            # A catalog change never withdraws the consent: the new Card gets what was approved and still stands.
+            current = await self._launch_consent_catalog(request, profile, resource)
+            if current.get("ok") is not True:
+                return current
+            profile = {**profile, "catalog_version": current["catalog_version"]}
+            limit = {"within": current["within"]} if "within" in current else {}
+        else:
+            required = payload.get("required_grants")
+            try:
+                held = (principal_ref == f"user:{owner}" and _protected_lifecycle_actor(self) == owner
+                        and isinstance(required, list)
+                        and await owner_cards(owner, payload["project_ref"], resource, required))
+            except OwnerCardsUnavailable:
+                return {"ok": False, "error": "agent_launch_consent_unavailable", "status": 503}
+            if not held:
+                return {"ok": False, "error": "agent_launch_consent_owner_card_required", "status": 403}
+            principal = _platform_user_payload(self)
+            profile = await prepare_board_launch_profile(request, owner=principal, resource=resource)
+            if profile.get("ok") is not True:
+                return profile
+            grant_version, limit = "", {}
+        response = await approve(
+            request, owner=principal, board_bundle=provider.provider_bundle_id, resource=resource,
+            catalog_version=str(profile.get("catalog_version") or ""),
+            actor_principal=principal_ref, grant_version=grant_version, **limit,
+            **{key: payload[key] for key in fields if key not in ("owner_subject", "resource")},
+        )
+        result = json.loads(response.body)
+        if result.get("ok") is not True:
+            return {"ok": False, "error": result.get("error") or "agent_launch_approval_unavailable",
+                    "status": response.status_code}
+        return result
+
     # ── an attending agent's GitHub token (W371) ────────────────────────────
+
+    @api(method="POST", alias="project_owner_github_link_state", route="operations")
+    async def project_owner_github_link_state(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """The configured project host supplies the verified grantor from its serving Card; nobody else may ask."""
+        from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import current_peer_caller_bundle_id
+        from .services.project_membership import project_membership_config
+
+        provider = project_membership_config(self)
+        if not provider.provider_bundle_id or current_peer_caller_bundle_id() != provider.provider_bundle_id:
+            return {"ok": False, "error": "project_github_link_state_project_host_required", "status": 403}
+        payload = _payload(data, **kwargs)
+        owner = str(payload.get("owner_subject") or "").strip()
+        project_ref = str(payload.get("project_ref") or "").strip()
+        if not owner or not project_ref or is_application_authority_subject(owner):
+            return {"ok": False, "error": "project_github_link_state_requires_owner"}
+        key = await _project_github_key(self, request, {"user_id": owner})
+        return await key.link_state(project_ref=project_ref, request_id=_audit_request_id(request))
 
     @api(method="POST", alias="project_agent_github_token_issue", route="public")
     async def project_agent_github_token_issue(
@@ -4726,9 +5699,9 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
         payload = _payload(data, **kwargs)
         await _bind_delegated_client_request_config(self, request)
-        # The Card bearer rides its own header (surfaces/card_bearer.py): the
-        # platform's application-operation check never sees it, and the Card
-        # is authenticated here for identity only; the project host decides.
+        # Older clients use the dedicated header. Authorization clients need
+        # the exact issuer operation on their Card before reaching this route.
+        # The project host decides whether to release a key on either path.
         token = card_bearer(request)
         if token:
             denial = await authenticate_card_bearer(request, token)
@@ -4792,7 +5765,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
 
     # ── direct protected-service admission ──────────────────────────────────
 
-    @api(method="POST", alias="card_transaction_participant", route="public")
+    @api(method="POST", alias="card_transaction_participant", route="public", **_PROVED_BY_THE_PEERS_SIGNATURE)
     @request_counters.counted("card_transaction_participant")
     async def card_transaction_participant(
         self,
@@ -4888,7 +5861,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             nonce_prefix=f"connection-hub:{tenant}:{project}:card-invitation-census:nonce:")
         return await operation.answer(payload)
 
-    @api(method="POST", alias="card_census_read", route="public")
+    @api(method="POST", alias="card_census_read", route="public", **_PROVED_BY_THE_PEERS_SIGNATURE)
     @request_counters.counted("card_census_read")
     async def card_census_read(
         self,
@@ -4963,6 +5936,60 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             collection_lock=card_service.collection_section)
         return await operation.answer(payload)
 
+    @api(method="POST", alias="card_candidate_set_register", route="public")
+    @request_counters.counted("card_candidate_set_register")
+    async def card_candidate_set_register(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Any:
+        """Seal the exact authenticated lifecycle plan for an admitted peer."""
+        del request
+        return await self._candidate_set_operation(_payload(data, **kwargs), read_prepared=False)
+
+    @api(method="POST", alias="card_candidate_set_read_prepared", route="public", **_PROVED_BY_THE_PEERS_SIGNATURE)
+    @request_counters.counted("card_candidate_set_read_prepared")
+    async def card_candidate_set_read_prepared(
+        self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
+    ) -> Any:
+        """Read the already adopted versions for the exact admitted transaction."""
+        del request
+        return await self._candidate_set_operation(_payload(data, **kwargs), read_prepared=True)
+
+    async def _candidate_set_operation(self, payload, *, read_prepared: bool) -> Any:
+        from connection_hub.delegated_credentials.cards.candidate_custody import CandidateCustody
+        from connection_hub.delegated_credentials.cards.candidate_registration import CandidateRegistration
+
+        config = _connections_config(self)
+        options = config.get("card_transactions")
+        if (not card_transactions_enabled(config) or not isinstance(options, Mapping)
+                or (not read_prepared and options.get("candidate_registration_enabled") is not True)):
+            return {"ok": False, "status": 503, "error": {"code": "candidate_custody_registration_disabled"}}
+        unavailable = {"ok": False, "status": 503, "error": {"code": "candidate_custody_unavailable"}}
+        attestation_secret = "" if read_prepared else await _candidate_attestation_secret(self)
+        if not read_prepared and not attestation_secret:
+            return unavailable
+        redis = getattr(self, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+        persistence = await _delegated_card_persistence(self, redis)
+        if persistence is None:
+            return unavailable
+        card_service = getattr(persistence, "card_service", None)
+        if not callable(getattr(card_service, "candidate_set_section", None)):
+            return unavailable
+        try:
+            built = await _card_participant_callers(self, persistence)
+        except Exception as exc:
+            LOGGER.warning("[connection-hub.card-transactions] candidate registration unavailable reason=%s",
+                           type(exc).__name__)
+            return unavailable
+        tenant, project = _runtime_tenant_project(self)
+        operation = CandidateRegistration(
+            callers=built.callers, custody=CandidateCustody(store=persistence.card_store, service=card_service),
+            nonces=redis, nonce_prefix=f"connection-hub:{tenant}:{project}:card-candidates:nonce:",
+            tenant=tenant, app=f"{project}/connection-hub@1-0", attestation_secret=attestation_secret,
+        )
+        if read_prepared:
+            return await operation.read_prepared(payload)
+        return await operation.answer(payload)
+
     @api(method="POST", alias="card_lifecycle_plan", route="public")
     @request_counters.counted("card_lifecycle_plan")
     async def card_lifecycle_plan(
@@ -4996,7 +6023,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         operation = CardLifecyclePlanOperation(
             callers=built.callers, authorization=None, planner=plan_card_lifecycle,
             host=await _automation_access_service(self, None), nonces=redis, clock=time.time,
-            nonce_prefix=f"connection-hub:{tenant}:{project}:card-plan:nonce:")
+            nonce_prefix=f"connection-hub:{tenant}:{project}:card-plan:nonce:",
+            candidate_attestation_secret=await _candidate_attestation_secret(self))
         # Operator, 10 Oct: the PLAN hop of a Card save is traced by the plan's own request id
         # (the project logged its pairing with the save); a refusal names the Hub's fixed code.
         from connection_hub.card_save_trace import answer_outcome, hop, trace_scope
@@ -5025,7 +6053,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         Same peer authentication and scope entitlement as card_lifecycle_plan.
         PB authorized the save by role before STAGE; the Hub calls nothing
         back. The Card store (piece 1) writes each version once under the
-        Card's lock; the answer is links only.
+        Card's lock. An opted-in STAGE can also carry Board drift evidence.
         """
         del request
         payload = _payload(data, **kwargs)
@@ -5113,6 +6141,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             request_authority_revision=authority_revision,
                             request_approval_ticket=approval_ticket,
                             approval_context=admission.approval_context,
+                            conversation_id=_agent_conversation(request, view.client_id),
                         )
                     )
                 ),
@@ -5127,6 +6156,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                         outer_operation=admission.operation,
                         invocation_policy="choose",
                         invocation_change_id=change_id,
+                        conversation_id=_agent_conversation(request, view.client_id),
                     )
                 ),
                 replay_claims=replay_claims,
@@ -5675,6 +6705,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     outer_operation=decision.tool.name,
                     invocation_policy="choose",
                     invocation_change_id=invocation_id,
+                    conversation_id=_agent_conversation(request, view.client_id),
                 )
             ),
         )
@@ -5773,36 +6804,75 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         request: Any = None,
         user_id: Optional[str] = None,
         fingerprint: Optional[str] = None,
+        invocation_policies: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        """The person's Cards. ``invocation_policies=omit`` leaves out how often each operation may run, which is
+        one file per operation of every Card; ``delegated_invocation_policies_read`` answers it for the Cards
+        a page shows."""
         del fingerprint, kwargs
         user = _platform_user_payload(self, user_id=user_id)
         if not user:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
-        response = await (await _automation_access_service(self, request)).list_access(user)
-        if response.get("ok") is not True:
-            return response
-        owner = str(response.get("platform_user_id") or "").strip()
-        try:
-            policy_service = _invocation_policy_service(self)
-            items = list(response.get("items") or [])
-            # W419: one policy read per Card, read together a few at a time.
-            policies = await bounded_gather(
-                [
-                    policy_service.list_for_card(
-                        owner_subject=owner,
-                        access_id=str(item.get("access_id") or ""),
+        with timing_phases() as timer:
+            try:
+                return await _delegated_access_listing(
+                    self, request, user, timer, policies_omitted=str(invocation_policies or "") == "omit"
+                )
+            finally:
+                if timer.total_ms >= _SLOW_LISTING_MS:
+                    LOGGER.info(
+                        "[connection-hub.delegated_access_list] slow phases %s",
+                        timer.summary(),
                     )
-                    for item in items
-                ]
+
+    @api(
+        method="POST",
+        alias="delegated_invocation_policies_read",
+        route="operations",
+        csrf=True,
+        **_api_visibility("delegated_invocation_policies_read"),
+    )
+    async def delegated_invocation_policies_read(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        request: Any = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """How often each operation of the named Cards may run. Only the signed-in person's own policies are read:
+        another person's Card answers with none, like a Card that has none."""
+
+        del fingerprint, request
+        user = _platform_user_payload(self, user_id=user_id)
+        owner = _subject_from_user(user) if user else ""
+        if not owner:
+            return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
+        named = _payload(data, **kwargs).get("access_ids")
+        if not isinstance(named, list) or not all(isinstance(value, str) and value.strip() for value in named):
+            return {"ok": False, "error": "access_ids_invalid", "status": 400}
+        access_ids = list(dict.fromkeys(value.strip() for value in named))
+        if len(access_ids) > _INVOCATION_POLICY_READ_LIMIT:
+            return {
+                "ok": False,
+                "error": "access_ids_too_many",
+                "limit": _INVOCATION_POLICY_READ_LIMIT,
+                "status": 400,
+            }
+        try:
+            policies = await _invocation_policy_service(self).list_for_cards(
+                owner_subject=owner, access_ids=access_ids
             )
-            for item, card_policies in zip(items, policies):
-                item["invocation_policies"] = [
-                    policy.to_public_dict() for policy in card_policies
-                ]
         except Exception as exc:
             return _invocation_policy_failure(exc)
-        return response
+        return {
+            "ok": True,
+            "invocation_policies": {
+                access_id: [policy.to_public_dict() for policy in policies[access_id]]
+                for access_id in access_ids
+            },
+        }
 
     @api(
         method="POST",
@@ -5824,10 +6894,14 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         user = _platform_user_payload(self, user_id=user_id)
         if not user:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
-        return await (await _automation_access_service(self, request)).control_card_get(
-            user,
-            control_id=str(payload.get("control_id") or "").strip(),
-        )
+        service = await _automation_access_service(self, request)
+        control_id = str(payload.get("control_id") or "").strip()
+        holder_subject = str(payload.get("holder_subject") or "").strip()
+        publication = await _publish_descriptor_control_first(
+            self, service, user, control_id=control_id, holder_subject=holder_subject, debounce=True)
+        result = await service.control_card_get(user, control_id=control_id, holder_subject=holder_subject)
+        return await _with_descriptor_publication(
+            service, result, publication, control_id=control_id, holder_subject=holder_subject)
 
     @api(
         method="POST",
@@ -5892,8 +6966,98 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         return await (await _automation_access_service(self, request)).control_card_update(
             user,
             control_id=str(payload.get("control_id") or "").strip(),
+            holder_subject=str(payload.get("holder_subject") or "").strip(),
             _screen_save=True,
             **_control_card_changes(payload),
+        )
+
+    @api(
+        method="POST",
+        alias="descriptor_controls_migrate",
+        route="operations",
+        csrf=True,
+        **_api_visibility("descriptor_controls_migrate"),
+    )
+    async def descriptor_controls_migrate(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        request: Any = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """List, and with ``apply`` migrate, per-user descriptor Control copies.
+
+        A platform administrator runs it in the deployment window: first a dry
+        run (the default) whose report is reviewed, then ``{"apply": true,
+        "expected_digest": <the dry run's report_digest>}``. The apply acts only
+        on the reviewed state: without the digest it is refused
+        (``migration_digest_required``), and when the state changed since the
+        dry run it is refused too (``migration_state_changed``); neither
+        writes anything. Cards are written only in chat-proc.
+        """
+
+        del fingerprint
+        payload = _payload(data, **kwargs)
+        user = _platform_user_payload(self, user_id=user_id)
+        if not user:
+            return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
+        if not authority_has_platform_privilege(user.get("roles") or []):
+            return {"ok": False, "error": "platform_admin_required", "status": 403}
+        apply = payload.get("apply") is True
+        from connection_hub.delegated_credentials.cards.locks import CARD_WRITER_ROLE, current_process_role
+        from connection_hub.delegated_credentials.descriptor_control_migration import migrate_descriptor_controls
+
+        if apply and current_process_role() != CARD_WRITER_ROLE:
+            return {"ok": False, "error": "card_writer_process_required", "status": 409}
+        expected_digest = str(payload.get("expected_digest") or "").strip()
+        if apply and not expected_digest:
+            return {"ok": False, "error": "migration_digest_required", "status": 400}
+        storage_root = self.bundle_storage_root()
+        if storage_root is None:
+            return {"ok": False, "error": "card_store_unavailable", "status": 503}
+        store = _guarded_card_store(storage_root, entrypoint=self, lifecycle_lock_scope=_lifecycle_lock_scope(self))
+        host = await _automation_access_service(self, request)
+        if not apply:
+            return await migrate_descriptor_controls(host, store, apply=False,
+                                                     publish_shared=_shared_control_publisher(self))
+        answer = await migrate_descriptor_controls(host, store, apply=True,
+                                                   publish_shared=_shared_control_publisher(self),
+                                                   expected_digest=expected_digest)
+        # The decision, recorded: who applied which reviewed report, and what it did.
+        LOGGER.info(
+            "[connection-hub.descriptor_controls_migrate] actor=%s digest=%s outcome=%s copies=%s counts=%s",
+            user.get("user_id"), expected_digest,
+            "applied" if answer.get("ok") is True else str(answer.get("error") or "refused"),
+            answer.get("per_user_copies"), answer.get("counts"),
+        )
+        return answer
+
+    @api(method="GET", alias="control_cards_list", route="operations", **_api_visibility("control_cards_list"))
+    async def control_cards_list(
+        self,
+        request: Any = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """The Control cards tab: KDCube native Control Cards (platform administrators only) and the
+        Control Cards managed by apps that this viewer may read. Ids, labels and counts only."""
+
+        del fingerprint, kwargs
+        user = _platform_user_payload(self, user_id=user_id)
+        if not user:
+            return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
+        storage_root = self.bundle_storage_root()
+        if storage_root is None:
+            return {"ok": False, "error": "card_store_unavailable", "status": 503}
+        from connection_hub.delegated_credentials.control_cards_overview import list_control_cards
+
+        store = _guarded_card_store(storage_root, entrypoint=self, lifecycle_lock_scope=_lifecycle_lock_scope(self))
+        return await list_control_cards(
+            store,
+            viewer_subject=str(user.get("user_id") or ""),
+            platform_admin=authority_has_platform_privilege(user.get("roles") or []),
         )
 
     async def _project_control_card_access(self, request: Any) -> ProjectControlCardAccess:
@@ -6070,6 +7234,40 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             control_id=str(
                 payload.get("control_id") or payload.get("control_card_id") or ""
             ).strip(),
+            request_id=_audit_request_id(request),
+        )
+
+    @api(
+        method="POST",
+        alias="project_person_controls_get",
+        route="operations",
+        csrf=True,
+        **_api_visibility("project_person_controls_get"),
+    )
+    async def project_person_controls_get(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        request: Any = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """W2203: several live people's project Control Cards in one read, against one read of the catalog."""
+
+        del fingerprint
+        payload = _payload(data, **kwargs)
+        user = _platform_user_payload(self, user_id=user_id)
+        if not user:
+            return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
+        subjects = payload.get("target_subjects")
+        if not isinstance(subjects, list) or not all(isinstance(subject, str) for subject in subjects):
+            return {"ok": False, "error": "project_person_controls_targets_invalid", "status": 400}
+        return await (
+            await _automation_access_service(self, request)
+        ).project_person_controls_get(
+            user,
+            project_ref=str(payload.get("project_ref") or "").strip(),
+            target_subjects=subjects,
             request_id=_audit_request_id(request),
         )
 
@@ -7260,91 +8458,135 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         )
         try:
             access_service = await _automation_access_service(self, request)
-            if "reset_to_control_defaults" in payload:
+            if "return_to_descriptor" in payload:
+                # The administrator hands a descriptor Control back to its descriptor.
+                if payload.get("return_to_descriptor") is not True:
+                    raise ValueError("return_to_descriptor must be true")
+                _result = await access_service.return_control_to_descriptor(
+                    user,
+                    access_id=_access_id_for_log,
+                    # An application's shared descriptor Control (verified by the Hub).
+                    holder_subject=str(payload.get("holder_subject") or "").strip(),
+                    expected_card_revision=_expected_card_revision(payload),
+                    expected_catalog_version=str(payload.get("expected_catalog_version") or "").strip() or None,
+                )
+            elif "reset_to_control_defaults" in payload:
                 if payload.get("reset_to_control_defaults") is not True:
                     raise ValueError("reset_to_control_defaults must be true")
+                if "revoke" in payload:
+                    raise ValueError("reset_to_control_defaults cannot include revoke")
                 if "selected_capabilities" in payload:
                     raise ValueError(
                         "reset_to_control_defaults cannot include selected_capabilities"
                     )
-                _result = await access_service.update_agent_capability_selection(
-                    user,
-                    access_id=_access_id_for_log,
-                    selected_capabilities=None,
-                    expected_card_revision=_expected_card_revision(payload),
-                    reset_to_control_defaults=True,
-                )
+                async def _reset_save() -> Any:
+                    return await access_service.update_agent_capability_selection(
+                        user,
+                        access_id=_access_id_for_log,
+                        selected_capabilities=None,
+                        expected_card_revision=_expected_card_revision(payload),
+                        reset_to_control_defaults=True,
+                    )
+
+                _result = await _owner_save_after_publication(
+                    self, access_service, user, await _reset_save(), access_id=_access_id_for_log,
+                    holder_subject="", save=_reset_save)
             elif "selected_capabilities" in payload:
                 selected_capabilities = payload.get("selected_capabilities")
                 if not isinstance(selected_capabilities, Mapping):
                     raise ValueError("selected_capabilities must be an object")
-                _result = await access_service.update_agent_capability_selection(
-                    user,
-                    access_id=_access_id_for_log,
-                    selected_capabilities=dict(selected_capabilities),
-                    expected_card_revision=_expected_card_revision(payload),
-                )
+                async def _selection_save() -> Any:
+                    return await access_service.update_agent_capability_selection(
+                        user,
+                        access_id=_access_id_for_log,
+                        selected_capabilities=dict(selected_capabilities),
+                        expected_card_revision=_expected_card_revision(payload),
+                        revoke=_revoke_requested(payload),
+                    )
+
+                _result = await _owner_save_after_publication(
+                    self, access_service, user, await _selection_save(), access_id=_access_id_for_log,
+                    holder_subject="", save=_selection_save)
             else:
                 async def authorize_agent_card(access_id: str, project_ref: str) -> Any:
                     # W727: the owner's Save of a bound agent Card changes it only as its project allows.
                     agent_cards = await self._project_agent_card_access(request)
                     return await agent_cards.authorize_write(user, access_id=access_id, project_ref=project_ref)
 
-                _result = await access_service.update_access(
-                    user,
-                    access_id=_access_id_for_log,
-                    _authorize_agent_card=authorize_agent_card,
-                    # W737: omitted stays omitted (an Accept-only save changes no selection).
-                    resource_grants=(
-                        dict(payload.get("resource_grants") or {})
-                        if "resource_grants" in payload
-                        else None
-                    ),
-                    resource_operations=(
-                        dict(payload.get("resource_operations") or {})
-                        if "resource_operations" in payload
-                        else None
-                    ),
-                    operations=(
-                        _safe_list(payload.get("operations"))
-                        if "operations" in payload
-                        else ()
-                    ),
-                    named_service_operations=(
-                        payload.get("named_service_operations")
-                        if "named_service_operations" in payload
-                        else None
-                    ),
-                    account_scope=(
-                        dict(payload.get("account_scope") or {})
-                        if "account_scope" in payload
-                        else None
-                    ),
-                    label=str(payload.get("label") or "").strip() or None,
-                    invocation_modes=payload.get("invocation_modes"),
-                    _screen_save=True,
-                    expected_card_revision=_expected_card_revision(payload),
-                    expected_catalog_version=str(
-                        payload.get("expected_catalog_version") or ""
-                    ).strip()
-                    or None,
-                    accepted_operations=(
-                        dict(payload.get("accepted_operations") or {})
-                        if "accepted_operations" in payload
-                        else None
-                    ),
-                    properties=(
-                        dict(payload.get("properties") or {})
-                        if "properties" in payload
-                        and isinstance(payload.get("properties"), Mapping)
-                        else None
-                    ),
-                    composition_mode=(
-                        str(payload.get("composition_mode") or "").strip()
-                        if "composition_mode" in payload
-                        else None
-                    ),
-                )
+                _publication = await _publish_descriptor_control_first(
+                    self, access_service, user, control_id=_access_id_for_log,
+                    holder_subject=str(payload.get("holder_subject") or "").strip(), debounce=False)
+                if _publication is not None and _publication.changed:
+                    # The Save would edit the older descriptor: the administrator reviews the new Control first.
+                    return descriptor_control_changed_refusal(_publication)
+                async def _owner_save() -> Any:
+                    return await access_service.update_access(
+                        user,
+                        access_id=_access_id_for_log,
+                        holder_subject=str(payload.get("holder_subject") or "").strip(),
+                        _authorize_agent_card=authorize_agent_card,
+                        # The owner's Save of an Agent Card's selection keeps what was
+                        # granted, so older conversations keep their choices; with
+                        # ``revoke`` it withdraws every permission left unticked.
+                        _keep_grants=not _revoke_requested(payload),
+                        # W737: omitted stays omitted (an Accept-only save changes no selection).
+                        resource_grants=(
+                            dict(payload.get("resource_grants") or {})
+                            if "resource_grants" in payload
+                            else None
+                        ),
+                        resource_operations=(
+                            dict(payload.get("resource_operations") or {})
+                            if "resource_operations" in payload
+                            else None
+                        ),
+                        operations=(
+                            _safe_list(payload.get("operations"))
+                            if "operations" in payload
+                            else ()
+                        ),
+                        named_service_operations=(
+                            payload.get("named_service_operations")
+                            if "named_service_operations" in payload
+                            else None
+                        ),
+                        account_scope=(
+                            dict(payload.get("account_scope") or {})
+                            if "account_scope" in payload
+                            else None
+                        ),
+                        label=str(payload.get("label") or "").strip() or None,
+                        invocation_modes=payload.get("invocation_modes"),
+                        _screen_save=True,
+                        expected_card_revision=_expected_card_revision(payload),
+                        expected_catalog_version=str(
+                            payload.get("expected_catalog_version") or ""
+                        ).strip()
+                        or None,
+                        accepted_operations=(
+                            dict(payload.get("accepted_operations") or {})
+                            if "accepted_operations" in payload
+                            else None
+                        ),
+                        properties=(
+                            dict(payload.get("properties") or {})
+                            if "properties" in payload
+                            and isinstance(payload.get("properties"), Mapping)
+                            else None
+                        ),
+                        composition_mode=(
+                            str(payload.get("composition_mode") or "").strip()
+                            if "composition_mode" in payload
+                            else None
+                        ),
+                        # Held choices outside the Control the owner removes explicitly.
+                        removed_outside_control=_removed_outside_control(payload),
+                    )
+
+                _result = await _owner_save()
+                _result = await _owner_save_after_publication(
+                    self, access_service, user, _result, access_id=_access_id_for_log,
+                    holder_subject=str(payload.get("holder_subject") or "").strip(), save=_owner_save)
             LOGGER.info(
                 "[automation-access.update] result access_id=%s ok=%s error=%s status=%s mismatched=%s message=%s",
                 _access_id_for_log,
@@ -7817,18 +9059,28 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 # an edit — the UI calls delegated_access_revoke for that.
                 replace = bool(payload.get("replace"))
                 try:
+                    if payload.get("extras") is not None and replace:
+                        # An invocation policy stays keyed to the request's own
+                        # operation, so extras may join a once/always grant; a
+                        # replacing edit has no review to join.
+                        raise ValueError("extras join only a merging grant")
+                    grants, merged_operations, merged_named = _merge_consent_extras(
+                        payload, resource=resource, claims=claims, resource_operations=resource_operations,
+                        named_service_operations=named_service_operations)
                     result = await access_service.create_access(
                         user,
                         label=str(payload.get("label") or "").strip() or client_id,
-                        resource_grants={resource: claims},
-                        resource_operations=resource_operations,
-                        named_service_operations=named_service_operations,
+                        resource_grants=grants,
+                        resource_operations=merged_operations,
+                        named_service_operations=merged_named,
                         account_scope=account_scope,
                         ttl_seconds=payload.get("ttl_seconds") or AGENT_GRANT_DEFAULT_TTL_SECONDS,
                         client_id=client_id,
                         merge_existing=not replace,
                         expected_card_revision=expected_card_revision,
                         _authorize_agent_card=authorize_agent_card,
+                        # The conversation the consent demand was raised in; the Hub checks it.
+                        **_consent_conversation(payload),
                     )
                 except ValueError as exc:
                     result = {"ok": False, "error": "invalid_delegated_access_request", "message": str(exc)}
@@ -8033,7 +9285,9 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         or not, keeping every grant, selection, account binding and policy it
         holds. The previous token is retired. The new token is returned once,
         as at creation. Optional ``ttl_seconds``; default is the card's
-        previous lifetime."""
+        previous lifetime. ``mode: prolong`` extends what a connected app
+        holds; there ``ttl_seconds`` ends the access at that time, and is
+        refused without ``connections.card_transactions.enabled``."""
         del fingerprint
         payload = _payload(data, **kwargs)
         user = _platform_user_payload(self, user_id=user_id)
@@ -8274,11 +9528,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 user_id=platform_user_id,
                 callback_url=_delegated_to_kdcube_oauth_callback_url(self, request),
                 state_store=_delegated_to_kdcube_oauth_state_store(self),
-                state_secret=await _delegated_to_kdcube_oauth_state_secret(self),
+                state_secret=await _account_connect_state_secret(self),
             )
+        except OneTimeStateUnavailable as exc:
+            return {"ok": False, "error": exc.code, "message": exc.reason}
         except Exception as exc:
-            LOGGER.warning("[connection-hub.delegated_to_kdcube] start OAuth failed: %s", exc, exc_info=True)
-            return {"ok": False, "error": "invalid_delegated_to_kdcube_oauth_request", "message": str(exc)}
+            return {"ok": False, "error": "invalid_delegated_to_kdcube_oauth_request", "message": _safe_failure_message("invalid_delegated_to_kdcube_oauth_request", exc)}
 
     @api(method="GET", alias="delegated_to_kdcube_oauth_callback", route="public")
     async def delegated_to_kdcube_oauth_callback(
@@ -8316,19 +9571,16 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 title="Connection failed",
                 body="The OAuth callback is missing code or state.",
             )
+        verified: dict[str, Any] = {}
         try:
-            # The state names nothing: the callback consumes it from the state
-            # store (one use) to learn whose store to open, and hands what it
-            # consumed to the completion, which must not consume it again.
-            consumed_state = await consume_oauth_state(
-                _delegated_to_kdcube_oauth_state_store(self),
-                state=state,
-                secret=await _delegated_to_kdcube_oauth_state_secret(self),
-            )
-            preview = consumed_state
-            platform_user_id = str(preview.get("user_id") or "").strip()
-            if not platform_user_id:
-                raise ValueError("OAuth state is missing user_id")
+            state_secret = await _account_connect_state_secret(self)
+            state_store = _delegated_to_kdcube_oauth_state_store(self)
+            # The state names nothing: the callback consumes it (one use) to
+            # learn whose store to open, and hands what it consumed to the
+            # completion, which must not consume it again.
+            verified = await _consumed_account_connect_state(state_store, state, state_secret)
+            preview = verified
+            platform_user_id = str(verified.get("user_id") or "").strip()
             LOGGER.info(
                 "[connection-hub.delegated_to_kdcube] OAuth callback state preview user=%s provider=%s connector=%s claims=%s state=%s",
                 platform_user_id,
@@ -8350,10 +9602,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 code=code,
                 state=state,
                 callback_url=_delegated_to_kdcube_oauth_callback_url(self, request),
-                state_store=_delegated_to_kdcube_oauth_state_store(self),
-                state_secret=await _delegated_to_kdcube_oauth_state_secret(self),
+                state_store=state_store,
+                state_secret=state_secret,
                 client_secret_resolver=_client_secret_resolver,
-                consumed_state=consumed_state,
+                consumed_state=verified,
+                refresh_lock=_delegated_to_kdcube_refresh_lock(self),
             )
             account = result.get("account") or {}
             LOGGER.info(
@@ -8380,11 +9633,34 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     "provider_id": str(account.get("provider_id") or ""),
                 },
             )
-        except Exception as exc:
-            LOGGER.warning("[connection-hub.delegated_to_kdcube] OAuth callback failed", exc_info=True)
+        except OneTimeStateUnavailable as exc:
             return _delegated_to_kdcube_html_done(
                 title="Connection failed",
-                body=str(exc),
+                body=f"{exc.reason} Reason code: {exc.code}.",
+                link=_request_origin(request),
+            )
+        except Exception as exc:
+            # A verified state that expired while the exchange ran is the same
+            # outcome as an expired one: the person starts again.
+            if verified and int(verified.get("exp") or 0) < int(time.time()):
+                unavailable = _account_connect_attempt_unavailable(state, why="expired_during_exchange")
+                return _delegated_to_kdcube_html_done(
+                    title="Connection failed",
+                    body=f"{unavailable.reason} Reason code: {unavailable.code}.",
+                    link=_request_origin(request),
+                )
+            # Never render or log exception text or a traceback here: it can
+            # name internals (a storage mismatch, a provider client error).
+            incident = _incident_id()
+            LOGGER.warning(
+                "[connection-hub.delegated_to_kdcube] OAuth callback failed code=%s incident=%s error=%s",
+                ACCOUNT_CONNECT_FAILED,
+                incident,
+                type(exc).__name__,
+            )
+            return _delegated_to_kdcube_html_done(
+                title="Connection failed",
+                body=f"{_ACCOUNT_CONNECT_FAILED_REASON} Reason code: {ACCOUNT_CONNECT_FAILED} (incident {incident}).",
                 link=_request_origin(request),
             )
 
@@ -8481,55 +9757,75 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if not isinstance(provider_id, str) or not provider_id.strip():
             return {**refusal, "reason": "account_provider_unavailable"}
         provider_id = provider_id.strip()
-        # W578: with Card transactions on, the bindings and the account go
-        # under ONE durable decision (a Card group, or the effects-only input
-        # when no Card binds the account); None keeps this ordered path, only
-        # while transactions are off.
-        try:
-            access = await _automation_access_service(self, request)
-            in_transaction = getattr(access, "disconnect_account_in_transaction", None)
-            transactional = (await in_transaction(grantor_subject=platform_user_id, provider_id=provider_id,
-                                                  account_id=resolved_account_id)
-                             if callable(in_transaction) else None)
-        except Exception:
-            LOGGER.warning(
-                "[connection-hub.delegated_to_kdcube] disconnect refused: account transaction unavailable "
-                "account=%s provider=%s", resolved_account_id, provider_id, exc_info=True,
-            )
-            return {**refusal, "reason": "account_transaction_unavailable", "status": 503}
-        if transactional is not None:
-            return {**transactional, "account_id": resolved_account_id}
-        try:
-            pruned = await access.prune_account_from_grants(
-                grantor_subject=platform_user_id,
+
+        async def _remove() -> Dict[str, Any]:
+            # W578: with Card transactions on, the bindings and the account go
+            # under ONE durable decision (a Card group, or the effects-only input
+            # when no Card binds the account); None keeps this ordered path, only
+            # while transactions are off.
+            try:
+                access = await _automation_access_service(self, request)
+                in_transaction = getattr(access, "disconnect_account_in_transaction", None)
+                transactional = (await in_transaction(grantor_subject=platform_user_id, provider_id=provider_id,
+                                                      account_id=resolved_account_id)
+                                 if callable(in_transaction) else None)
+            except Exception:
+                LOGGER.warning(
+                    "[connection-hub.delegated_to_kdcube] disconnect refused: account transaction unavailable "
+                    "account=%s provider=%s", resolved_account_id, provider_id, exc_info=True,
+                )
+                return {**refusal, "reason": "account_transaction_unavailable", "status": 503}
+            if transactional is not None:
+                return {**transactional, "account_id": resolved_account_id}
+            try:
+                pruned = await access.prune_account_from_grants(
+                    grantor_subject=platform_user_id,
+                    provider_id=provider_id,
+                    account_id=resolved_account_id,
+                )
+            except Exception:
+                LOGGER.warning(
+                    "[connection-hub.delegated_to_kdcube] disconnect refused: binding pruning unavailable "
+                    "account=%s provider=%s", resolved_account_id, provider_id, exc_info=True,
+                )
+                return {**refusal, "reason": "binding_pruning_unavailable"}
+            # Require the complete package contract; an older response without ok
+            # or not_pruned cannot certify that all bindings were removed.
+            if not isinstance(pruned, Mapping):
+                return {**refusal, "reason": "binding_pruning_response_invalid"}
+            count = pruned.get("pruned")
+            grants = pruned.get("grants")
+            if (pruned.get("ok") is not True or pruned.get("not_pruned") != []
+                    or type(count) is not int or count < 0
+                    or not isinstance(grants, list)
+                    or any(not isinstance(grant, str) or not grant.strip() for grant in grants)
+                    or count != len(grants) or len(set(grants)) != len(grants)):
+                return {**refusal, "reason": "binding_pruning_incomplete"}
+            # Ordering hardening only: the generalized participant protocol must
+            # still fence new bindings and account changes across this boundary.
+            result = await operations.disconnect(account_id=resolved_account_id)
+            if result.get("removed") and count:
+                result["bindings_cleared"] = count
+                result["bindings_cleared_grants"] = grants
+            return result
+
+        if not operations.ends_access(account):
+            return await _remove()
+
+        async def _client_secret_resolver(*, provider_id: str, connector_app_id: str, connector_app: Any) -> str:
+            return await _delegated_to_kdcube_client_secret(
+                self,
                 provider_id=provider_id,
-                account_id=resolved_account_id,
+                connector_app_id=connector_app_id,
+                connector_app=connector_app,
             )
-        except Exception:
-            LOGGER.warning(
-                "[connection-hub.delegated_to_kdcube] disconnect refused: binding pruning unavailable "
-                "account=%s provider=%s", resolved_account_id, provider_id, exc_info=True,
-            )
-            return {**refusal, "reason": "binding_pruning_unavailable"}
-        # Require the complete package contract; an older response without ok
-        # or not_pruned cannot certify that all bindings were removed.
-        if not isinstance(pruned, Mapping):
-            return {**refusal, "reason": "binding_pruning_response_invalid"}
-        count = pruned.get("pruned")
-        grants = pruned.get("grants")
-        if (pruned.get("ok") is not True or pruned.get("not_pruned") != []
-                or type(count) is not int or count < 0
-                or not isinstance(grants, list)
-                or any(not isinstance(grant, str) or not grant.strip() for grant in grants)
-                or count != len(grants) or len(set(grants)) != len(grants)):
-            return {**refusal, "reason": "binding_pruning_incomplete"}
-        # Ordering hardening only: the generalized participant protocol must
-        # still fence new bindings and account changes across this boundary.
-        result = await operations.disconnect(account_id=resolved_account_id)
-        if result.get("removed") and count:
-            result["bindings_cleared"] = count
-            result["bindings_cleared_grants"] = grants
-        return result
+
+        return await operations.disconnect_ending_access(
+            account,
+            remove=_remove,
+            client_secret_resolver=_client_secret_resolver,
+            refresh_lock=_delegated_to_kdcube_refresh_lock(self),
+        )
 
     @api(method="POST", alias="delegated_to_kdcube_resolve", route="operations", **_api_visibility("delegated_to_kdcube_resolve"))
     async def delegated_to_kdcube_resolve(
@@ -9582,6 +10878,32 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         payload = _payload(data, platform_user_id=platform_user_id, provider=provider,
                            service_proof=service_proof, **kwargs)
         return await _identity_provider_subject_resolve(self, payload)
+
+    @api(method="POST", alias="action_confirmation_create", route="operations",
+         **_api_visibility("action_confirmation_create"))
+    async def action_confirmation_create(self, data: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
+        """W1874: a proven service asks one named person to confirm its sentences; Hub issues nothing."""
+        return await _action_confirmation_create(self, _payload(data, **kwargs))
+
+    @api(method="POST", alias="action_confirmation_poll", route="operations",
+         **_api_visibility("action_confirmation_poll"))
+    async def action_confirmation_poll(self, data: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
+        """W1874: the asking service reads the person's decision, once."""
+        return await _action_confirmation_poll(self, _payload(data, **kwargs))
+
+    @api(method="POST", alias="action_confirmation_read", route="operations",
+         **_api_visibility("action_confirmation_read"))
+    async def action_confirmation_read(self, data: Optional[Dict[str, Any]] = None, user_id: Optional[str] = None,
+                                       **kwargs: Any) -> Dict[str, Any]:
+        """W1874: the named person, signed in, reads what they are asked to confirm."""
+        return await _action_confirmation_read(self, _payload(data, **kwargs), user_id=user_id)
+
+    @api(method="POST", alias="action_confirmation_decide", route="operations", csrf=True,
+         **_api_visibility("action_confirmation_decide"))
+    async def action_confirmation_decide(self, data: Optional[Dict[str, Any]] = None, user_id: Optional[str] = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        """W1874: the named person, signed in, approves or denies, once."""
+        return await _action_confirmation_decide(self, _payload(data, **kwargs), user_id=user_id)
 
     @api(method="POST", alias="project_operation_authorize_for_person", route="operations",
          **_api_visibility("project_operation_authorize_for_person"))

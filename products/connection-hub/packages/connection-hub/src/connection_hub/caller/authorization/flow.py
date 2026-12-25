@@ -22,6 +22,7 @@ from connection_hub.caller.authorization.session import (
     OAuthSessionRecord,
     OAuthSessionRepository,
 )
+from connection_hub.caller.authorization.sign_in_wait import SignInWait, patiently
 from connection_hub.caller.errors import AuthorizationError
 
 BrowserOpener = Callable[[str], bool]
@@ -165,6 +166,7 @@ class BrowserAuthorizationFlow:
         authorization_parameters: Mapping[str, str] | None = None,
         timeout_seconds: float = 300.0,
         browser_opener: BrowserOpener | None = None,
+        wait_for_server: SignInWait | None = None,
     ) -> BrowserAuthorizationGrant:
         """Complete browser PKCE for already-validated protected-resource metadata."""
 
@@ -200,14 +202,14 @@ class BrowserAuthorizationFlow:
             **callback_options,
         )
         try:
-            registration = await self._client.register_native_client(
+            registration = await patiently(wait_for_server, lambda: self._client.register_native_client(
                 metadata=server,
                 redirect_uri=callback.redirect_uri,
                 client_name=client_name,
                 client_metadata=client_metadata,
                 provisioned_client_id=provisioned_client_id,
                 client_metadata_url=client_metadata_url,
-            )
+            ))
             authorization_url = self._client.authorization_url(
                 metadata=server,
                 client=registration,

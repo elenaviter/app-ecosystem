@@ -3,7 +3,9 @@
 // alias key. An optional host bridge lets the scene host route calls when the
 // widget runs embedded.
 
+import { collectShown } from '../features/anonymize/anonymizeState';
 import { errorDetail } from './errorDetail';
+import { changeOnce, MISSING_PROBE_TIMEOUT_MS, readThroughDrops } from './lostRead';
 import { settings } from './settings';
 
 export type ConnectionsCallOperation = <T>(
@@ -41,7 +43,11 @@ export function publicMcpUrl(alias: string): string {
 /** The platform's existing role-filtered app catalog. Connection Hub reads it
  *  to show the APIs behind the wildcard service grant; it does not maintain a
  *  second surface inventory. */
-export async function getBundlesCatalog(): Promise<unknown> {
+export function getBundlesCatalog(): Promise<unknown> {
+  return readThroughDrops(readBundlesCatalog);
+}
+
+async function readBundlesCatalog(): Promise<unknown> {
   const target = new URL(`${settings.getBaseUrl()}/api/integrations/bundles`, window.location.origin);
   target.searchParams.set('tenant', settings.getTenant());
   target.searchParams.set('project', settings.getProject());
@@ -55,6 +61,7 @@ export async function getBundlesCatalog(): Promise<unknown> {
   let parsed: unknown = {};
   try {
     parsed = body ? JSON.parse(body) : {};
+    collectShown(parsed);
   } catch {
     parsed = { raw: body };
   }
@@ -62,46 +69,9 @@ export async function getBundlesCatalog(): Promise<unknown> {
     const detail = parsed && typeof parsed === 'object' && 'detail' in parsed
       ? String((parsed as Record<string, unknown>).detail)
       : body || response.statusText;
-    throw new Error(detail || `Application APIs could not be loaded: ${response.status}`);
+    throw new OperationError(detail || `Application APIs could not be loaded: ${response.status}`, '', response.status);
   }
   return parsed;
-}
-
-/** Merge a descriptor-owned application props patch through the platform's
- * authoritative store. This endpoint is restricted to platform administrators. */
-export async function mergeBundleProps(
-  bundleId: string,
-  props: Record<string, unknown>,
-): Promise<void> {
-  const target = new URL(
-    `${settings.getBaseUrl()}/admin/integrations/bundles/${encodeURIComponent(bundleId)}/props`,
-    window.location.origin,
-  );
-  const response = await fetch(target.toString(), {
-    method: 'POST',
-    credentials: 'include',
-    cache: 'no-store',
-    headers: settings.authHeaders({
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-    }),
-    body: JSON.stringify({
-      tenant: settings.getTenant(),
-      project: settings.getProject(),
-      op: 'merge',
-      props,
-    }),
-  });
-  if (response.ok) return;
-  const body = await response.text();
-  let detail = body || response.statusText;
-  try {
-    const parsed = body ? JSON.parse(body) as Record<string, unknown> : {};
-    if (parsed.detail) detail = String(parsed.detail);
-  } catch {
-    // The response text remains the actionable error.
-  }
-  throw new Error(detail || `Application configuration could not be saved: ${response.status}`);
 }
 
 function apiUrl(route: 'operations' | 'public', operation: string): string {
@@ -130,13 +100,37 @@ async function operationCsrfToken(operation: string, headers: Headers): Promise<
     parsed = {};
   }
   if (!response.ok) {
-    const detail = parsed.detail ? String(parsed.detail) : text || response.statusText;
-    throw new Error(detail || `CSRF preparation failed: ${response.status}`);
+    // The first request of a guarded action: a person without the right is refused here, before the action itself.
+    throw new OperationError(errorDetail(parsed, text || response.statusText) || `CSRF preparation failed: ${response.status}`,
+      errorCode(parsed), response.status, Boolean(errorDetail(parsed, '')));
   }
   if (!parsed.csrf_required) return '';
   const token = String(parsed.csrf_token || '').trim();
   if (!token) throw new Error('Operation CSRF token was not returned.');
   return token;
+}
+
+/** A refused call: the server's sentence as the message, and its error code and HTTP status, so a caller can act on
+ *  one refusal (a changed catalog, a conflict) without matching words. */
+export class OperationError extends Error {
+  readonly code: string;
+  readonly status: number;
+  /** Whether the message is a sentence of the server, not its raw body. */
+  readonly worded: boolean;
+
+  constructor(message: string, code: string, status: number, worded = false) {
+    super(message);
+    this.name = 'OperationError';
+    this.code = code;
+    this.status = status;
+    this.worded = worded;
+  }
+}
+
+function errorCode(parsed: unknown): string {
+  if (!parsed || typeof parsed !== 'object') return '';
+  const code = (parsed as Record<string, unknown>).error;
+  return typeof code === 'string' ? code.trim() : '';
 }
 
 function unwrap<T>(operation: string, parsed: unknown): T {
@@ -168,7 +162,9 @@ async function request<T>(
     init.body = JSON.stringify({ data: payload });
   }
   if (hostCallOperation && route === 'operations') {
-    return hostCallOperation<T>(method, operation, payload, { headers: bridgeHeaders });
+    const answer = await hostCallOperation<T>(method, operation, { ...query, ...payload }, { headers: bridgeHeaders });
+    collectShown(answer);
+    return answer;
   }
   const target = new URL(apiUrl(route, operation), window.location.origin);
   Object.entries(query).forEach(([key, value]) => target.searchParams.set(key, value));
@@ -177,27 +173,71 @@ async function request<T>(
   let parsed: unknown = {};
   try {
     parsed = text ? JSON.parse(text) : {};
+    collectShown(parsed);
   } catch {
     parsed = { raw: text };
   }
   if (!response.ok) {
-    throw new Error(errorDetail(parsed, text || response.statusText) || `${operation} failed: ${response.status}`);
+    throw new OperationError(
+      errorDetail(parsed, text || response.statusText) || `${operation} failed: ${response.status}`,
+      errorCode(parsed),
+      response.status,
+      Boolean(errorDetail(parsed, '')),
+    );
   }
   return unwrap<T>(operation, parsed);
 }
 
-export function getOp<T>(operation: string): Promise<T> {
-  return request<T>('GET', operation);
+export function getOp<T>(operation: string, query: Record<string, string> = {}): Promise<T> {
+  return readThroughDrops(() => request<T>('GET', operation, {}, 'operations', query));
 }
 
 export function postOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
-  return request<T>('POST', operation, payload);
+  return changeOnce(() => request<T>('POST', operation, payload));
+}
+
+/** A read that needs a payload, so it goes as a POST: it changes nothing and may be asked again. */
+export function postReadOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
+  return readThroughDrops(() => request<T>('POST', operation, payload));
 }
 
 export function postPublicOp<T>(operation: string, payload: Record<string, unknown> = {}): Promise<T> {
-  return request<T>('POST', operation, payload, 'public');
+  return changeOnce(() => request<T>('POST', operation, payload, 'public'));
 }
 
 export function getPublicOp<T>(operation: string, query: Record<string, string> = {}): Promise<T> {
-  return request<T>('GET', operation, {}, 'public', query);
+  return readThroughDrops(() => request<T>('GET', operation, {}, 'public', query));
+}
+
+/** W599: one small request that tells whether a list that could not be read can be read again. While a list is missing
+ *  the page sends this instead of re-reading all six lists, so an outage costs one small request on a growing pause,
+ *  not twenty-four every thirty seconds. It reads one of the missing lists itself — one attempt, no retry — exactly as
+ *  the page's own read asks it (`query` carries the same parameters, e.g. `invocation_policies: 'omit'`), so it is the
+ *  light read the list uses and asks the right server in both cases: the Hub's own app (which answers 502, 503 or 504
+ *  while it restarts), not the platform behind it (which keeps answering a reload of the app). The time limit sits far
+ *  above a slow but working read (finding 3), so a list that answers late still counts as read. A real HTTP answer —
+ *  even a refusal — means the list can be read again; a lost request or a gateway page (502, 503, 504) means away. */
+export async function probeOperationReachable(
+  operation: string,
+  query: Record<string, string> = {},
+  timeoutMs: number = MISSING_PROBE_TIMEOUT_MS,
+): Promise<boolean> {
+  const controller = new AbortController();
+  const timeout = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const target = new URL(apiUrl('operations', operation), window.location.origin);
+    Object.entries(query).forEach(([key, value]) => target.searchParams.set(key, value));
+    const response = await fetch(target.toString(), {
+      method: 'GET',
+      credentials: 'include',
+      cache: 'no-store',
+      headers: settings.authHeaders({ Accept: 'application/json' }),
+      signal: controller.signal,
+    });
+    return ![502, 503, 504].includes(response.status);
+  } catch {
+    return false;
+  } finally {
+    window.clearTimeout(timeout);
+  }
 }

@@ -1,5 +1,6 @@
 import type { DelegatedControlCardAuthority } from '../../api/types';
 import { controlKeepsCallerOperation } from './controlCardPreview.ts';
+import { controlAllowsNamedOperation } from './objectActionCeiling.ts';
 import { focusedGrantArgs, type InvocationMode } from './invocationChoice.ts';
 
 /**
@@ -40,6 +41,11 @@ export interface AgentCardConsentRequest {
   requestCardRevision?: number;
   requestAuthorityRevision?: string;
   approvalContext?: Record<string, string>;
+  /** The conversation the demand was raised in: the approval also adds the grant
+   *  to that conversation's selection, after Connection Hub checks it. */
+  conversationId?: string;
+  /** The conversation's deletion epoch when the demand was raised, if known. */
+  conversationEpoch?: number;
 }
 
 /** A hosted KDCube agent's client id. Operator, 2026-11-07: "W1018 i am sure
@@ -85,7 +91,17 @@ export function agentCardConsentFromParams(get: (key: string) => string): AgentC
     approvalContext: optional('approval_application_id')
       ? { application_id: get('approval_application_id').trim() }
       : undefined,
+    ...conversationOf(get),
   };
+}
+
+/** The demand's conversation, present only when the link names one. */
+function conversationOf(get: (key: string) => string): Pick<AgentCardConsentRequest, 'conversationId' | 'conversationEpoch'> {
+  const conversationId = get('conversation_id').trim();
+  if (!conversationId) return {};
+  const raw = get('conversation_epoch').trim();
+  const epoch = Number.parseInt(raw, 10);
+  return raw && Number.isFinite(epoch) ? { conversationId, conversationEpoch: epoch } : { conversationId };
 }
 
 /** Props win over the URL, as for the other entrances (an embedded frame may not allow URL mutation). */
@@ -299,7 +315,7 @@ export function operationInControl(
 ): boolean {
   if (!namespace || !operation || controlOperations === null) return true;
   const allowed = [...(controlOperations[namespace] || []), ...(controlOperations['*'] || [])];
-  return allowed.includes('*') || allowed.includes(operation);
+  return controlAllowsNamedOperation(allowed, operation);
 }
 
 export interface AgentCardConsentGrantInput {
@@ -355,6 +371,21 @@ export function agentCardConsentGrant(input: AgentCardConsentGrantInput) {
 }
 
 /** The bounded refusal rows (`details.outside`) as one sentence; no raw text. */
+export interface RefusedRow { resource: string; namespace: string; operation: string }
+
+/** The rows a refusal named outside the Control, as resource / namespace / operation. */
+export function refusedRows(details: unknown): RefusedRow[] {
+  const rows = Array.isArray((details as { outside?: unknown })?.outside)
+    ? ((details as { outside: unknown[] }).outside)
+    : [];
+  return rows.flatMap((row) => {
+    if (!row || typeof row !== 'object') return [];
+    const { resource, namespace, operation } = row as Record<string, unknown>;
+    if (typeof resource !== 'string' || typeof operation !== 'string') return [];
+    return [{ resource, namespace: typeof namespace === 'string' ? namespace : '', operation }];
+  });
+}
+
 export function outsideControlText(
   details: unknown,
   resourceLabel: (resource: string) => string,
@@ -446,4 +477,10 @@ export function controlUnavailable(control: { state?: string; fail_closed?: bool
 /** Door claims the request asks for that the Card does not hold yet. */
 export function newRequestedClaims(heldClaims: readonly string[], requested: readonly string[]): string[] {
   return requested.filter((claim) => !heldClaims.includes(claim));
+}
+
+/** The approval changed the agent's Card but not the conversation that asked, which is not available. */
+export function conversationNotUpdated(answer: unknown): boolean {
+  const outcome = (answer as { conversation_slice?: { updated?: unknown; reason?: unknown } } | null)?.conversation_slice;
+  return Boolean(outcome && outcome.updated === false && outcome.reason === 'consent_conversation_gone');
 }

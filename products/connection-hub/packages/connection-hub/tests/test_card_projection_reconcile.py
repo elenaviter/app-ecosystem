@@ -16,12 +16,18 @@ a random tenant and project), as the SDK's cache transition tests do.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import os
 import time
 import uuid
 from contextlib import asynccontextmanager
 
 import pytest
+
+if importlib.util.find_spec("redis") is None:  # only an absent package skips; a broken install still fails
+    pytest.skip("the redis client is not installed", allow_module_level=True)
+
+from redis.asyncio.connection import AbstractConnection  # noqa: E402
 
 from connection_hub.delegated_credentials.cards.cache import (
     DelegatedCardRuntimeCache,
@@ -505,3 +511,35 @@ async def test_a_tombstone_behind_a_reconsented_card_is_replaced(redis_client, s
     )
 
     assert pointer.card_revision == 4
+
+
+async def test_card_resolution_reads_redis_run_id_once_per_connection(
+    redis_client, service, store, cache, monkeypatch
+):
+    await service.commit(_authority(), subject_hash=SUBJECT_HASH, expected_revision=0, now=NOW)
+    await _mark_swept(redis_client, cache)
+    resolver = DelegatedCardResolver(cache=cache, store=store)
+    await redis_client.connection_pool.disconnect()
+
+    # Counted where this process sends them: the server's own statistics count every other client as well.
+    sent = []
+    send = AbstractConnection.send_packed_command
+
+    async def counted(self, command, *args, **kwargs):
+        sent.append(command if isinstance(command, bytes) else b"".join(command))
+        return await send(self, command, *args, **kwargs)
+
+    monkeypatch.setattr(AbstractConnection, "send_packed_command", counted)
+
+    def info_calls():
+        return sum(packed.count(b"\r\nINFO\r\n") for packed in sent)
+
+    for _ in range(100):
+        authority = await resolver.resolve(subject_hash=SUBJECT_HASH, access_id=ACCESS_ID, now=NOW)
+        assert authority is not None
+    assert info_calls() == 1, f"100 Card resolutions issued {info_calls()} INFO calls"
+
+    await redis_client.connection_pool.disconnect()
+    authority = await resolver.resolve(subject_hash=SUBJECT_HASH, access_id=ACCESS_ID, now=NOW)
+    assert authority is not None
+    assert info_calls() == 2

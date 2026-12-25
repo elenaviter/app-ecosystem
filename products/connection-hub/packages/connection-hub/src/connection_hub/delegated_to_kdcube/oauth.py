@@ -70,6 +70,7 @@ def verify_state(state: str, secret: str) -> dict[str, Any]:
 # An opaque account-connect state: a random reference and its signature. The
 # provider carries it to the callback and back; it reads nothing from it. The
 # connection context (user, provider, claims, account, return target) stays in
+# the state store.
 _OPAQUE_STATE_PREFIX = "v2."
 _OPAQUE_STATE_CONTEXT = "kdcube.delegated-to-kdcube.oauth-state.v2:"
 
@@ -99,7 +100,9 @@ def _verify_opaque_state(state: str, secret: str) -> str:
     if "." not in raw:
         raise ValueError("OAuth state is invalid")
     nonce, received_signature = raw.rsplit(".", 1)
-    if not nonce or not hmac.compare_digest(received_signature, _opaque_signature(nonce, secret)):
+    if not nonce or not hmac.compare_digest(
+        received_signature.encode("utf-8"), _opaque_signature(nonce, secret).encode("utf-8")
+    ):
         raise ValueError("OAuth state signature is invalid")
     return nonce
 
@@ -222,7 +225,6 @@ async def consume_oauth_state(
     if int(stored.get("exp") or 0) < int(time.time()):
         raise ValueError("OAuth state expired")
     return dict(stored)
-
 
 
 __all__ = [

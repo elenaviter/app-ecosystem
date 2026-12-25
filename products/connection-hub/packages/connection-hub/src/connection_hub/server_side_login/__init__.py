@@ -30,6 +30,9 @@ Modules:
 - ``oidc``: the OIDC authorization-code authenticator (any issuer: Cognito, a
   generic OIDC provider), with PKCE, state, nonce, and injected ID-token
   verification; ``oidc_jwt`` supplies a verifier when PyJWT is installed.
+- ``cognito_password``: a website's own sign-in form against Cognito, server-side:
+  the password, its challenges (a new password, TOTP and code MFA, enrolling
+  an authenticator) and the forgotten-password reset.
 - ``google_identity``: the Google Identity Services credential authenticator.
 - ``memory``: in-memory stores and a registry for tests and simple hosts.
 """
@@ -41,6 +44,13 @@ from connection_hub.server_side_login.flow import (
     LogoutCompleted,
     LoginAttemptRejected,
     LoginRejected,
+    PasswordRejected,
+    PasswordStep,
+)
+from connection_hub.server_side_login.cognito_password import (
+    CognitoPasswordAuth,
+    CognitoPasswordConfig,
+    PasswordChallenge,
 )
 from connection_hub.server_side_login.model import (
     CookieSpec,
@@ -61,6 +71,8 @@ from connection_hub.server_side_login.protocols import (
 
 __all__ = [
     "BrowserSessionFlow",
+    "CognitoPasswordAuth",
+    "CognitoPasswordConfig",
     "CookiePolicy",
     "CookieSpec",
     "IdTokenVerifier",
@@ -72,6 +84,9 @@ __all__ = [
     "LoginRedirect",
     "LoginRejected",
     "LogoutCompleted",
+    "PasswordChallenge",
+    "PasswordRejected",
+    "PasswordStep",
     "SessionBackend",
     "SessionPolicy",
     "SessionState",

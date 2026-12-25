@@ -42,7 +42,7 @@ from service_foundation.coordination.participant_answer import request_digest as
 from service_foundation.coordination.participant_answer import sign_participant_answer
 
 from ..admission import AdmissionRequest, ServiceProof, verify_admission_request
-from .authority_intent_source import intent_scope
+from .authority_intent_source import intent_scope, one_operation
 from .card_participant import LocalCardIntentSource
 from .transaction_authority_v2 import TransactionAuthorityRefused
 
@@ -125,6 +125,9 @@ class ParticipantCaller:
     # W578: this caller's own project host, asked for the plan's authorization
     # envelope (a LifecyclePlanAuthorizationPort; None = no planning).
     plan_authorization: Any = field(default=None, repr=False, compare=False)
+
+    # Explicit trusted opt-in for read-only Save impact evidence; empty keeps v1-only behavior.
+    save_impact_resource: str = ""
 
     def __post_init__(self) -> None:
         for secret in (self.request_secret, self.receipt_secret):
@@ -241,7 +244,8 @@ class CardTransactionParticipantOperation:
             # A budget overrun cancels the participant mid-call. Stage and finish
             # are crash-safe by design (every step resumes on replay), so a
             # cancel is a kill-and-replay: the caller retries or recovers.
-            result = await asyncio.wait_for(self._dispatch(caller, data), timeout=self._budget)
+            with one_operation():
+                result = await asyncio.wait_for(self._dispatch(caller, data), timeout=self._budget)
         except asyncio.TimeoutError:
             result = self._refusal("card_participant_timeout")
         except _Refused as exc:

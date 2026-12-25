@@ -253,6 +253,7 @@ Claude Desktop's local bridge entry is written to its per-user configuration:
 process that consumes the same profile directly. It resolves and refreshes an
 OAuth-backed profile through the same session service used by `mcp serve`.
 Callers receive connected MCP tools and never receive refresh credentials.
+A Go process uses the same profiles, native-store entries and errors through the Go caller package, [`connection-hub-go`](../../products/connection-hub/packages/connection-hub-go/README.md).
 
 ## Native Credential Stores
 
@@ -267,9 +268,11 @@ The CLI accepts one reviewed keyring backend on each desktop platform:
 Null, fail, chainer, plaintext-file, encrypted-file, third-party, and
 wrong-platform backends are rejected. There is no plaintext fallback.
 
-Windows generic credentials have a small native value limit. The shared
+Windows generic credentials have a small native value limit, and the macOS
+security tool reads one command line of at most 4096 bytes. The shared
 `app-foundation` store uses a bounded versioned manifest and random generation
-of base64 chunks. It writes and verifies all candidate chunks before switching
+of base64 chunks: always on Windows, and through the security tool for a value
+that doesn't fit one line (2048-byte chunks; the Go caller writes the same). It writes and verifies all candidate chunks before switching
 the manifest, verifies byte count and SHA-256 on read, rolls the manifest back
 after a failed commit verification, and cleans the previous generation after
 success. Existing direct values remain readable until their next successful

@@ -59,5 +59,8 @@ def test_the_card_listing_and_its_policies_use_it():
     root = Path(__file__).resolve().parents[3]
     listing = (root / "packages/connection-hub/src/connection_hub/delegated_credentials/automation_access.py").read_text()
     entrypoint = (root / "apps/connection-hub@1-0/entrypoint.py").read_text()
+    policies = (root / "packages/connection-hub/src/connection_hub/invocation_policy/service.py").read_text()
     assert "control_views = await bounded_gather(" in listing
-    assert "policies = await bounded_gather(" in entrypoint
+    # The listing reads policies per owner; only Cards with a policy are read, together.
+    assert "policy_service.list_for_cards(" in entrypoint
+    assert "read = await bounded_gather(" in policies

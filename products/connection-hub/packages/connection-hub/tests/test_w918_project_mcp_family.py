@@ -139,6 +139,16 @@ def test_the_policy_is_read_from_the_descriptor_and_is_immutable():
         {"delegated_credentials": {"project_resource_families": [FAMILY]}})
     assert families == POLICY and families.family().max_resources == 8
     assert ProjectFamilyPolicy.from_connections({}).family() is None
+    named = ProjectFamilyPolicy.from_connections({"delegated_credentials": {
+        "project_resource_families": [FAMILY], "project_reference_prefix": "urn:host:project:"}})
+    assert named.families == POLICY.families and named.project_reference_prefix == "urn:host:project:"
+    # A broken list of families closes the switch and says nothing about whose Controls are projects.
+    broken = ProjectFamilyPolicy.from_connections({"delegated_credentials": {
+        "project_resource_families": [FAMILY, FAMILY], "project_reference_prefix": "urn:host:project:"}})
+    assert broken.families == () and broken.project_reference_prefix == "urn:host:project:"
+    for wrong in (None, 7, ["urn:host:project:"], "  "):
+        assert ProjectFamilyPolicy.from_connections(
+            {"delegated_credentials": {"project_reference_prefix": wrong}}).project_reference_prefix == ""
     with pytest.raises(dc.FrozenInstanceError):
         families.families = ()
 
@@ -492,3 +502,15 @@ async def test_the_owner_view_carries_the_switch_verdict_to_the_editor(reported)
         assert view["external_mcp_family"] == reported
     else:
         assert "external_mcp_family" not in view
+
+
+def test_a_stripped_card_keeps_no_connectors_acceptance_and_every_other_one():
+    from connection_hub.delegated_credentials.catalog.descriptors import ResourceAcceptance
+    from connection_hub.delegated_credentials.controls.project_mcp_family import strip_connectors
+
+    accepted = ResourceAcceptance(kind="remote_mcp", revision="r7", digest="sha256:" + "a" * 64, operations={})
+    card = dataclasses.replace(
+        agent(project_control("on")), resource_acceptance={CONNECTOR_A: accepted, PB: accepted})
+    assert strip_connectors(card).resource_acceptance == {PB: accepted}
+    # A Card of an access check has none to strip and loses the connector all the same.
+    assert strip_connectors(card.checked()) == strip_connectors(card).checked()

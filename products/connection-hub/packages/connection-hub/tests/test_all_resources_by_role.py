@@ -169,8 +169,34 @@ def test_the_person_card_routes_pass_the_signed_in_role(tmp_path, viewer, expect
         viewer, project_ref=PROJECT, target_subject=viewer["user_id"], request_id="req",
     ))
 
-    assert set(seen["viewer"].grants) == expected
-    assert seen["viewer"].platform_admin is (viewer is ADMIN)
+    authority = asyncio.run(seen["viewer"]())  # a question, asked only when the host allowed the request
+    assert set(authority.grants) == expected
+    assert authority.platform_admin is (viewer is ADMIN)
+
+
+@pytest.mark.parametrize(("allowed", "whole_reads"), [(True, 1), (False, 0)])
+def test_reading_a_persons_control_reads_the_catalog_once_and_not_at_all_when_refused(tmp_path, allowed, whole_reads):
+    from test_project_person_access import _Port
+
+    h = _Harness(tmp_path, connections=_connections())
+    service, controls, reads = h.service, h.service._project_person_controls, []
+    controls._authorization_port = _Port()
+    created = asyncio.run(service.project_person_control_create(
+        ADMIN, project_ref=PROJECT, target_subject="person-1", request_id="create"))
+    assert created["ok"] is True, created
+    controls._authorization_port = _Port(deny_actor="" if allowed else ADMIN["user_id"])
+    real = service._active_catalog
+
+    async def counted():
+        reads.append(1)
+        return await real()
+
+    service._active_catalog = counted
+    answer = asyncio.run(service.project_person_control_get(
+        ADMIN, project_ref=PROJECT, target_subject="person-1", request_id="read"))
+    assert (answer["ok"], len(reads)) == (allowed, whole_reads), answer
+    if allowed:
+        assert answer["card"]["resource_offers"]
 
 
 def test_an_agent_card_through_its_project_uses_the_actors_admin_fact():

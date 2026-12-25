@@ -21,7 +21,7 @@ import pytest
 pytest.importorskip("kdcube_ai_app", reason="the paired SDK source must be installed on the test worker")
 
 from connection_hub.delegated_credentials.application_resources import application_resource
-from connection_hub.delegated_credentials.automation_access import record_from_card
+from connection_hub.delegated_credentials.automation_access import card_authority_from_record, record_from_card
 from connection_hub.delegated_credentials.cards import transaction_store as tx
 from connection_hub.delegated_credentials.cards.card_participant import PARTICIPANT
 from connection_hub.delegated_credentials.cards.effect_targets import compose_card_effects
@@ -32,7 +32,7 @@ from connection_hub.delegated_credentials.descriptor_resident_issuance import (
     ResidentIssuancePending, begin_descriptor_resident_issuance, issue_descriptor_resident,
     recover_resident_originals,
 )
-from test_agent_capability_control_sync import AGENT, APPLICATION, OWNER, _service
+from test_agent_capability_control_sync import AGENT, APPLICATION, OWNER, _service, publish_then_sync
 from test_descriptor_agent_consent import _sync_arguments
 from test_w603_original_issuance import _world
 
@@ -89,6 +89,12 @@ async def _paired(tmp_path, *, postgres_clock: int | None = None):
             tenant=w.authority.tenant, project=w.authority.project, application=APPLICATION, agent=AGENT)}
         answer = await seed.sync_agent_capability_control({"user_id": OWNER}, **w.arguments)
         assert answer["ok"], answer
+        # The shared Control is published by the deployment, never by a
+        # Card lifecycle; the productive store holds it before any issuance.
+        shared = records.records[answer["control_card"]["access_id"]][0]
+        await w.cards.commit(shared, subject_hash=subject_hash_for(shared.grantor_subject),
+                             expected_revision=0, now=int(time.time()))
+        publish_then_sync(w.service)
         # The seed persistence splits authority and handles; lifecycle callers
         # take their combined record, including the credential fields below.
         w.resident = record_from_card(*records.records[answer["card"]["access_id"]])
@@ -112,7 +118,8 @@ async def _paired(tmp_path, *, postgres_clock: int | None = None):
 
 
 def _request(w, *, original=None, resident=None, original_control=None, control=None, lease_seconds=604800):
-    return dict(original=original, resident=resident or w.resident, original_control=original_control,
+    # The shared Control is already stored; an issuance reserves it, never writes it.
+    return dict(original=original, resident=resident or w.resident, original_control=original_control or w.control,
                 control=control or w.control, active_catalog=w.catalog, lease_seconds=lease_seconds)
 
 
@@ -174,8 +181,8 @@ async def test_public_sync_first_create_begins_before_inactive_preparation_and_c
         row = await w.decisions.read(plan.transaction_id)
         assert row.state == "committed" and PARTICIPANT in row.finished
         stored = await w.authority.read_issuance_plan(plan.transaction_id)
-        assert {member["access_id"] for member in stored["plan"]["intent"]["members"]} == {
-            plan.access_id, w.control.access_id}
+        # The shared Control is reserved by the issuance, never a member.
+        assert {member["access_id"] for member in stored["plan"]["intent"]["members"]} == {plan.access_id}
         assert plan.slots == ("access",) and plan.delivery_deadline == plan.expires_at
         assert w.service._minter.await_count == 0
         again = await w.service.sync_agent_capability_control(USER, **w.arguments)
@@ -186,7 +193,7 @@ async def test_public_sync_first_create_begins_before_inactive_preparation_and_c
 async def test_rotation_custody_cut_recovers_one_original_before_retiring_old_session(tmp_path, monkeypatch):
     async with _paired(tmp_path) as w:
         old = await issue_descriptor_resident(w.service, USER, **_request(w))
-        control = (await w.service._load_record_any_state(w.control.access_id, grantor_subject=OWNER))[0]
+        control = (await w.service._load_record_any_state(w.control.access_id, grantor_subject=w.control.grantor_subject))[0]
         candidate = replace(old, card_revision=old.card_revision + 1)
         request = _request(w, original=old, resident=candidate, original_control=control, control=control)
         plan = await begin_descriptor_resident_issuance(w.service, USER, **request)
@@ -224,8 +231,9 @@ async def test_expired_resident_and_changed_control_rotate_under_one_committed_g
         async def inspect(*, plan):
             assert not (await w.decisions.read(plan.transaction_id)).terminal
             intent = await w.service._card_coordinator[1].load(plan.transaction_id)
+            # The narrower Control was published first; the rotation renews the resident alone.
             assert {member.candidate.access_id: member.action for member in intent.members} == {
-                old.access_id: "renew", w.control.access_id: "update"}
+                old.access_id: "renew"}
             plans.append(plan)
             return await prepare(plan=plan)
 
@@ -239,9 +247,8 @@ async def test_expired_resident_and_changed_control_rotate_under_one_committed_g
         row = await w.decisions.read(plans[0].transaction_id)
         assert row.state == "committed" and PARTICIPANT in row.finished
         stored = await w.authority.read_issuance_plan(plans[0].transaction_id)
-        assert {member["access_id"] for member in stored["plan"]["intent"]["members"]} == {
-            old.access_id, w.control.access_id}
-        control = (await w.service._load_record_any_state(w.control.access_id, grantor_subject=OWNER))[0]
+        assert {member["access_id"] for member in stored["plan"]["intent"]["members"]} == {old.access_id}
+        control = (await w.service._load_record_any_state(w.control.access_id, grantor_subject=w.control.grantor_subject))[0]
         resident = (await w.service._load_record_any_state(old.access_id, grantor_subject=OWNER))[0]
         assert (control.card_revision, resident.card_revision, resident.control_card.control_revision) == (2, 2, 2)
         assert resident.session_id != old.session_id and await _usable(w, resident.access_token) is not None
@@ -337,13 +344,14 @@ async def test_renew_policy_refusal_still_commits_descriptor_withdrawal(tmp_path
         answer = await w.service.sync_agent_capability_control(USER, **arguments)
         assert answer["ok"] is False and answer["error"] == "pb_refused", answer
         assert answer["retryable"] is False and answer["status"] == 409
-        assert answer["control_committed"] and answer["card_committed"]
-        control = (await w.service._load_record_any_state(w.control.access_id, grantor_subject=OWNER))[0]
+        # The withdrawal is the deployment's publication, committed before and
+        # independently of the user's refused renewal; it narrows the Card at once.
+        control = (await w.service._load_record_any_state(w.control.access_id, grantor_subject=w.control.grantor_subject))[0]
         assert control.card_revision == w.control.card_revision + 1
-        assert ("decide", "renew") in policy.calls and ("decide", "update") in policy.calls
-        narrowed = (await w.service._load_record_any_state(old.access_id, grantor_subject=OWNER))[0]
-        assert narrowed.control_card.control_revision == control.card_revision
-        assert narrowed.expires_at == old.expires_at
+        assert ("decide", "renew") in policy.calls
+        unchanged = (await w.service._load_record_any_state(old.access_id, grantor_subject=OWNER))[0]
+        assert unchanged.card_revision == old.card_revision
+        assert unchanged.expires_at == old.expires_at
         assert await _usable(w, old.access_token) is None
         # The expired handle was not re-wrapped, revived, or removed to make
         # the fallback succeed. A later permitted renewal still recovers it.
@@ -440,3 +448,35 @@ async def test_pg_card_expiry_after_committed_custody_cut_finishes_without_insta
         assert replay.state == "committed" and replay.per_slot["access"].outcome == "superseded"
         assert await counts(w.sessions) == before
         assert (await w.metadata.read_current(plan.access_id)) is None
+
+
+@pytest.mark.asyncio
+async def test_an_expired_card_on_a_revoked_legacy_copy_is_renewed_onto_the_shared_control(tmp_path):
+    # What the migration leaves for an owner who stopped using the agent: their
+    # expired Agent Card still names their own per-user copy, and the copy is
+    # revoked. The owner's next sync renews the Card onto the shared Control.
+    from connection_hub.delegated_credentials.controls.model import control_card_id_for_issuer
+
+    async with _paired(tmp_path) as w:
+        old = await issue_descriptor_resident(w.service, USER, **_request(w, lease_seconds=EXPIRY_TEST_LEASE_SECONDS))
+        shared = card_authority_from_record(w.control)
+        legacy_id = control_card_id_for_issuer("kdcube_agent_descriptor", shared.issuer_ref, grantor_subject=OWNER)
+        copy = replace(shared, access_id=legacy_id, grantor_subject=OWNER, card_revision=1)
+        await w.cards.commit(copy, subject_hash=w.subject_hash, expected_revision=0, now=int(time.time()))
+        await w.cards.commit(replace(copy, card_revision=2, state="revoked"), subject_hash=w.subject_hash,
+                             expected_revision=1, now=int(time.time()))
+        _, stored = await w.store.read_current_authority(subject_hash=w.subject_hash, access_id=old.access_id)
+        on_copy = replace(stored, card_revision=stored.card_revision + 1, control_card=replace(
+            stored.control_card, control_id=legacy_id, holder_subject="", control_revision=1))
+        await w.cards.commit(on_copy, subject_hash=w.subject_hash, expected_revision=stored.card_revision,
+                             now=int(time.time()))
+        await _past_expiry(w, old.expires_at)
+
+        answer = await w.service.sync_agent_capability_control(USER, **w.arguments)
+
+        assert answer["ok"], answer
+        resident = (await w.service._load_record_any_state(old.access_id, grantor_subject=OWNER))[0]
+        assert (resident.control_card.holder_subject, resident.control_card.control_id) == (
+            shared.grantor_subject, shared.access_id)
+        assert resident.expires_at > int(time.time()) and await _usable(w, resident.access_token) is not None
+        assert (await w.service._load_record_any_state(legacy_id, grantor_subject=OWNER))[1] == "revoked"

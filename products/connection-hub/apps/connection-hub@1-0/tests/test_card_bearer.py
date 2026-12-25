@@ -1,13 +1,9 @@
 """The GitHub token route authenticates the agent's Card for identity only (W371).
 
-The first real push (2026-09-28, 15:48Z) was refused before the route ran:
-the platform checks every application operation called with a delegated
-``Authorization`` bearer against the Card's selected application operations,
-and no catalog offers ``project_agent_github_token_issue``. The Card bearer
-now rides its own header; the platform sees no delegated bearer, and the
-route verifies the Card itself: live, its grantor and access id known, with
-no resource or operation grant. "Use GitHub" (the project host's decision)
-stays the only thing a person grants.
+These tests pin the legacy dedicated-header path and the refusal
+for Authorization Cards without the exact issuer operation. A Card can use
+Authorization after the deployment publishes that operation and grants it.
+The project host still decides whether GitHub use is allowed.
 
 Real guard code throughout: the platform's application-operation check and
 its delegated bearer verification and identity boundary, with the bearer

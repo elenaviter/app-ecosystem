@@ -12,6 +12,8 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Mapping
 
+from connection_hub.redis_epoch import execute_epoch_transaction, redis_run_id
+
 from connection_hub.delegated_credentials.cache_io import (
     decode_cache_value,
     encode_cache_value,
@@ -122,9 +124,8 @@ class ConnectionEdgeRuntimeCache:
         source_subject = _clean(subject)
         try:
             pipeline = self._redis.pipeline(transaction=True)
-            pipeline.info("server")
             pipeline.get(self.key(authority_id=authority, subject=source_subject))
-            info, raw = await pipeline.execute()
+            current_run_id, (raw,) = await execute_epoch_transaction(pipeline)
             payload = decode_cache_value(raw)
         except Exception as exc:
             raise ConnectionEdgeRuntimeCacheError(
@@ -136,7 +137,6 @@ class ConnectionEdgeRuntimeCache:
             return None
         if payload.get("schema") != PLATFORM_PRINCIPAL_CACHE_SCHEMA:
             return None
-        current_run_id = _clean((info or {}).get("run_id"))
         if not current_run_id or _clean(payload.get("redis_run_id")) != current_run_id:
             return None
         try:
@@ -157,12 +157,11 @@ class ConnectionEdgeRuntimeCache:
         source = edge_actor(edge)
         target = edge_target(edge)
         try:
-            info = await self._redis.info("server")
+            run_id = await redis_run_id(self._redis)
         except Exception as exc:
             raise ConnectionEdgeRuntimeCacheError(
                 "connection-edge projection is unavailable"
             ) from exc
-        run_id = _clean((info or {}).get("run_id"))
         if not run_id:
             raise ConnectionEdgeRuntimeCacheError(
                 "connection-edge Redis run id is unavailable"

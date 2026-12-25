@@ -1,5 +1,6 @@
 import { io, type Socket } from 'socket.io-client';
 import { postPublicOp } from './client';
+import { collectShown } from '../features/anonymize/anonymizeState';
 import { settings } from './settings';
 
 interface FederatedClaimResult {
@@ -70,6 +71,7 @@ function reset(current: Socket): void {
 
 function dispatchServiceEvent(payload: unknown): void {
   if (!payload || typeof payload !== 'object') return;
+  collectShown(payload);
   const event = payload as ConnectionHubServiceEnvelope;
   trace('service event received', {
     type: event.type || '',

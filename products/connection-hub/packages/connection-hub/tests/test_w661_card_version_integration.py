@@ -264,6 +264,36 @@ async def test_an_invitation_recreate_racing_another_save_is_refused_card_change
     assert (await _current(store, before)).card_revision == current.card_revision + 1
 
 
+@pytest.mark.asyncio
+async def test_recreating_an_active_person_control_keeps_the_base_link_without_drift(tmp_path):
+    from connection_hub.delegated_credentials.cards.store import subject_hash_for
+    from test_w607_existing_card_selection_plan import _cards
+
+    store, service, _, _ = await _setup(tmp_path)
+    root, before, _ = _cards()
+    subject = subject_hash_for(before.grantor_subject)
+    for card in (root, before):
+        await service.commit(card, subject_hash=subject_hash_for(card.grantor_subject),
+                             expected_revision=0, now=p2.NOW)
+    after = replace_card(before)
+    plan = _plan(before, after)
+    planned_member = plan["plan"]["candidate_value"]["cards"][0]
+    planned_member.update(subject_hash=subject, action="recreate")
+    plan["plan"]["board_drift"] = {(subject, before.access_id): {
+        "resource": "*/problem-board@1-0/public/mcp/problem_board*",
+        "accepted_catalog_version": "catalog-6", "accepted_resource_revision": "board-4",
+        "drift_added": ["project.new"],
+    }}
+    card_versions = ServiceCardVersionStore(service, refused=CardVersionRefused, catalog_store=_Catalogs())
+    operation, _, _ = p2._operation(planner=p2._Planner(plan), store=card_versions)
+    staged = await _call(operation, p2.STAGE_WITH_DRIFT,
+                         updates=[{**_update(before)[0], "subject_hash": subject}])
+    assert staged["kind"] == "staged", staged
+    assert staged["members"][0]["base_version"] == before.card_revision
+    assert staged["drift_evidence"] == []
+    assert (await store.read_current_authority(subject_hash=subject, access_id=before.access_id))[1] == before
+
+
 def replace_card(card):
     from dataclasses import replace
     return replace(card, card_revision=card.card_revision + 1, label="re-invited")

@@ -27,7 +27,7 @@ async def fixture(tmp_path):
     live = {"entry": CardCacheEntry("card", authority=original, card_revision=1)}
     cache = MagicMock()
 
-    async def claim(access_id, *, mutation_id, expected_revision, ttl_seconds):
+    async def claim(access_id, *, mutation_id, expected_revision, ttl_seconds, card_kind=None, renewed=False):
         live["entry"] = CardCacheEntry("updating", card_revision=expected_revision, mutation_id=mutation_id)
         return True
 

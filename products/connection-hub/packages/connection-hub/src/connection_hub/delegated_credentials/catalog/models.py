@@ -113,9 +113,15 @@ class CatalogDocument:
         )
 
     @classmethod
-    def from_mapping(cls, value: Any) -> "CatalogDocument":
+    def from_mapping(cls, value: Any, *, owned: bool = False) -> "CatalogDocument":
         """Parse a stored document. Raises ``CatalogDocumentError`` when the
-        payload is not a usable registered catalog."""
+        payload is not a usable registered catalog.
+
+        ``owned=True`` says the caller hands over a payload it has just decoded
+        and never uses again (a Redis or file read): the document then keeps its
+        ``connections`` as they are instead of deep-copying them. The runtime
+        reads the active catalog on every delegated call, and that copy was most
+        of the cost of the read."""
         if not isinstance(value, Mapping):
             raise CatalogDocumentError("document_not_object")
         if str(value.get("schema") or "").strip() != CATALOG_DOCUMENT_SCHEMA:
@@ -133,7 +139,7 @@ class CatalogDocument:
             version=version,
             content_hash=content_hash,
             created_at=str(value.get("created_at") or "").strip(),
-            connections=copy.deepcopy(dict(connections)),
+            connections=dict(connections) if owned else copy.deepcopy(dict(connections)),
         )
         document.verify()
         return document

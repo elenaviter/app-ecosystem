@@ -45,15 +45,23 @@ bundles:
                 visibility: *default_visibility
               delegated_access_list:
                 visibility: *default_visibility
+              action_confirmation_read:
+                visibility: *default_visibility
+              action_confirmation_decide:
+                visibility: *default_visibility
               delegated_access_create:
                 visibility: *default_visibility
               project_operation_authorize:
+                visibility: *default_visibility
+              project_agent_launch_consent:
                 visibility: *default_visibility
               delegated_access_update:
                 visibility: *default_visibility
               delegated_access_apply_profile:
                 visibility: *default_visibility
               delegated_invocation_policy_set:
+                visibility: *default_visibility
+              delegated_invocation_policies_read:
                 visibility: *default_visibility
               delegated_access_renew:
                 visibility: *default_visibility
@@ -178,6 +186,10 @@ bundles:
           operation: "project_invitation_binding_resolve"
 
       connections:
+        card_transactions:
+          candidate_registration_enabled: false
+          # A dedicated Hub-only secret provider reference. Keep it out of all peer descriptors.
+          candidate_registration_attestation_secret_ref: ""
         oauth:
             # Public base for Connection Hub browser callbacks when a flow does
             # not have a more specific public_base_url.
@@ -189,6 +201,12 @@ bundles:
           # The project Control holds only the on/off switch; this is the
           # deployment's ceiling. Remove it, or leave it invalid, and every
           # project's switch stays closed.
+          # How the references of your project host's projects begin. Another
+          # application's Controls then keep folding like any other. Empty:
+          # every application's Control is read as a project's own. Check it
+          # against a real reference: with a prefix that matches none, a
+          # project's switch that is on lets no connector pass.
+          project_reference_prefix: ""
           project_resource_families:
           - id: user_external_mcp
             resource_kinds: [remote_mcp]
@@ -1698,6 +1716,15 @@ bundles:
                             grants:
                             - "named_services:use"
                             - "linkedin:org:read"
+            - resource: "*/api/integrations/bundles/*/*/connection-hub@1-0/public/project_agent_github_token_issue"
+              label: "Project GitHub key issuance"
+              description: "Request the owner's key for an approved repository on a project the agent attends."
+              resource_selection: true
+              operations:
+                project_agent_github_token_issue:
+                  label: "Request a project GitHub key"
+                  description: "The project host checks attendance, Use GitHub, and the requested repository."
+                  grants: ["kdcube:role:registered"]
             - resource: "*/api/integrations/bundles/*/*/connection-hub@1-0/public/mcp/delegated_mcp_gateway*"
               label: "Connection Hub delegated MCP gateway"
               identity_scope: "grantor"
@@ -1737,12 +1764,15 @@ bundles:
               # edge. Its OWN signing secret (never another service's); each
               # resource names one provider and one purpose.
               problem-board:
-                label: "Problem Board (Telegram notifications and replies)"
+                label: "Problem Board"
                 enabled: true
                 secret_ref: "connections.delegated_credentials.admission.services.problem-board.signing_secret"
                 resources:
                 - "urn:kdcube:identity:provider-subject:telegram"
                 - "urn:kdcube:project-operation:telegram"
+                # W1874: it asks the project's owner to confirm a Reveal on their
+                # own device (action_confirmation_create and _poll); Hub issues nothing.
+                - "urn:kdcube:action-confirmation"
           # Legacy connection-provider app registry. New per-user delegated
           # external credentials live under delegated_to_kdcube below.
         providers: {}

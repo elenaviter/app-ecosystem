@@ -67,14 +67,22 @@ from ..card_property_classes import PERSONAL, authorization_properties
 from ..project_identity_lifecycle import (
     PROJECT_IDENTITY_EDGE_PROVENANCE, ProjectIdentityLifecycleError, ProjectPersonCardIdentity,
 )
+from ..catalog.store import CatalogStorageError
 from .participant_operation import MAX_SKEW_SECONDS, ParticipantCaller
 from .store import CardStorageError, subject_hash_for
 
 OPERATION = "card_census_read"
 REQUEST_SCHEMA = "card-census-read.v1"
 ANSWER_SCHEMA = "card-census-answer.v1"
+# W1137 (operator, 4 Dec 2026: "the descriptions of the opertations belong to the version of catalog which was saved
+# along with the card when it was saved last time"): v2 also returns the stored catalog versions the answered Cards
+# name, so the caller names each Card's operations from its own version. v1 is unchanged.
+REQUEST_SCHEMA_V2 = "card-census-read.v2"
+ANSWER_SCHEMA_V2 = "card-census-answer.v2"
+MAX_CATALOG_VERSIONS = 4
 DIRECTION = "hub-to-authority"
 REQUEST_FIELDS = ("schema", "request_echo", "scope", "persons", "include_catalog")
+REQUEST_FIELDS_V2 = REQUEST_FIELDS + ("catalog_versions",)
 PROOF_FIELDS = frozenset({"service_id", "timestamp", "nonce", "signature"})
 MAX_PERSONS = 500
 # Problem Board's consumer refuses an answer over 512 KiB (EMain 20:19); keep
@@ -100,9 +108,18 @@ _ECHO = re.compile(r"[0-9a-f]{32,128}\Z")
 _BOUNDED = 256
 
 
+def _v2(request: Mapping[str, Any]) -> bool:
+    return request.get("schema") == REQUEST_SCHEMA_V2
+
+
+def _contract(request: Mapping[str, Any]) -> AnswerContract:
+    return AnswerContract.CENSUS_V2 if _v2(request) else AnswerContract.CENSUS
+
+
 def census_request_digest(request: Mapping[str, Any]) -> str:
-    """The shared helper's digest under the closed census contract (AE #619)."""
-    return shared_request_digest({name: request[name] for name in REQUEST_FIELDS}, contract=AnswerContract.CENSUS)
+    """The shared helper's digest under the closed census contract (AE #619), v1 or v2 by the request's schema."""
+    fields = REQUEST_FIELDS_V2 if _v2(request) else REQUEST_FIELDS
+    return shared_request_digest({name: request[name] for name in fields}, contract=_contract(request))
 
 
 def answer_frame_signature(unsigned: Mapping[str, Any], *, schema: str, secret: str | bytes, signer_id: str,
@@ -120,9 +137,11 @@ def answer_frame_signature(unsigned: Mapping[str, Any], *, schema: str, secret: 
 
 def census_answer_signature(unsigned: Mapping[str, Any], *, secret: str | bytes, signer_id: str,
                             timestamp: str) -> str:
-    """The shared helper's signature under the closed census contract (AE #619)."""
-    return sign_participant_answer(unsigned, schema=ANSWER_SCHEMA, secret=secret, signer_id=signer_id,
-                                   timestamp=timestamp, contract=AnswerContract.CENSUS)["signature"]
+    """The shared helper's signature under the closed census contract (AE #619), v1 or v2 by the answer's schema."""
+    v2 = unsigned.get("schema") == ANSWER_SCHEMA_V2
+    return sign_participant_answer(unsigned, schema=ANSWER_SCHEMA_V2 if v2 else ANSWER_SCHEMA, secret=secret,
+                                   signer_id=signer_id, timestamp=timestamp,
+                                   contract=AnswerContract.CENSUS_V2 if v2 else AnswerContract.CENSUS)["signature"]
 
 
 def _bounded(value: Any) -> bool:
@@ -130,12 +149,21 @@ def _bounded(value: Any) -> bool:
 
 
 def _valid_request(data: Any) -> bool:
-    if not isinstance(data, Mapping) or set(data) != set(REQUEST_FIELDS) | {"service_proof"}:
+    if not isinstance(data, Mapping):
         return False
+    v2 = _v2(data)
+    if set(data) != set(REQUEST_FIELDS_V2 if v2 else REQUEST_FIELDS) | {"service_proof"}:
+        return False
+    if v2:
+        versions = data["catalog_versions"]
+        # Sorted, unique, bounded: one canonical request, as for persons.
+        if not (type(versions) is list and 0 < len(versions) <= MAX_CATALOG_VERSIONS
+                and all(_bounded(version) for version in versions) and versions == sorted(set(versions))):
+            return False
     proof, persons = data["service_proof"], data["persons"]
     return (isinstance(proof, Mapping) and set(proof) == PROOF_FIELDS
             and all(type(proof[name]) is str for name in PROOF_FIELDS)
-            and data["schema"] == REQUEST_SCHEMA and type(data["request_echo"]) is str
+            and data["schema"] in (REQUEST_SCHEMA, REQUEST_SCHEMA_V2) and type(data["request_echo"]) is str
             and bool(_ECHO.fullmatch(data["request_echo"])) and _bounded(data["scope"])
             and type(data["include_catalog"]) is bool
             and type(persons) is list and len(persons) <= MAX_PERSONS
@@ -179,10 +207,10 @@ class CardCensusReadOperation:
         digest = census_request_digest(data)
         proof = ServiceProof(**{name: raw_proof[name] for name in PROOF_FIELDS})
         verdict = verify_admission_request(
-            secret=caller.request_secret, proof=proof, delegated_token=f"{REQUEST_SCHEMA}:{data['request_echo']}",
+            secret=caller.request_secret, proof=proof, delegated_token=f"{data['schema']}:{data['request_echo']}",
             request=AdmissionRequest(resource=caller.hub_resource, operation=OPERATION,
                                      invocation_id=data["request_echo"], request_digest=digest,
-                                     approval_context={"protocol": REQUEST_SCHEMA}),
+                                     approval_context={"protocol": data["schema"]}),
             max_clock_skew_seconds=MAX_SKEW_SECONDS, now=int(self._clock()))
         if not verdict.allowed:
             return _unsigned_refusal("card_participant_unauthenticated", 401)
@@ -237,8 +265,15 @@ class CardCensusReadOperation:
                 entries.append(result)
             if size > MAX_ANSWER_BYTES:
                 return too_large
-        return {"kind": "census", "persons": entries,
-                "catalog": await self._active_catalog() if data["include_catalog"] else None}
+        answer = {"kind": "census", "persons": entries,
+                  "catalog": await self._active_catalog() if data["include_catalog"] else None}
+        if _v2(data):
+            catalogs = await self._named_catalogs(data["catalog_versions"], entries,
+                                                  active=answer["catalog"])
+            answer["catalogs"] = _within_budget(
+                catalogs, lambda trial: len(canonical_json_bytes(
+                    self._unsigned(caller, data, digest, {**answer, "catalogs": trial}))))
+        return answer
 
     @staticmethod
     def _identity(scope: str, person: str) -> ProjectPersonCardIdentity:
@@ -316,6 +351,49 @@ class CardCensusReadOperation:
             return {**base, "state": "absent"}, None
         return _present(loaded[1], my_card=my_card), loaded[1]
 
+    async def _named_catalogs(self, versions: list[str], entries: list[Mapping[str, Any]], *,
+                              active: Mapping[str, Any] | None = None) -> dict[str, Any]:
+        """W1137: each requested stored catalog version, only when a Card in this same answer was saved with it.
+
+        The caller may read only what its own readable Cards name. Each version answers on its own (#1105 review,
+        P2-1: a Card re-saved between the caller's read and this one must not refuse the whole census):
+
+        - the stored document, when an answered My Card, Control Card or chain Card names it;
+        - ``{"state": "unnamed"}`` when no answered Card names it (its document is never returned);
+        - ``{"state": "same_as_active"}`` when it is the active catalog this answer already carries
+          (``include_catalog``), so the same document is never sent twice;
+        - ``null`` when the Hub no longer stores it.
+
+        Names are display only: nothing is reserved or authorized by them.
+        """
+        named = _named_versions(entries)
+        unnamed = [version for version in versions if version not in named]
+        if unnamed:
+            _LOG.info("card census catalog versions unnamed: count=%d", len(unnamed))
+        if self._catalog is None and len(unnamed) < len(versions):
+            raise _Refused("card_catalog_reservation_unavailable", 503)
+        active_version = active.get("version") if isinstance(active, Mapping) else None
+        catalogs: dict[str, Any] = {}
+        for version in versions:
+            if version not in named:
+                catalogs[version] = {"state": CATALOG_UNNAMED}
+                continue
+            if active_version is not None and version == active_version:
+                catalogs[version] = {"state": CATALOG_SAME_AS_ACTIVE}
+                continue
+            try:
+                document = await self._catalog.read_version(version)
+            except CatalogStorageError as exc:
+                if str(exc) != "version_name_invalid":
+                    raise
+                # A Card may name a version outside the store's naming (an older or foreign name): not stored here.
+                _LOG.info("card census catalog version not stored: reason=version_name_invalid")
+                document = None
+            catalogs[version] = (None if document is None else
+                                 {"version": document.version, "content_hash": document.content_hash,
+                                  "document": document.to_dict()})
+        return catalogs
+
     async def _active_catalog(self) -> dict[str, Any] | None:
         if self._catalog is None:
             raise _Refused("card_catalog_reservation_unavailable", 503)
@@ -327,10 +405,13 @@ class CardCensusReadOperation:
     @staticmethod
     def _unsigned(caller: ParticipantCaller, data: Mapping[str, Any], digest: str,
                   value: Mapping[str, Any]) -> dict[str, Any]:
-        return {"schema": ANSWER_SCHEMA, "direction": DIRECTION, "audience": caller.audience,
-                "request_echo": data["request_echo"], "request_digest": digest, "scope": data["scope"],
-                "persons": list(data["persons"]), "include_catalog": data["include_catalog"],
-                "result": dict(value)}
+        unsigned = {"schema": ANSWER_SCHEMA_V2 if _v2(data) else ANSWER_SCHEMA, "direction": DIRECTION,
+                    "audience": caller.audience, "request_echo": data["request_echo"], "request_digest": digest,
+                    "scope": data["scope"], "persons": list(data["persons"]),
+                    "include_catalog": data["include_catalog"], "result": dict(value)}
+        if _v2(data):
+            unsigned["catalog_versions"] = list(data["catalog_versions"])
+        return unsigned
 
     def _signed(self, caller: ParticipantCaller, data: Mapping[str, Any], digest: str,
                 result: Mapping[str, Any]) -> dict[str, Any]:
@@ -357,22 +438,67 @@ class CardCensusReadOperation:
         else:
             _LOG.info("card census read answered: %d bytes, catalog %d bytes, %d person(s)", len(encoded),
                       _catalog_bytes(result), len(data["persons"]))
-        proof = sign_participant_answer(unsigned, schema=ANSWER_SCHEMA, secret=caller.receipt_secret,
+        proof = sign_participant_answer(unsigned, schema=unsigned["schema"], secret=caller.receipt_secret,
                                         signer_id=caller.receipt_signer_id, timestamp=str(int(self._clock())),
-                                        contract=AnswerContract.CENSUS)
+                                        contract=_contract(data))
         return {"ok": unsigned["result"].get("kind") != "refused",
                 "census_answer": {**unsigned, "receipt_proof": proof}}
 
 
 _LOG = logging.getLogger(__name__)
 
+CATALOG_UNNAMED = "unnamed"
+CATALOG_SAME_AS_ACTIVE = "same_as_active"
+CATALOG_OMITTED_TOO_LARGE = "omitted_too_large"
+
+
+def _within_budget(catalogs: dict[str, Any], measure: Callable[[dict[str, Any]], int]) -> dict[str, Any]:
+    """#1105 review, P2-2: requested catalogs never push an answer that fits over MAX_ANSWER_BYTES.
+
+    Documents are kept in request order while the whole unsigned answer stays within the bound; the rest answer
+    ``{"state": "omitted_too_large"}``, and the caller asks for them on their own. ``measure`` is the exact canonical
+    size of the unsigned answer carrying a trial ``catalogs`` (the final signed check is unchanged).
+    """
+    omitted = {"state": CATALOG_OMITTED_TOO_LARGE}
+    trial = {version: (omitted if _is_document(value) else value) for version, value in catalogs.items()}
+    for version, value in catalogs.items():
+        if not _is_document(value):
+            continue
+        trial[version] = value
+        if measure(trial) > MAX_ANSWER_BYTES:
+            trial[version] = omitted
+            _LOG.info("card census catalog omitted: reason=too_large")
+    return trial
+
+
+def _is_document(value: Any) -> bool:
+    return isinstance(value, Mapping) and "document" in value
+
 
 def _catalog_bytes(result: Mapping[str, Any]) -> int:
-    catalog = result.get("catalog") if isinstance(result, Mapping) else None
+    if not isinstance(result, Mapping):
+        return 0
     try:
-        return len(canonical_json_bytes(catalog)) if catalog is not None else 0
+        return sum(len(canonical_json_bytes(value)) for value in (result.get("catalog"), result.get("catalogs"))
+                   if value is not None)
     except Exception:  # noqa: BLE001 - a size for the log only
         return -1
+
+
+def _named_versions(entries: list[Mapping[str, Any]]) -> frozenset[str]:
+    """Every catalog version a My Card, Control Card or chain Card in these census entries was saved with."""
+    named: set[str] = set()
+    for entry in entries:
+        cards = [entry.get("my"), entry.get("control"), *((entry.get("chain") or {}).get("cards") or [])]
+        for card in cards:
+            if not isinstance(card, Mapping):
+                continue
+            # A present entry carries the Card's fields under "authority"; a chain Card may carry them directly.
+            authority = card.get("authority") if isinstance(card.get("authority"), Mapping) else card
+            version = authority.get("catalog_version")
+            if type(version) is str and version:
+                named.add(version)
+    return frozenset(named)
 
 
 def _non_wire_path(value: Any, path: str = "answer") -> str:
@@ -410,6 +536,6 @@ class _Refused(Exception):
         self.code, self.status = code, status
 
 
-__all__ = ["ANSWER_SCHEMA", "answer_frame_signature", "CAPABILITY_FIELDS", "CardCensusReadOperation", "MAX_ANSWER_BYTES", "MAX_PERSONS",
+__all__ = ["ANSWER_SCHEMA", "CATALOG_OMITTED_TOO_LARGE", "CATALOG_SAME_AS_ACTIVE", "CATALOG_UNNAMED", "answer_frame_signature", "CAPABILITY_FIELDS", "CardCensusReadOperation", "MAX_ANSWER_BYTES", "MAX_PERSONS",
            "OPERATION", "REQUEST_FIELDS",
            "REQUEST_SCHEMA", "census_answer_signature", "census_request_digest"]

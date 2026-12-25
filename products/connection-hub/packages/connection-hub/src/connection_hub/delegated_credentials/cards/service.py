@@ -47,6 +47,7 @@ from connection_hub.delegated_credentials.cards.model import (
     authority_is_usable,
     authority_projection_ttl,
     connector_entry_resource_refusal,
+    only_renews,
 )
 from connection_hub.delegated_credentials.cards.store import (
     BundleStorageDelegatedCardStore,
@@ -59,6 +60,9 @@ CARD_LOCK_FILENAME = ".mutation.lock"
 # Bounds how long a caller waits for another mutation on the same card. The
 # lock itself is held for the owner's lifetime, so this only caps the wait.
 CARD_LOCK_WAIT_SECONDS = 30.0
+# A slice section guards one small file write and may sit inside a Card section
+# (a consent's STAGE), so it waits far less than the Card section's budget.
+SLICE_LOCK_WAIT_SECONDS = 5.0
 # W704: the OAuth issuance request section's file layer: a fixed set of stripe files, never one per request.
 OAUTH_REQUEST_LOCK_DIR = ".oauth-request-locks"
 OAUTH_REQUEST_LOCK_STRIPES = 256
@@ -163,6 +167,17 @@ def _serves_after(entry: Any, receipt: Mapping[str, Any]) -> bool:
                 and change_digest(authority.to_dict()) == receipt["change_digest"])
 
 
+# What a key renewal's transaction may carry beside the Card: the new key's own row, bound to it.
+_RENEWAL_EFFECTS = frozenset({"handle_binding"})
+
+
+def _transaction_only_renews(held: CardAuthority | None, saved: CardAuthority, effects: Any, *, now: Any) -> bool:
+    """``only_renews`` for a Card saved by a transaction, whose effects may change more than the Card says."""
+    if held is None or any(effect.get("kind") not in _RENEWAL_EFFECTS for effect in effects or ()):
+        return False
+    return only_renews(held, saved, now=int(now.timestamp() if isinstance(now, datetime) else now))
+
+
 def transaction_mutation_id(transaction_id: str) -> str:
     """The serving mutation id of one staged transaction: stable across its retries."""
 
@@ -257,6 +272,15 @@ class DelegatedCardService:
             await release_transaction(self._store, transaction_id, section=self._account_fence_section)
         except CardMutationLockTimeout as exc:
             raise CardConflict("card_mutation_lock_timeout") from exc
+
+    def conversation_slice_section(self, subject_hash: str, access_id: str, conversation_key: str):
+        """One conversation slice's section of the bound production mutation lock (the innermost section)."""
+        return self._mutation_lock(
+            lock_path=self._store.root / "grantors" / subject_hash / "slices" / access_id / conversation_key
+            / ".slice.lock",
+            resource_id=f"conversation-slice:{subject_hash}:{access_id}:{conversation_key}",
+            operation="conversation-slice", wait_seconds=SLICE_LOCK_WAIT_SECONDS,
+        )
 
     def _account_fence_section(self, provider_id: str, account_id: str):
         """W578: one account fence's section of the bound production mutation lock."""
@@ -381,6 +405,14 @@ class DelegatedCardService:
         except CardMutationLockTimeout as exc:
             raise CardConflict("card_mutation_lock_timeout") from exc
 
+    async def stage_bound_card_version(self, **kwargs: Any) -> dict[str, Any]:
+        """Opt-in v2: exact durable replay or fresh planning under all signed version fences."""
+        from .card_version_bound import stage_bound
+        try:
+            return await stage_bound(self, **kwargs)
+        except CardMutationLockTimeout as exc:
+            raise CardConflict("card_mutation_lock_timeout") from exc
+
     async def _card_version_members(self, txn: str) -> list[tuple[str, str]]:
         from .transaction_store import read_card_version_marker
 
@@ -486,7 +518,8 @@ class DelegatedCardService:
         try:
             await self._reconcile(access_id=access_id, current=current, moment=int(time.time()))
             await self._mark_transaction_updating(access_id=access_id, mutation_id=mutation_id,
-                                                  expected_revision=current[1].card_revision if current else 0)
+                                                  expected_revision=current[1].card_revision if current else 0,
+                                                  card_kind=current[1].card_kind if current else None)
         except CardConflict:
             raise
         except Exception as exc:
@@ -506,7 +539,7 @@ class DelegatedCardService:
                 if authority.state == CARD_STATE_REVOKED:
                     await self._cache.commit_tombstone(
                         access_id, card_revision=authority.card_revision, mutation_id=mutation_id,
-                        ttl_seconds=self._settings.revoked_tombstone_seconds)
+                        ttl_seconds=self._settings.revoked_tombstone_seconds, card_kind=authority.card_kind)
                     await self._cache.index_remove(subject_hash=subject_hash, access_id=access_id)
                 else:
                     await self._cache.commit_projection(
@@ -585,6 +618,20 @@ class DelegatedCardService:
     def collection_section(self, collection_id: str):
         """The same collection lock for the registration operation (it seals under it)."""
         return self._collection_section(collection_id)
+
+    @asynccontextmanager
+    async def candidate_set_section(self, set_id: str):
+        """Serialize registration, adoption and cleanup before member sections."""
+        from ..durable_io import drain_writes_before_release
+        from .candidate_custody import candidate_set_lock_path
+
+        async with self._mutation_lock(
+            lock_path=candidate_set_lock_path(self._store, set_id),
+            resource_id=f"card-candidate-set:{set_id}", operation="card-candidate-set",
+            wait_seconds=CARD_LOCK_WAIT_SECONDS,
+        ):
+            async with drain_writes_before_release():
+                yield
 
     @asynccontextmanager
     async def _optional_collection_section(self, collection_id: str):
@@ -679,11 +726,14 @@ class DelegatedCardService:
                 # W578: a write that ADDS a connected account marks it before
                 # the durable commit, so a disconnect fencing that account sees
                 # it (and this write sees the disconnect's fence).
+                renewed = current is not None and only_renews(current[1], authority, now=moment)
                 async with self._account_binding_mark(current, authority, subject_hash=subject_hash):
                     await self._mark_updating(
                         access_id=authority.access_id,
                         mutation_id=mutation_id,
                         expected_revision=expected_revision,
+                        card_kind=authority.card_kind,
+                        renewed=renewed,
                     )
                     pointer = await self._commit_durable(
                         authority=authority, subject_hash=subject_hash, mutation_id=mutation_id,
@@ -694,6 +744,7 @@ class DelegatedCardService:
                         authority,
                         mutation_id=mutation_id,
                         ttl_seconds=authority_projection_ttl(authority, moment),
+                        renewed=renewed,
                     )
                     if not installed:
                         self._report_uninstalled(
@@ -762,7 +813,9 @@ class DelegatedCardService:
                     try:
                         await self._mark_transaction_updating(
                             access_id=access_id, mutation_id=mutation_id,
-                            expected_revision=int(original.card_revision) if original is not None else 0)
+                            expected_revision=int(original.card_revision) if original is not None else 0,
+                            card_kind=candidate.card_kind,
+                            renewed=_transaction_only_renews(original, candidate, effects, now=now))
                     except Exception as exc:
                         raise CardServingUnavailable("serving_state_unavailable", access_id=access_id) from exc
                 # W578: a staged write that ADDS a connected account holds its mark
@@ -859,13 +912,14 @@ class DelegatedCardService:
                         # A staged revoke: serve its tombstone, exactly as revoke() does.
                         await self._cache.commit_tombstone(
                             access_id, card_revision=authority.card_revision, mutation_id=mutation_id,
-                            ttl_seconds=self._settings.revoked_tombstone_seconds,
+                            ttl_seconds=self._settings.revoked_tombstone_seconds, card_kind=authority.card_kind,
                         )
                         await self._cache.index_remove(subject_hash=subject_hash, access_id=access_id)
                     else:
                         await self._cache.commit_projection(
                             authority, mutation_id=mutation_id,
                             ttl_seconds=authority_projection_ttl(authority, moment),
+                            renewed=await self._decided_only_renews(decided, authority, moment=moment),
                         )
                         await self._index(authority=authority, subject_hash=subject_hash, moment=moment)
                 except Exception as exc:
@@ -1315,8 +1369,24 @@ class DelegatedCardService:
         """The hosting composition's idempotent ``apply(kind, key, payload, *, transaction_id)``."""
         self._effect_applier = applier
 
+    async def _decided_only_renews(self, receipt: Mapping[str, Any], saved: CardAuthority, *, moment: int) -> bool:
+        """Whether a committed transaction only renewed its Card's key (W2538: a renewal is not announced).
+
+        It reads the one revision the transaction replaced. When that can't be read, the save counts as a change.
+        """
+        before = receipt.get("before")
+        if not before:
+            return False
+        try:
+            held = await self._store.read_revision(
+                subject_hash=receipt["subject_hash"], access_id=saved.access_id, revision_name=before["revision_name"])
+        except Exception:  # noqa: BLE001 - announcing once too often does no harm; a missed change would
+            return False
+        return _transaction_only_renews(held, saved, receipt.get("effects"), now=moment)
+
     async def _mark_transaction_updating(self, *, access_id: str, mutation_id: str, expected_revision: int,
-                                         committing: Mapping[str, Any] | None = None) -> None:
+                                         committing: Mapping[str, Any] | None = None,
+                                         card_kind: str | None = None, renewed: bool = False) -> None:
         """Mark updating, or keep the marker this same transaction already holds.
 
         When ``committing`` (the prepared receipt of a recorded COMMITTED), a
@@ -1327,7 +1397,7 @@ class DelegatedCardService:
 
         try:
             await self._mark_updating(access_id=access_id, mutation_id=mutation_id,
-                                      expected_revision=expected_revision)
+                                      expected_revision=expected_revision, card_kind=card_kind, renewed=renewed)
         except CardConflict:
             entry = await self._cache.read(access_id)
             if entry is not None and entry.is_updating and entry.mutation_id == mutation_id:
@@ -1393,6 +1463,7 @@ class DelegatedCardService:
                     access_id=access_id,
                     mutation_id=mutation_id,
                     expected_revision=expected_revision,
+                    card_kind=authority.card_kind,
                 )
                 pointer = await self._commit_durable(
                     authority=revoked, subject_hash=subject_hash, mutation_id=mutation_id, base=current[0],
@@ -1403,6 +1474,7 @@ class DelegatedCardService:
                         card_revision=revoked.card_revision,
                         mutation_id=mutation_id,
                         ttl_seconds=self._settings.revoked_tombstone_seconds,
+                        card_kind=revoked.card_kind,
                     )
                     if not installed:
                         self._report_uninstalled(
@@ -1592,7 +1664,8 @@ class DelegatedCardService:
 
                 async def claim():
                     await cancellation_safe_await(self._mark_updating(access_id=original.access_id,
-                        mutation_id=transaction_id, expected_revision=original.card_revision))
+                        mutation_id=transaction_id, expected_revision=original.card_revision,
+                        card_kind=original.card_kind))
 
                 async def publish_gate():
                     fresh_deadline = deadline(await before_commit(original, candidate))
@@ -1813,7 +1886,8 @@ class DelegatedCardService:
             )
 
     async def _mark_updating(
-        self, *, access_id: str, mutation_id: str, expected_revision: int
+        self, *, access_id: str, mutation_id: str, expected_revision: int, card_kind: str | None = None,
+        renewed: bool = False,
     ) -> None:
         """Close readers for the transition. The section already excludes other
         writers, so a refusal here means the live value is a marker or tombstone
@@ -1823,6 +1897,8 @@ class DelegatedCardService:
             mutation_id=mutation_id,
             expected_revision=expected_revision,
             ttl_seconds=self._settings.updating_marker_seconds,
+            card_kind=card_kind,
+            renewed=renewed,
         )
         if claimed:
             return
