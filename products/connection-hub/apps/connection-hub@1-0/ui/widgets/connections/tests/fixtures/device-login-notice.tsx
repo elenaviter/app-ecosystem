@@ -82,6 +82,8 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     // the server is away for a moment, as while it is reloaded
     if (w.__away) return new Response('<html>Bad gateway</html>', { status: 502, headers: { 'Content-Type': 'text/html' } })
     decisions.push(sent)
+    // the decision counts, and its answer is lost once on the way
+    if (w.__loseAnswer) { w.__loseAnswer = false; throw new TypeError('Failed to fetch') }
     return json({ ok: true, redirect_url: '#decided' })
   }
   return realFetch(input, init)
