@@ -34,6 +34,9 @@ class GoogleOAuthAdapter(DelegatedToKdcubeAdapter):
             "prompt": "consent",
         }
 
+    def authorize_account_params(self, external_subject: str) -> dict:
+        return {"login_hint": external_subject} if external_subject else {}
+
     def provider_scopes_for_claims(self, claims: list, claim_map: dict) -> list:
         scopes = super().provider_scopes_for_claims(claims, claim_map)
         # Google treats a scope and its read-only sibling (`.../spreadsheets`

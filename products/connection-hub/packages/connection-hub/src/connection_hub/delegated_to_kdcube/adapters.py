@@ -90,6 +90,11 @@ class DelegatedToKdcubeAdapter(ABC):
     def authorize_extra_params(self) -> dict[str, Any]:
         return {}
 
+    def authorize_account_params(self, external_subject: str) -> dict[str, Any]:
+        """What makes the provider's page open for one account the person has here already; empty where it has no such thing."""
+        del external_subject
+        return {}
+
     def token_request_headers(self) -> dict[str, str]:
         return {"Content-Type": "application/x-www-form-urlencoded"}
 

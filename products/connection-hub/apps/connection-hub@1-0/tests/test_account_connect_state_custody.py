@@ -388,3 +388,35 @@ async def test_callback_is_coded_when_the_state_store_is_unreachable(routes):
     entrypoint.redis = _UnreachableRedis()
 
     _assert_coded_page(await _callback(module, entrypoint, started["state"]), module.ACCOUNT_CONNECT_STATE_UNAVAILABLE)
+
+
+@pytest.mark.asyncio
+async def test_an_account_that_may_do_more_leads_once_more_to_the_provider_and_keeps_the_address_to_itself(routes, monkeypatch):
+    module, entrypoint, _redis = routes
+    again = "https://accounts.example/authorize?state=second&login_hint=subject"
+
+    class _AskAgain:
+        async def complete_oauth(self, **_kwargs):
+            return {"ok": True, "ask_again_url": again, "provider_id": "google", "connector_app_id": "app"}
+
+    started = await _start(module, entrypoint)
+    monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _AskAgain())
+    response = await module.ConnectionHubEntrypoint.delegated_to_kdcube_oauth_callback(
+        entrypoint, request=_request(), code="c", state=started["state"])
+    assert (response.status_code, response.headers["location"], response.body) == (303, again, b"")
+    assert response.headers["cache-control"] == "no-store" and response.headers["referrer-policy"] == "no-referrer"
+
+
+@pytest.mark.asyncio
+async def test_another_account_than_the_one_asked_for_is_said_plainly(routes, monkeypatch):
+    module, entrypoint, _redis = routes
+
+    class _Another:
+        async def complete_oauth(self, **_kwargs):
+            raise module.AnotherAccountChosen("Google")
+
+    started = await _start(module, entrypoint)
+    monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _Another())
+    body = await _callback(module, entrypoint, started["state"])
+    assert "Nothing was changed" in body and "You chose another account at Google." in body
+    assert "window.close" not in body
