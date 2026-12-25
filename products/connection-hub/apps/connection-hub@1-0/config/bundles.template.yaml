@@ -300,6 +300,7 @@ bundles:
             #     runtime: {field: kdcube_agent_provider}
             #     runtime_session_id: {field: kdcube_agent_session_id}
             #     account_fingerprint: {field: kdcube_agent_account.email, compare: sha256}
+            #     authorization_profile: {field: kdcube_authorization_profile, equals: worker}
             device_approvals: []
             public_clients:
             - client_id: "claude"

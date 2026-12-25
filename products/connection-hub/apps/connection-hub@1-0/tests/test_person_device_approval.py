@@ -40,7 +40,8 @@ MAIL = "ana@example.test"
 ENTRY = {"application": HOST, "resource": ROW, "profile": "worker", "match": {
     "machine": {"field": "kdcube_machine_id"}, "runtime": {"field": "kdcube_agent_provider"},
     "runtime_session_id": {"field": "kdcube_agent_session_id"},
-    "account_fingerprint": {"field": "kdcube_agent_account.email", "compare": "sha256"}}}
+    "account_fingerprint": {"field": "kdcube_agent_account.email", "compare": "sha256"},
+    "authorization_profile": {"field": "kdcube_authorization_profile", "equals": "worker"}}}
 SCOPE = {"machines": ["studio"], "accounts": [{"runtime": "codex", "account": MAIL}], "actions": ["run", "approve"],
          "capacity": 2, "expires_at": None}
 
@@ -121,7 +122,7 @@ class Hub:
             "client_name": "Agent", "redirect_uris": ["http://127.0.0.1/callback"], "token_endpoint_auth_method": "none",
             "grant_types": ["urn:ietf:params:oauth:grant-type:device_code", "refresh_token"], "kdcube_app_id": HOST,
             "kdcube_machine_id": "studio", "kdcube_agent_provider": "codex", "kdcube_agent_session_id": session,
-            "kdcube_agent_account": {"email": MAIL}, **changes}, "json")
+            "kdcube_agent_account": {"email": MAIL}, "kdcube_authorization_profile": "worker", **changes}, "json")
         assert status in (200, 201), client
         status, prompt = await self.post("device_authorization", {
             "client_id": client["client_id"], "scope": "work:profile:worker", "resource": DESK,
@@ -197,7 +198,7 @@ async def test_from_the_settings_through_a_persons_yes_to_one_new_card(hub):
     given = await hub.yes()
     assert given["ok"] is True, given
     kept = await hub.kept()
-    assert kept["profile"] == "worker" and kept["permissions"] == ["work:relay"] and set(kept["match"]) == set(ENTRY["match"])
+    assert kept["profile"] == "worker" and kept["permissions"] == ["work:relay"] and set(kept["match"]) == set(approval.DEVICE_FACTS)
     code = await hub.device()
     first = await hub.approve(code)
     assert (first.get("ok"), first.get("replayed")) == (True, False), first
@@ -279,7 +280,7 @@ async def test_the_entry_changes_no_catalogue_and_so_no_yes(hub):
 
 @pytest.mark.parametrize("change", [
     {"kdcube_machine_id": "attic"}, {"kdcube_agent_provider": "claude-code"}, {"kdcube_agent_session_id": "session-2"},
-    {"kdcube_agent_account": {"email": "bo@example.test"}}, {"kdcube_agent_account": {}}, {"kdcube_app_id": "other@1-0"},
+    {"kdcube_agent_account": {"email": "bo@example.test"}}, {"kdcube_agent_account": {}}, {"kdcube_authorization_profile": "lead"}, {"kdcube_app_id": "other@1-0"},
 ])
 @pytest.mark.asyncio
 async def test_a_device_that_says_something_else_is_refused(hub, change):
