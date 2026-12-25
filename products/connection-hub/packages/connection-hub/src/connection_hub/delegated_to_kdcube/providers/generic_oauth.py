@@ -80,6 +80,14 @@ class _ConfiguredGenericOAuthAdapter(DelegatedToKdcubeAdapter):
     def authorize_scope_param(self) -> str:
         return as_str(self._config.get("scope_param")) or "scope"
 
+    def granted_claims(self, claims: list[str], claim_map: dict[str, Any], scope: Any) -> list[str]:
+        # A configured provider may write a granted scope otherwise than it was
+        # requested. So its answer counts only where the descriptor says that
+        # both are written the same way.
+        if self._config.get("check_granted_scopes") is not True:
+            return list(claims)
+        return super().granted_claims(claims, claim_map, scope)
+
     def authorize_extra_params(self) -> dict[str, Any]:
         params = as_dict(
             self._config.get("authorize_params")
