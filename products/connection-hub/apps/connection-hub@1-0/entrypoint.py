@@ -284,7 +284,7 @@ from .services.agent_launch_consent import (
 )
 from .services import project_account_tools, project_accounts
 from .services.project_account_documents import GoogleDocumentTool
-from .services.project_account_use import switched_on
+from .services.project_account_use import project_of, switched_on
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -2487,11 +2487,17 @@ async def _project_account_choice(entrypoint: Any, card: Any) -> Any:
 
 
 async def _keep_project_account_no(entrypoint: Any, request: Any, owner: str, access_id: str, user_code: str) -> None:
-    """Before the agent that signs in with ``user_code`` takes over from the one of this Card: its owner's no goes over."""
+    """Before the agent that signs in with ``user_code`` takes over from the one of this Card: its owner's no goes over.
+
+    Whoever never said no to one of their agents has nothing to carry, so nothing more is read for them.
+    """
     from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.device import (
         get_device_grant_store,
     )
 
+    switch = _project_account_switch(entrypoint)
+    if not await switch.said_no(owner=owner):
+        return
     found = await get_device_grant_store(request).read_user_code(user_code, attempt_key=f"board-launch:{owner}")
     if found.status == "not_found":
         return   # decided already, by the call that this one repeats, or never asked: the approval says which
@@ -2500,19 +2506,23 @@ async def _keep_project_account_no(entrypoint: Any, request: Any, owner: str, ac
         raise RuntimeError("agent_sign_in_unreadable")
     service = await _automation_access_service(entrypoint, request)
     held = await service.held_card(grantor_subject=owner, access_id=access_id)
-    await _project_account_switch(entrypoint).keep_no(
+    await switch.keep_no(
         owner=owner, earlier=held.card if held is not None else None, client_id=client_id)
 
 
 async def _keep_project_account_limit(entrypoint: Any, service: Any, user: Mapping[str, Any], access_id: str,
                                       grants: Any) -> None:
     """Before a Card is saved without the last right it had at a service of the project: its agent is switched off."""
+    from connection_hub.delegated_credentials.cards.model import authority_is_credentialless
+
     if (getattr(entrypoint, "pg_pool", None) is None or not isinstance(grants, Mapping)
             or not _project_accounts_config(entrypoint).enabled):
         return
     owner = str(user.get("user_id") or "").strip()
     held = await service.held_card(grantor_subject=owner, access_id=access_id)
-    if held is not None and await _project_account_door(entrypoint).loses_a_service(
+    if held is None or not project_of(held.card) or authority_is_credentialless(held.card):
+        return   # such an account opens for no Card without a project, and for no Control: nothing to keep
+    if await _project_account_door(entrypoint).loses_a_service(
             access_id=access_id, client_id=held.card.client_id, grants=grants):
         await _project_account_switch(entrypoint).choose(owner=owner, client_id=held.card.client_id, on=False)
 

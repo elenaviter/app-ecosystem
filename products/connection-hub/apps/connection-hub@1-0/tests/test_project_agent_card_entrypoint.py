@@ -715,6 +715,11 @@ def test_the_owners_no_goes_over_also_where_an_agent_is_replaced_in_one_project(
             return held.get(access_id)
 
     class Switch:
+        said = True
+
+        async def said_no(self, *, owner):
+            return self.said
+
         async def keep_no(self, **word):
             steps.append(word)
 
@@ -745,4 +750,6 @@ def test_the_owners_no_goes_over_also_where_an_agent_is_replaced_in_one_project(
     assert approve(replaces_access_id="card-old")["ok"] is True and steps == ["approved"]
     code["status"] = "rate_limited"
     assert approve(replaces_access_id="card-old")["status"] == 503 and steps == []
+    Switch.said = False   # who never said no: nothing else is read, so nothing of it can stop a replacement
+    assert approve(replaces_access_id="card-old")["ok"] is True and steps == ["approved"]
     assert approve(replaces_access_id=7)["status"] == 400 and steps == []

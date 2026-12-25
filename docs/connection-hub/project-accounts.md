@@ -21,13 +21,14 @@ page shows it before they save. A Card that isn't an agent's needs an explicit "
 
 The choice is kept in a table of Connection Hub's app, not on the Card, so editing or renewing a Card can't lose it.
 When the owner takes the last right at such a service off a Card, the agent is switched off first, so taking more away
-never opens more.
+never opens more. A Control is saved without this look: it has no credential, so no such account opens for it.
 
 When another agent takes over, the owner's no to the earlier one is written down for it before its Card is given; if that
 fails, no Card is given. The application names the earlier agent's Card in `project_agent_launch_approve`: as
 `succeeds.predecessor_access_id`, or as `replaces_access_id` where the new agent starts like any other. Only a no goes
 over, so a wrong name can take something away and never give it. If the earlier Card is gone, any no the owner said to one
-of their agents counts.
+of their agents counts. An owner's word about all of their agents in a project isn't copied: it reaches the new agent by
+itself. For an owner who never said no to a single agent, nothing more is read, so nothing here can delay a replacement.
 
 ## What an agent sees
 
