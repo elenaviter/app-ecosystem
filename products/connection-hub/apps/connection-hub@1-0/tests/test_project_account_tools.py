@@ -164,11 +164,11 @@ def test_the_list_names_only_the_projects_accounts(world):
 def test_with_several_accounts_none_is_guessed(world):
     world.loans[B] = world.loan(B, "acc-2")
     answer = world.reads()
-    assert answer["error"] == "project_account_choose" and f"pa_{B} (events@library.example)" in answer["message"]
+    assert answer["reason"] == "project_account_choose" and f"pa_{B} (events@library.example)" in answer["message"]
     assert not world.asked and not world.rows
     assert world.reads(account=f"pa_{B}")["ok"] is True
     world.loans.clear()
-    assert world.reads()["error"] == "project_account_none"
+    assert world.reads()["reason"] == "project_account_none"
 
 
 def test_listed_then_switched_off_the_call_is_refused(world):
@@ -223,7 +223,7 @@ def test_the_door_refuses_also_when_the_list_was_wrong(world):
             binding.caller, tool_name=names["read_google_document"],
             arguments={"document": DOCUMENT, "account": f"pa_{A}"}, invocation_id="one")
         assert done.result.is_error
-        assert done.result.structured_content["error"] == "project_account_right_not_given"
+        assert done.result.structured_content["reason"] == "project_account_right_not_given"
     asyncio.run(test())
     assert not world.asked and world.rows == [(A, "read_google_document", "project_account_right_not_given")]
 
@@ -240,7 +240,7 @@ def test_a_refused_key_is_renewed_once_and_decided_again(world):
     assert world.reads()["text"] == "Hello"
     assert len(world.rows) == 2 and world.marked == []
     world.google = lambda request: httpx.Response(401, text="no")
-    assert world.reads()["error"] == "lender_must_sign_in_again"
+    assert world.reads()["reason"] == "lender_must_sign_in_again"
     assert world.marked == ["acc-1"]
 
 
@@ -253,7 +253,7 @@ def test_googles_no_gets_our_own_word(world, status, reason, said):
     world.google = lambda request: httpx.Response(status, headers={"Location": "https://elsewhere.example"}, json={
         "error": {"errors": [{"reason": reason}], "message": f"team@library.example {KEY}"}})
     answer = world.reads()
-    assert answer["error"] == said and "library.example" not in json.dumps(answer)
+    assert answer["reason"] == said and "library.example" not in json.dumps(answer)
     assert len(world.asked) == 1   # a redirect is not followed: the key goes to one address
 
 
@@ -266,7 +266,7 @@ def test_a_very_large_document_is_refused_before_it_is_all_here(world):
                 sent.append(1)
                 yield b"x" * 100_000
     world.google = lambda request: httpx.Response(200, stream=Endless())
-    assert world.reads()["error"] == "document_too_large"
+    assert world.reads()["reason"] == "document_too_large"
     assert len(sent) < 15
 
 
@@ -297,7 +297,7 @@ def test_a_slow_google_ends_in_time_and_holds_nobody_up(world):
         await beside
         return answer, waits
     answer, waits = asyncio.run(test())
-    assert (answer["error"], answer["retryable"]) == ("project_account_too_slow", True)
+    assert (answer["reason"], answer["retryable"]) == ("project_account_too_slow", True)
     assert len(waits) > 20 and max(waits) < 0.1
 
 

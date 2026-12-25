@@ -112,7 +112,18 @@ test('cutting a Card down switches the accounts off with it, shown before Save, 
       await box(own).scrollIntoViewIfNeeded()
       await own.screenshot({ path: `${shots}/switch-phone.png` })
     }
+    assert.doesNotMatch(await own.getByTestId('project-accounts-switch').innerText(), /if it uses any/)
     assert.deepEqual(await save(own), [UPDATE, chosen(true)])
+
+    // Its project uses no accounts now: the same switch, so what is taken away here holds when the project starts to.
+    const before = await open('?project=on&none-now=1', { width: 390, height: 800 })
+    assert.match(await before.getByTestId('project-accounts-switch').innerText(), /^Accounts of the project, if it uses any/)
+    await act(before, 'write').click()
+    if (shots) {
+      await box(before).scrollIntoViewIfNeeded()
+      await before.screenshot({ path: `${shots}/switch-none-now-phone.png` })
+    }
+    assert.deepEqual(await save(before), [UPDATE, chosen(false)])
 
     const off = await open('?project=off')
     assert.equal(await box(off).isChecked(), false)

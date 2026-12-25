@@ -198,6 +198,13 @@ def test_only_a_listed_project_uses_accounts_and_the_list_is_read_at_each_call(w
     assert world.use().account_id == "acc-1" and len(choices()) == 1
 
 
+def test_a_no_said_before_the_project_is_listed_holds_when_it_is(world):
+    world.listed, world.choice = {"choir"}, False
+    world.refuses("project_accounts_off")
+    world.listed = {"library"}
+    world.refuses("project_accounts_off_for_this_agent")
+
+
 def test_the_owner_switches_it_off_for_their_agent(world):
     world.choice = False
     world.refuses("project_accounts_off_for_this_agent")
