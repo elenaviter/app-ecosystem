@@ -163,10 +163,15 @@ class ProjectAccountTools:
         return shown
 
 
+#: The gateway's own name for a refusal (``delegated_gateway.models``). This app refuses here, no provider: a client that
+#: hides what a provider says shows the reason then, so an agent can tell its person what to do.
+GATEWAY_DENIED = "delegated_mcp_gateway_denied"
+
+
 def _refused(reason: str, *, message: str = "", retryable: bool = False, **details: Any) -> ProviderCallResult:
     said = message or _SAY.get(reason, "")
     return ProviderCallResult(structured_content={
-        "ok": False, "error": reason, "reason": reason, "retryable": retryable,
+        "ok": False, "error": GATEWAY_DENIED, "code": reason, "reason": reason, "retryable": retryable,
         **({"message": said} if said else {}), **details}, is_error=True)
 
 
