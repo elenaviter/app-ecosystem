@@ -330,6 +330,7 @@ async def test_the_page_names_what_was_not_allowed_and_stays_open(routes, monkey
     monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _Partly())
     body = await _callback(module, entrypoint, (await _start(module, entrypoint))["state"])
     assert "Connected acc-1, without: Read &lt;Docs&gt;. To add it, start the connection once more and allow it at Google." in body
+    assert "Connected, but not everything was allowed" in body and "Connection complete" not in body
     assert "delegated_to_kdcube.account.connected" in body and "window.close()" not in body
 
     monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _Nothing())
