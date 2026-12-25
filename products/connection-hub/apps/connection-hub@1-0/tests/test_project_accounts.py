@@ -11,6 +11,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import yaml
 
 from connection_hub.delegated_to_kdcube.models import ConnectedAccount
 from kdcube_ai_app.apps.chat.sdk.runtime.dynamic_module_loader import load_dynamic_module_for_path
@@ -308,6 +309,15 @@ def test_it_is_off_until_it_is_switched_on():
     for name in ("loans_read", "loans_mine", "loan_uses", "loan_open", "loan_lower", "loan_end", "question_read",
                  "question_answer", "use"):
         assert asyncio.run(getattr(hub, f"project_account_{name}")(off, data={}))["error"] == "project_accounts_off"
+
+
+def test_the_example_settings_stand_where_they_are_read():
+    template = yaml.safe_load((Path(_entrypoint.__file__).parent / "config/bundles.template.yaml").read_text())
+    config = next(item for item in template["bundles"]["items"] if "connections" in item.get("config", {}))["config"]
+    assert "project_accounts" not in config
+    config["connections"]["project_accounts"].update(enabled=True, projects=[LIBRARY])
+    settings = service.ProjectAccountsConfig.read(_entrypoint._connections_config(SimpleNamespace(bundle_props=config)))
+    assert settings.counts_for(LIBRARY) and settings.rights == {READ}
 
 
 def test_our_right_is_translated_by_the_catalog_and_never_guessed():
