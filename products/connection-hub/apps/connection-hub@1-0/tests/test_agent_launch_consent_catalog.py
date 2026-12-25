@@ -57,6 +57,30 @@ def test_a_reworded_description_keeps_the_consent():
     assert launch_profile_change(saved=saved, active=active, resource=BOARD, permissions=[GRANT]) == {}
 
 
+def _with_kind(connections: dict, kind: str) -> dict:
+    changed = copy.deepcopy(connections)
+    changed["delegated_credentials"]["oauth"]["resources"][0]["authorization_profiles"]["worker"]["kind"] = kind
+    return changed
+
+
+def test_a_profile_that_now_says_its_kind_keeps_the_consent():
+    """``kind`` is a word for the page after an approval; declared, changed or taken out, no right moves with it."""
+    plain, agent, machine = _connections(), _with_kind(_connections(), "agent"), _with_kind(_connections(), "machine")
+    whole = launch_profile_within(saved=plain, active=plain, resource=BOARD, permissions=[GRANT])
+    assert whole
+    for saved, active in ((plain, agent), (agent, plain), (agent, machine)):
+        assert launch_profile_change(saved=saved, active=active, resource=BOARD, permissions=[GRANT]) == {}
+        assert launch_profile_within(saved=saved, active=active, resource=BOARD, permissions=[GRANT]) == whole
+
+
+def test_a_kind_elsewhere_in_the_row_still_asks_her():
+    def service(kind):
+        return _with_row(_connections(), named_services={"namespaces": {"orders": {"kind": kind}}})
+
+    change = launch_profile_change(saved=service("one"), active=service("two"), resource=BOARD, permissions=[GRANT])
+    assert change["resource_fields"] == ["named_services"]
+
+
 def test_an_operation_added_to_the_profile_asks_her_and_names_it():
     saved = _connections()
     active = _connections(operations=("worker.publish", "project.agent.control", "assignment.assign"))

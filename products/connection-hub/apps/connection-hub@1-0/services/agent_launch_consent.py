@@ -260,7 +260,10 @@ def worker_profile_projection(connections: Any, resource: str) -> dict[str, Any]
     row = dataclasses.asdict(definition)
     # Only what her profile selects: a tool or a profile added beside it is not something she consented to.
     row["tools"] = [tool for tool in row.get("tools") or () if str(tool.get("name")) in operations]
-    row["authorization_profiles"] = [profile for profile in row.get("authorization_profiles") or ()
+    # ``kind`` is a word for the page after an approval, no right: declaring it leaves her consent as it is. It is taken
+    # out here, of the profile only; anywhere else in the row a ``kind`` counts.
+    row["authorization_profiles"] = [{key: value for key, value in profile.items() if key != "kind"}
+                                     for profile in row.get("authorization_profiles") or ()
                                      if profile.get("scope") == WORKER_PROFILE_SCOPE]
     capabilities = config.capability_map()
     canonical = lambda value: json.loads(json.dumps(_without_presentation(value), sort_keys=True, default=str))
