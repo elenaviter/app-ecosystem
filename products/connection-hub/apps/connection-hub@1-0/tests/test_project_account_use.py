@@ -43,6 +43,7 @@ class World:
     """Ana lets the library use two accounts, A for reading and B for writing. Ben's agent calls."""
 
     def __init__(self):
+        self.listed = {"library"}
         self.loans = {one: {"loan_id": one, "project_ref": "library", "lender_subject": "ana", "provider_id": "google",
                             "account_id": number, "incarnation": "first", "rights": (right,), "rights_allowed": (right,),
                             "lender_term": "term-1", "ended_at": None, "end_reason": None}
@@ -67,6 +68,9 @@ class World:
         self.answers("loans")
         loan = self.loans.get(loan_id)
         return dict(loan) if loan and loan["project_ref"] == project_ref else None
+
+    async def open_in_project(self, project_ref):
+        return [loan for loan in self.loans.values() if loan["project_ref"] == project_ref and not loan["ended_at"]]
 
     async def end(self, *, project_ref, loan_id, ended_by, reason):
         self.answers("end")
@@ -101,7 +105,8 @@ class World:
     def door(self, offered=None):
         return ProjectAccountDoor(loans=self, trace=self, composition=self.composition, lender_role=self.lender_role,
                                   account=self.account, claim_of=lambda provider, right: right,
-                                  chosen=self.chosen, asks_each_time=self.asks_each_time, offered=offered)
+                                  chosen=self.chosen, asks_each_time=self.asks_each_time, offered=offered,
+                                  counts_for=self.listed.__contains__)
 
     def use(self, loan=A, claim=READ, offered=None, **changes):
         call = {"access_id": "card-ben", "client_id": "agent-ben", "account_id": call_name(loan),
@@ -135,7 +140,7 @@ def test_one_account_for_reading_and_one_for_writing(world):
 
 
 def test_the_card_of_another_project_opens_nothing_and_learns_nothing(world):
-    world.card = world.card_of("choir")
+    world.card, world.listed = world.card_of("choir"), {"library", "choir"}
     world.refuses("project_account_loan_not_found")
     assert world.rows == []
     world.card = world.card_of("library", kind="agent")
@@ -176,6 +181,21 @@ def test_taking_the_last_right_away_is_noticed_before_the_card_is_saved(world):
     world.broken = {"card"}
     with pytest.raises(ProjectAccountRefused):
         loses({})
+
+
+def test_only_a_listed_project_uses_accounts_and_the_list_is_read_at_each_call(world):
+    assert world.use().account_id == "acc-1"
+    world.listed = {"choir", "librar", "library/"}   # taken off between two calls; no part of a name counts
+    world.refuses("project_accounts_off")
+    choices = lambda: asyncio.run(world.door().choices(access_id="card-ben", client_id="agent-ben", right=READ))
+    with pytest.raises(ProjectAccountRefused, match="project_accounts_off"):
+        choices()
+    assert world.loans[A]["ended_at"] is None        # nothing ended, so it works again when the project is back
+    world.control.resource_grants, world.card.resource_grants = {DOOR: (READ,)}, {DOOR: (READ,)}
+    assert asyncio.run(world.door().loses_a_service(   # a limit is kept there too: the project may be listed later
+        access_id="card-ben", client_id="agent-ben", grants={}))
+    world.listed = {"library"}
+    assert world.use().account_id == "acc-1" and len(choices()) == 1
 
 
 def test_the_owner_switches_it_off_for_their_agent(world):

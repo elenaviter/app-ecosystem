@@ -154,6 +154,7 @@ class ProjectAccountDoor:
     ``account(subject, provider_id, account_id)`` reads the lender's connected account. ``claim_of(provider_id, right)`` is the provider's own right for one of ours, or "".
     ``chosen(card)`` is what the Card's owner chose for this agent, or None (``project_account_switch``).
     ``asks_each_time(composition, right)`` says whether the Card or the Control wants a person asked for each call.
+    ``counts_for(project_ref)`` says whether that project may use accounts at all.
     ``offered`` names the rights that may be used at all; None for every one.
     """
 
@@ -162,12 +163,12 @@ class ProjectAccountDoor:
         composition: Callable[[str, str], Awaitable[Any]], lender_role: Callable[[str, str, str], Awaitable[LenderRole]],
         account: Callable[[str, str, str], Awaitable[Any]], claim_of: Callable[[str, str], str],
         chosen: Callable[[Any], Awaitable[bool | None]], asks_each_time: Callable[[Any, str], Awaitable[bool]],
-        offered: frozenset[str] | None = None,
+        counts_for: Callable[[str], bool], offered: frozenset[str] | None = None,
     ) -> None:
         self._loans, self._trace = loans, trace
         self._composition, self._lender_role, self._account = composition, lender_role, account
         self._claim_of, self._asks_each_time, self._offered = claim_of, asks_each_time, offered
-        self._chosen = chosen
+        self._chosen, self._counts_for = chosen, counts_for
 
     async def use(self, *, access_id: str, client_id: str, account_id: str, provider_id: str, claim: str,
                   operation: str) -> ProjectAccountUse:
@@ -204,10 +205,10 @@ class ProjectAccountDoor:
         """Whether a Card saved with ``grants`` would no longer name a service it names now, one the project offers here.
 
         A Card that never named it isn't limited, so without a "no" kept beside it, taking the last right away would
-        give the agent more than taking one of two.
+        give the agent more than taking one of two. It counts for every project: one that can't use accounts now may later.
         """
         try:
-            found, _project_ref = await self._agent(access_id, client_id)
+            found, _project_ref = await self._card(access_id, client_id)
         except ProjectAccountRefused as refusal:
             if refusal.retryable:
                 raise
@@ -217,6 +218,13 @@ class ProjectAccountDoor:
                    if self._offered is None or self._offered.intersection(held))
 
     async def _agent(self, access_id: str, client_id: str) -> tuple[Any, str]:
+        """``_card``, for a project that may use accounts now."""
+        found, project_ref = await self._card(access_id, client_id)
+        if not self._counts_for(project_ref):
+            raise ProjectAccountRefused("project_accounts_off")
+        return found, project_ref
+
+    async def _card(self, access_id: str, client_id: str) -> tuple[Any, str]:
         """The caller's Card with its Control as they are now, and the project they belong to."""
         if not access_id or not client_id:
             raise ProjectAccountRefused("project_account_needs_an_agent")

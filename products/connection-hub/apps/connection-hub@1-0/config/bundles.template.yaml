@@ -197,6 +197,10 @@ bundles:
         # The applications on this server that may ask whose account a call
         # opens. None so far.
         services: []
+        # The only projects this counts for, by the application's exact names
+        # for them. None without a list, also when enabled. A project taken off
+        # is refused at the next call; what was allowed there stays recorded.
+        projects: []
         # What may be allowed and used so far, by the names of the catalog.
         rights:
         - "docs:read"

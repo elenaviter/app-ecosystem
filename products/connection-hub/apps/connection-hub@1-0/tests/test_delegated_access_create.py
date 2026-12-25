@@ -486,9 +486,9 @@ async def test_a_control_is_saved_while_a_project_may_use_accounts(entrypoint, m
 
     module, instance = entrypoint.module, entrypoint.instance
     monkeypatch.setattr(entrypoint.service, "held_card", held_card, raising=False)
-    monkeypatch.setattr(module, "_project_accounts_config", lambda _: SimpleNamespace(enabled=True, rights=None))
     monkeypatch.setattr(module, "_runtime_tenant_project", lambda _: ("tenant", "project"))
-    monkeypatch.setattr(module, "_connections_config", lambda _: {})
+    monkeypatch.setattr(module, "_connections_config", lambda _: {
+        "project_accounts": {"enabled": True, "projects": ["library"]}})
     instance.pg_pool, instance.redis = object(), Redis()
 
     for access_id in held:

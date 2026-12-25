@@ -81,11 +81,12 @@ class World:
         self.accounts = {"ana": {"acc-1": ANAS}}
         self.admins, self.silent = {"ana", "ben"}, False
         self.asked, self.news, self.deaf = [], [], False
+        self.listed = {LIBRARY}
         self.people = service.ProjectAccounts(
             loans=self.loans, questions=self.questions, trace=self, lender=self.lender, tell=self.tell,
             accounts_of=self.accounts_of,
             claim_of=lambda provider, right: right if right in (READ, EDIT) else "",
-            offered=frozenset({READ, EDIT, "docs:other"}))
+            offered=frozenset({READ, EDIT, "docs:other"}), counts_for=self.listed.__contains__)
 
     async def lender(self, project_ref, subject, *, for_page=False):
         self.asked.append((project_ref, subject))
@@ -249,6 +250,21 @@ def test_the_trace_is_for_the_lender_and_the_admins(world):
     assert world.do("trace", "eva", **where)["status"] == 403
 
 
+def test_a_project_that_is_not_listed_is_asked_for_nothing_and_everything_can_be_taken_back(world):
+    where = {"project_ref": LIBRARY, "loan_id": world.lent()}
+    assert world.ask()["ok"]
+    world.listed.clear()
+    wanted = [{"account_id": "acc-1", "rights": [READ]}]
+    refusals = [world.do("open", session="browser", project_ref=LIBRARY, wanted=wanted),
+                world.do("question", session="browser", name="q"), world.do("answer", session="browser", name="q", allow=True)]
+    assert [(one["error"], one["status"]) for one in refusals] == [("project_accounts_off", 403)] * 3
+    shown = world.do("read", project_ref=LIBRARY)
+    assert shown["rights_offered"] == [] and len(shown["loans"]) == 1   # still seen, so that it can be ended
+    assert asyncio.run(world.people.for_agents_owner(project_ref=LIBRARY)) == []
+    assert len(world.do("mine")["loans"]) == 1
+    assert world.do("lower", **where, rights=[])["ok"] and world.do("end", **where)["ended"] is True
+
+
 @pytest.mark.parametrize("caller", ["", None, "another@1-0"])
 def test_only_a_configured_service_asks_whose_account_a_call_opens(monkeypatch, caller):
     calls = {name: "x" for name in ("access_id", "client_id", "account_id", "provider_id", "claim", "operation")}
@@ -272,6 +288,12 @@ def test_only_a_configured_service_asks_whose_account_a_call_opens(monkeypatch, 
 
 
 def test_it_is_off_until_it_is_switched_on():
+    read = lambda projects, enabled=True: service.ProjectAccountsConfig.read(
+        {"project_accounts": {"enabled": enabled, "projects": projects}})
+    assert read([LIBRARY]).counts_for(LIBRARY) and not read([LIBRARY]).counts_for(LIBRARY + "2")
+    assert not read([LIBRARY], False).counts_for(LIBRARY)
+    for projects in (None, [], LIBRARY, {LIBRARY: True}, ["*"], [""], 1):   # exact names in a list, or no project
+        assert not read(projects).counts_for(LIBRARY) and not read(projects).counts_for("")
     for connections in ({}, {"project_accounts": {}}, {"project_accounts": {"enabled": "true"}}, {"project_accounts": 1}):
         assert service.ProjectAccountsConfig.read(connections).enabled is False
     hub = next(value for value in vars(_entrypoint).values()
@@ -324,6 +346,7 @@ def test_the_list_of_cards_says_what_each_call_will_say(monkeypatch):
         return {"access_id": access_id, "client_id": f"agent-{access_id}", "grantor_subject": "ben", "source": "oauth",
                 "card_kind": "automation", "control_card": {"binding": {"issuer_kind": "application", "issuer_ref": LIBRARY}},
                 **changes}
+    listed = [LIBRARY]
     cards = [card("present"), card("taken-out"), card("by-hand", source="manual"), card("no-project", control_card=None),
              card("the-limit", source="control"), card("of-ana", grantor_subject="ana")]
 
@@ -335,9 +358,14 @@ def test_the_list_of_cards_says_what_each_call_will_say(monkeypatch):
         return False
     switch = SimpleNamespace(chosen_of=chosen_of, took_agents_out=took_agents_out)
     monkeypatch.setattr(_entrypoint, "_project_account_switch", lambda _entrypoint: switch)
-    monkeypatch.setattr(_entrypoint, "_connections_config", lambda _entrypoint: {"project_accounts": {"enabled": True}})
+    monkeypatch.setattr(_entrypoint, "_connections_config", lambda _entrypoint: {
+        "project_accounts": {"enabled": True, "projects": listed}})
     listing = {"ok": True, "platform_user_id": "ben", "items": cards}
     asyncio.run(_entrypoint._with_project_account_switches(SimpleNamespace(pg_pool=object()), listing))
     assert listing["project_accounts"] is True
     assert {item["access_id"]: item["project_accounts_on"] for item in cards if "project_accounts_on" in item} == {
         "present": True, "taken-out": False, "by-hand": False}
+    listed[:] = ["choir"]   # nobody with an agent only elsewhere is shown anything
+    listing = {"ok": True, "platform_user_id": "ben", "items": [card("present")]}
+    asyncio.run(_entrypoint._with_project_account_switches(SimpleNamespace(pg_pool=object()), listing))
+    assert "project_accounts" not in listing and "project_accounts_on" not in listing["items"][0]

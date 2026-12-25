@@ -130,6 +130,11 @@ connections:
   project_accounts:
     enabled: false
     read_documents: false   # the gateway's two tools
+    projects: []            # the only projects this counts for, by their exact names; none without a list
     services: []            # applications that may ask whose account a call opens; none so far
     rights: ["docs:read"]   # what is offered and used so far
 ```
+
+A project that isn't in `projects` is refused before a yes and at each call, and its agents don't see the two tools. The
+list is read each time: take a project off, and its next call is refused. What was allowed there stays recorded and works
+again when the project is back. Taking back works for every project: ending, lowering, one's own list, the owner's "off".

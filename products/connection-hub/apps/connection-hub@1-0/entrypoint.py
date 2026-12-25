@@ -2446,7 +2446,7 @@ def _project_accounts_for_people(entrypoint: Any) -> Any:
         loans=loans, questions=questions, trace=trace, lender=lender, tell=lender.tell,
         accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject),
         claim_of=project_accounts.claims_by_right(_connections_config(entrypoint)),
-        offered=_project_accounts_config(entrypoint).rights)
+        offered=_project_accounts_config(entrypoint).rights, counts_for=_project_accounts_config(entrypoint).counts_for)
 
 
 def _project_account_door(entrypoint: Any) -> Any:
@@ -2455,7 +2455,7 @@ def _project_account_door(entrypoint: Any) -> Any:
 
     loans, _questions, trace = _project_account_stores(entrypoint)
     tenant, project = _runtime_tenant_project(entrypoint)
-    connections = _connections_config(entrypoint)
+    connections, config = _connections_config(entrypoint), _project_accounts_config(entrypoint)
 
     async def composition(access_id: str, client_id: str) -> Any:
         redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
@@ -2479,7 +2479,7 @@ def _project_account_door(entrypoint: Any) -> Any:
         loans=loans, trace=trace, composition=composition, account=account, asks_each_time=asks_each_time,
         chosen=lambda card: _project_account_choice(entrypoint, card),
         lender_role=project_accounts.lender_role(_project_account_lender(entrypoint)),
-        claim_of=project_accounts.claims_by_right(connections), offered=_project_accounts_config(entrypoint).rights)
+        claim_of=project_accounts.claims_by_right(connections), offered=config.rights, counts_for=config.counts_for)
 
 
 async def _project_account_choice(entrypoint: Any, card: Any) -> Any:
@@ -2542,7 +2542,8 @@ def _project_account_tools(entrypoint: Any) -> Any:
                                 claim_of=project_accounts.claims_by_right(connections)),)
     return project_account_tools.ProjectAccountTools(
         door=door, chosen=lambda card: _project_account_choice(entrypoint, card),
-        accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject), tools=tools)
+        accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject), tools=tools,
+        counts_for=config.counts_for)
 
 
 def _browser_session(entrypoint: Any) -> str:
@@ -4436,12 +4437,16 @@ def _project_of_listed(item: Mapping[str, Any]) -> str:
 
 
 async def _with_project_account_switches(entrypoint: Any, listing: Dict[str, Any]) -> None:
-    """Each of the owner's agents with their choice about the project's accounts, while projects can use accounts."""
-    if (listing.get("ok") is not True or not _project_accounts_config(entrypoint).enabled
-            or getattr(entrypoint, "pg_pool", None) is None):
-        return
+    """Each of the owner's agents in a project that may use accounts, with their choice about it.
+
+    Whoever has none there is shown nothing, also not at a new agent's approval: its project isn't known then.
+    """
+    counts_for = _project_accounts_config(entrypoint).counts_for
     owner = str(listing.get("platform_user_id") or "").strip()
-    items = [item for item in listing.get("items") or [] if item.get("grantor_subject") == owner]
+    items = [item for item in listing.get("items") or []
+             if item.get("grantor_subject") == owner and counts_for(_project_of_listed(item))]
+    if listing.get("ok") is not True or not items or getattr(entrypoint, "pg_pool", None) is None:
+        return
     switch = _project_account_switch(entrypoint)
     try:
         chosen = await switch.chosen_of(owner=owner, cards=[
@@ -4454,7 +4459,7 @@ async def _with_project_account_switches(entrypoint: Any, listing: Dict[str, Any
     listing["project_accounts"] = True
     listing["project_accounts_taken_out"] = taken_out
     for item in items:
-        if _project_of_listed(item) and item.get("source") != "control":
+        if item.get("source") != "control":
             item["project_accounts_on"] = switched_on(
                 card_kind=str(item.get("card_kind") or ""), source=str(item.get("source") or ""),
                 chosen=chosen.get(item.get("access_id")))
