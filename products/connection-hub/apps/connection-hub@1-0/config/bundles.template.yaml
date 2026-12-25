@@ -55,6 +55,26 @@ bundles:
                 visibility: *default_visibility
               project_agent_launch_consent:
                 visibility: *default_visibility
+              project_account_loans_read:
+                visibility: *default_visibility
+              project_account_loans_mine:
+                visibility: *default_visibility
+              project_account_loan_uses:
+                visibility: *default_visibility
+              project_account_loan_open:
+                visibility: *default_visibility
+              project_account_question_read:
+                visibility: *default_visibility
+              project_account_switch_read:
+                visibility: *default_visibility
+              project_account_switch_choose:
+                visibility: *default_visibility
+              project_account_question_answer:
+                visibility: *default_visibility
+              project_account_loan_lower:
+                visibility: *default_visibility
+              project_account_loan_end:
+                visibility: *default_visibility
               delegated_access_update:
                 visibility: *default_visibility
               delegated_access_apply_profile:
@@ -186,6 +206,24 @@ bundles:
           operation: "project_invitation_binding_resolve"
 
       connections:
+        # Accounts a project may use: an owner or admin of a project lets its
+        # agents use an account of their own. The application is asked at each
+        # call, signed with the secret of `credential_release` above. A new right
+        # is offered by adding it to `rights`. Off by default.
+        project_accounts:
+          enabled: false
+          # Agents read a Google document through this app itself. Reading only.
+          read_documents: false
+          # The applications on this server that may ask whose account a call
+          # opens. None so far.
+          services: []
+          # The only projects this counts for, by the application's exact names
+          # for them. None without a list, also when enabled. A project taken off
+          # is refused at the next call; what was allowed there stays recorded.
+          projects: []
+          # What may be allowed and used so far, by the names of the catalog.
+          rights:
+          - "docs:read"
         card_transactions:
           candidate_registration_enabled: false
           # A dedicated Hub-only secret provider reference. Keep it out of all peer descriptors.
@@ -1800,6 +1838,7 @@ bundles:
                   - "sheets:read"
                   - "sheets:write"
                   - "docs:read"
+                  - "docs:open"
                   - "docs:write"
                   - "docs:comment"
               claims:
@@ -1847,6 +1886,16 @@ bundles:
                   - "profile"
                   - "https://www.googleapis.com/auth/documents.readonly"
                   - "https://www.googleapis.com/auth/drive.readonly"
+                # Enough for a project's account (project_accounts): one document
+                # by its link or id. It lists, searches and exports nothing.
+                docs:open:
+                  label: "Read Google documents by their link"
+                  description: "Read the text of a document whose link or id is known. Nothing else in Google Drive."
+                  provider_scopes:
+                  - "openid"
+                  - "email"
+                  - "profile"
+                  - "https://www.googleapis.com/auth/documents.readonly"
                 docs:write:
                   label: "Edit Google Docs"
                   description: "Create, copy, edit, embed images into, and import Google documents."

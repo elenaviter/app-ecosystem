@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import inspect
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -338,6 +339,7 @@ async def test_entrypoint_builds_request_scoped_delegated_gateway(monkeypatch):
         "tenant": "t",
         "project": "p",
         "connections": {"gateway": True},
+        "project_accounts": None,   # off
     }
     assert captured["surface"] == {
         "request": request,
@@ -430,6 +432,72 @@ async def test_update_forwards_explicit_empty_account_scope(entrypoint):
     assert entrypoint.service.calls[-1]["method"] == "update"
     assert entrypoint.service.calls[-1]["account_scope"] == {}
 
+
+
+@pytest.mark.asyncio
+async def test_a_limit_for_the_projects_accounts_is_kept_before_the_card_is_saved(entrypoint, monkeypatch):
+    seen = []
+
+    async def keep(_entrypoint, _service, _user, access_id, grants):
+        assert not entrypoint.service.calls
+        seen.append((access_id, grants))
+
+    save = lambda: entrypoint.module.ConnectionHubEntrypoint.delegated_access_update(
+        entrypoint.instance, data={"access_id": "aut_1", "resource_grants": {"res": []}})
+    monkeypatch.setattr(entrypoint.module, "_keep_project_account_limit", keep)
+    await save()
+    assert seen == [("aut_1", {"res": []})] and entrypoint.service.calls[-1]["method"] == "update"
+
+    async def lost(*_):
+        raise RuntimeError("the database is away")
+
+    entrypoint.service.calls.clear()
+    monkeypatch.setattr(entrypoint.module, "_keep_project_account_limit", lost)
+    assert (await save())["status"] == 503 and not entrypoint.service.calls
+
+
+@pytest.mark.asyncio
+async def test_a_control_is_saved_while_a_project_may_use_accounts(entrypoint, monkeypatch):
+    """The whole save with the real check, which answers for no Card without a credential."""
+    from connection_hub.delegated_credentials.cache_io import encode_cache_value
+    from connection_hub.delegated_credentials.cards.cache import CARD_CACHE_KIND_CARD
+    from connection_hub.delegated_credentials.cards.model import ControlCardBinding
+    from connection_hub.delegated_credentials.controls.model import new_credentialless_card
+
+    def control(access_id, kind, **more):
+        return dataclasses.replace(new_credentialless_card(
+            grantor_subject="google:1", catalog_version="cat-1", control_id=access_id, issuer_ref="library",
+            issuer_kind=kind), **more)
+
+    above = control("ctl_above", "application")
+    held = {card.access_id: card for card in (above, control("ctl_own", "project", control_card=ControlCardBinding(
+        control_id="ctl_above", issuer_ref="library", issuer_kind="application")))}
+
+    class Redis:
+        async def get(self, key):
+            access_id = key.rsplit(":", 1)[-1]
+            card = held.get(access_id)
+            return card and encode_cache_value({
+                "kind": CARD_CACHE_KIND_CARD, "card_revision": card.card_revision, "authority": card.to_dict()})
+
+    async def held_card(*, grantor_subject, access_id):
+        assert grantor_subject == "google:1"
+        return SimpleNamespace(card=held[access_id])
+
+    module, instance = entrypoint.module, entrypoint.instance
+    monkeypatch.setattr(entrypoint.service, "held_card", held_card, raising=False)
+    monkeypatch.setattr(module, "_runtime_tenant_project", lambda _: ("tenant", "project"))
+    monkeypatch.setattr(module, "_connections_config", lambda _: {
+        "project_accounts": {"enabled": True, "projects": ["library"]}})
+    instance.pg_pool, instance.redis = object(), Redis()
+
+    for access_id in held:
+        with pytest.raises(Exception, match="agent_card_unavailable"):   # why a Control is never asked about
+            await module._project_account_door(instance).loses_a_service(
+                access_id=access_id, client_id=held[access_id].client_id, grants={})
+        saved = await module.ConnectionHubEntrypoint.delegated_access_update(
+            instance, data={"access_id": access_id, "resource_grants": {"res": ["named_services:use"]}})
+        assert saved["ok"] is True and entrypoint.service.calls[-1]["access_id"] == access_id
 
 
 @pytest.mark.asyncio

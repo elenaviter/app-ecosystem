@@ -3,6 +3,7 @@
 // ok (default), refused, unchanged, mode_required (invocation_mode_required), stale (a revision conflict),
 // catalog (the catalog version is not the newest),
 // lost (the first answer never arrives; the Hub had written r5, so Save pressed again is refused as stale).
+// ?project=on|off: the Card of an agent in a project, with the switch for the project's accounts.
 // ?card=agent&family=1: the hosted Agent Card also holds one of the owner's MCP connectors, listed under the
 // "My MCP connectors" discovery container that the Hub names as a family root (never Card authority).
 import { createRoot } from 'react-dom/client'
@@ -41,6 +42,8 @@ const card = {
   catalog_version: 'cat-1', created_at: 1_760_000_000, expires_at: 1_960_000_000,
   resource_grants: { [RES]: ['svc:read'] }, resource_operations: { [RES]: ['read', 'write'] }, account_scope: {},
   properties: {}, composition_mode: '',
+  ...(params.has('project') ? { project_accounts_on: params.get('project') === 'on' } : {}),
+  ...(params.has('none-now') ? { project_accounts_none_now: true } : {}),
   ...(hosted ? {
     source: 'agent', card_kind: 'agent', client_id: 'kdcube-agent:assistant@1-0:worker',
     properties: { 'kdcube.agent_capability_selection': selection }, composition_mode: 'and',

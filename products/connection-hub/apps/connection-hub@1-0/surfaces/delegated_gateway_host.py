@@ -12,7 +12,7 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 from urllib.parse import quote, urlencode
 
@@ -199,7 +199,9 @@ class HostedCardReader:
         tenant: str,
         project: str,
         capabilities: Sequence[str] = (),
+        project_accounts: Any = None,
     ) -> None:
+        self._project_accounts = project_accounts
         self._access_service = access_service
         self._grantor_subject = grantor_subject
         self._access_id = access_id
@@ -216,7 +218,7 @@ class HostedCardReader:
         )
         if card is None:
             return None
-        return adapt_card_view(
+        view = adapt_card_view(
             card,
             metadata_for=lambda resource: gateway_resource_metadata(
                 resource,
@@ -226,6 +228,15 @@ class HostedCardReader:
             ),
             capabilities=self._capabilities,
         )
+        # The accounts its project may use stand on no Card: an entry of their own, decided at each call.
+        # Can't that be read now, the agent keeps all its other tools; the door refuses these by itself.
+        entry = None
+        if self._project_accounts is not None:
+            try:
+                entry = await self._project_accounts.entry_for(card)
+            except Exception as exc:  # noqa: BLE001 - only this entry is left out; its kind is logged
+                LOGGER.warning("[delegated-gateway] the project's accounts can't be read: %s", type(exc).__name__)
+        return view if entry is None else replace(view, resources=(*view.resources, entry))
 
 
 def _public_policy(policy: Any) -> InvocationPolicyView | None:
@@ -255,8 +266,9 @@ def _stored_provider_result(value: Any, *, is_error: bool) -> ProviderCallResult
 
 
 class HostedInvocationPolicy:
-    def __init__(self, service: Any) -> None:
+    def __init__(self, service: Any, *, decided_by_provider: Sequence[str] = ()) -> None:
         self._service = service
+        self._decided_by_provider = frozenset(decided_by_provider)   # these kinds keep no policy on the Card
 
     @staticmethod
     def _authority(request: GatewayInvocationRequest) -> InvocationAuthority:
@@ -270,6 +282,8 @@ class HostedInvocationPolicy:
     async def begin(
         self, request: GatewayInvocationRequest
     ) -> GatewayInvocationDecision:
+        if request.resource.kind in self._decided_by_provider:
+            return GatewayInvocationDecision(dispatch=True)
         expected = request.resource.invocation_policies.get(request.operation)
         if expected is None:
             return GatewayInvocationDecision(
@@ -316,6 +330,8 @@ class HostedInvocationPolicy:
         *,
         result: ProviderCallResult,
     ) -> None:
+        if request.resource.kind in self._decided_by_provider:
+            return
         await self._service.complete(
             owner_subject=request.card.grantor_subject,
             authority=self._authority(request),
@@ -620,6 +636,7 @@ async def build_hosted_gateway_binding(
     project: str,
     connections: Mapping[str, Any],
     managed_dispatch: ManagedDispatch | None = None,
+    project_accounts: Any = None,
 ) -> HostedGatewayBinding:
     view = DelegatedCredentialView.from_request(request)
     if (
@@ -667,12 +684,14 @@ async def build_hosted_gateway_binding(
         tenant=tenant,
         project=project,
         capabilities=capabilities,
+        project_accounts=project_accounts,
     )
     managed_host = HostedManagedKDCubeMCPHost(dispatch=managed_dispatch)
     providers = DelegatedMCPProviderRegistry(
         (
             ExternalRemoteMCPProvider(remote_mcp_service),
             *((ExternalRemoteA2AProvider(remote_a2a_service),) if remote_a2a_service is not None else ()),
+            *((project_accounts,) if project_accounts is not None else ()),
             ManagedKDCubeMCPProvider(
                 managed_host,
                 resource_kinds=("catalog", "managed_kdcube_mcp"),
@@ -705,7 +724,10 @@ async def build_hosted_gateway_binding(
         gateway=DelegatedMCPGateway(
             cards=cards,
             providers=providers,
-            invocation_policy=HostedInvocationPolicy(invocation_policy_service),
+            invocation_policy=HostedInvocationPolicy(
+                invocation_policy_service,
+                decided_by_provider=tuple(project_accounts.resource_kinds) if project_accounts is not None else (),
+            ),
             audit=HostedGatewayAudit(),
             requestable=requestable,
         ),
