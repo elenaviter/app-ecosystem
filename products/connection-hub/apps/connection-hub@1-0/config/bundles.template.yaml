@@ -55,6 +55,22 @@ bundles:
                 visibility: *default_visibility
               project_agent_launch_consent:
                 visibility: *default_visibility
+              project_account_loans_read:
+                visibility: *default_visibility
+              project_account_loans_mine:
+                visibility: *default_visibility
+              project_account_loan_uses:
+                visibility: *default_visibility
+              project_account_loan_open:
+                visibility: *default_visibility
+              project_account_question_read:
+                visibility: *default_visibility
+              project_account_question_answer:
+                visibility: *default_visibility
+              project_account_loan_lower:
+                visibility: *default_visibility
+              project_account_loan_end:
+                visibility: *default_visibility
               delegated_access_update:
                 visibility: *default_visibility
               delegated_access_apply_profile:
@@ -166,6 +182,15 @@ bundles:
           bundle_id: "problem-board@1-0"
           operation: "project_agent_github_authorize"
           peer_proof_secret_ref: "project_membership.peer_proof_secret"
+      # Accounts a project may use: an owner or admin of a project lets its
+      # agents use an account of their own. The application is asked at each
+      # call, signed with the secret of `credential_release` above. `services`
+      # names the applications on this server that may ask whose account a call
+      # opens. Off by default.
+      project_accounts:
+        enabled: false
+        services:
+        - "kdcube-services@1-0"
       # Deprecated (W374): the legacy block. It is still read, exactly as
       # before, but only when the descriptor has no `authorities` block; the
       # two are never mixed. New descriptors use `authorities` above.

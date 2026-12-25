@@ -221,3 +221,15 @@ def test_a_question_is_for_one_person_in_one_browser_and_answered_once(run):
             await connection.execute(f"UPDATE {questions._table} SET expires_at = NOW() - INTERVAL '1 second'")
         assert await questions.take(late, **me) is None
     run(body)
+
+
+def test_a_yes_to_several_accounts_is_saved_whole_or_not_at_all(run):
+    async def body(loans):
+        one = {"project_ref": LIBRARY, "rights": [READ], **ACCOUNT}
+        await loans.allow(**one)
+        two = {**one, "account_id": "account-2"}
+        await refuses("project_account_revision_conflict", loans.allow_all([two, one]))
+        assert [row["account_id"] for row in await loans.open_in_project(LIBRARY)] == ["account-1"]
+        saved = await loans.allow_all([two, {**one, "expected_revision": 1}])
+        assert [row["account_id"] for row in saved] == ["account-1", "account-2"]
+    run(body)

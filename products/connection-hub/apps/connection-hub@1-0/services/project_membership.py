@@ -558,6 +558,15 @@ def _guard_denial(response: Any) -> str:
     return reason or f"http_{status}"
 
 
+def credential_release_authority(entrypoint: Any) -> tuple[str, str]:
+    """The application Connection Hub asks with its own signature, and where their shared secret stands."""
+    named, authority = _named_authority(entrypoint, CREDENTIAL_RELEASE)
+    if named:
+        return (authority.bundle_id, authority.peer_proof_secret_ref) if authority is not None else ("", "")
+    provider = _legacy_provider(entrypoint)
+    return clean_text(provider.get("bundle_id")), clean_text(provider.get("peer_proof_secret_ref"))
+
+
 def descriptor_github_authorizer(
     entrypoint: Any,
     *,
@@ -600,6 +609,7 @@ __all__ = [
     "BundleOperationGitHubAuthorizer",
     "BundleOperationProjectMembershipResolver",
     "RefusingProjectAuthorizationPort",
+    "credential_release_authority",
     "descriptor_github_authorizer",
     "descriptor_project_authorization_port",
     "project_membership_config",

@@ -18,7 +18,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Optional
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
 from fastapi.responses import HTMLResponse, JSONResponse
 
@@ -281,6 +281,10 @@ from .services.agent_launch_consent import (
     ROTATE_SHARED, OwnerCardsUnavailable, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
     launch_consent_store, launch_profile_change, launch_profile_within,
 )
+try:
+    from .services import project_accounts
+except ImportError:   # the package under this app is older: no project uses a person's account yet
+    project_accounts = None
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -288,8 +292,10 @@ from .services.issuer_authorities import (
 from .services.project_invitation_binding import (
     descriptor_project_invitation_binding_resolver,
 )
+from connection_hub.authorities import AuthorityConfigError
 from .services.project_membership import (
     descriptor_agent_card_port,
+    credential_release_authority,
     descriptor_github_authorizer,
     descriptor_control_card_port,
     descriptor_project_authorization_port,
@@ -315,6 +321,10 @@ AGENT_GRANT_DEFAULT_TTL_SECONDS = 7 * 24 * 3600
 # POST adapters are explicit exemptions; bearer/internal callers are unaffected.
 CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "action_confirmation_decide",
+    "project_account_loan_open",
+    "project_account_loan_lower",
+    "project_account_loan_end",
+    "project_account_question_answer",
     "authenticators_remove",
     "authenticators_upsert",
     "authority_provider_set",
@@ -399,6 +409,13 @@ CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
     "action_confirmation_poll",
     # Read-only: the named person reads what they are asked to confirm.
     "action_confirmation_read",
+    # Read-only: the project's accounts for its owners and admins, and a person's own.
+    "project_account_loans_read",
+    "project_account_loans_mine",
+    "project_account_loan_uses",
+    "project_account_question_read",
+    # Restricted to the configured services on this server.
+    "project_account_use",
     # Read-only, for the configured project host.
     "project_owner_github_link_state",
     # Restricted to the authenticated project host.
@@ -2377,6 +2394,87 @@ async def _automation_access_service(
         entrypoint,
         await _delegated_oauth_config_from_entrypoint(entrypoint, request),
     )
+
+
+def _project_accounts_config(entrypoint: Any) -> Any:
+    return project_accounts.ProjectAccountsConfig.read(_connections_config(entrypoint))
+
+
+def _project_account_authority(entrypoint: Any) -> tuple[str, str]:
+    """The application whose projects these are, and where the secret shared with it stands."""
+    try:
+        return credential_release_authority(entrypoint)
+    except AuthorityConfigError as exc:   # nothing is lent through a configuration that can't be read
+        LOGGER.warning("[connection-hub.project-accounts] no application: %s", exc.reason)
+        return "", ""
+
+
+def _project_account_stores(entrypoint: Any) -> tuple[Any, Any, Any]:
+    """The records, the questions and the trace of the configured application."""
+    tenant, project = _runtime_tenant_project(entrypoint)
+    place = {"pool": entrypoint.pg_pool, "tenant": tenant, "project": project}
+    application = _project_account_authority(entrypoint)[0] or "none"
+    return (project_accounts.PostgresProjectAccountLoans(application=application, **place),
+            project_accounts.PostgresProjectAccountQuestions(application=application, **place),
+            project_accounts.PostgresProjectAccountTrace(**place))
+
+
+def _project_account_lender(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    application, secret_ref = _project_account_authority(entrypoint)
+
+    async def secret() -> str:
+        if not secret_ref:
+            return ""
+        return str(await _bundle_secret_value(entrypoint, secret_path=secret_ref,
+                                              trace_scope="project_membership.peer_proof", warn_missing=True) or "")
+
+    return project_accounts.LenderQuestion(application=application, secret=secret, tenant=tenant, project=project)
+
+
+def _project_accounts_for_people(entrypoint: Any) -> Any:
+    loans, questions, trace = _project_account_stores(entrypoint)
+    return project_accounts.ProjectAccounts(
+        loans=loans, questions=questions, trace=trace, lender=_project_account_lender(entrypoint),
+        accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject),
+        claim_of=project_accounts.claims_by_right(_connections_config(entrypoint)))
+
+
+def _project_account_door(entrypoint: Any) -> Any:
+    from connection_hub.delegated_credentials.live_grant import resolve_live_grant_composition
+    from connection_hub.invocation_policy.models import POLICY_ONCE
+
+    loans, _questions, trace = _project_account_stores(entrypoint)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    connections = _connections_config(entrypoint)
+
+    async def composition(access_id: str, client_id: str) -> Any:
+        redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+        return await resolve_live_grant_composition(
+            redis, tenant=tenant, project=project, access_id=access_id, expected_client_id=client_id,
+            project_families=_project_resource_families(connections))
+
+    async def asks_each_time(found: Any, right: str) -> bool:
+        places = {resource for resource, grants in found.control_card.resource_grants.items() if right in grants}
+        policies = _invocation_policy_service(entrypoint)
+        for card in (found.caller_card, found.control_card):
+            for policy in await policies.list_for_card(owner_subject=card.grantor_subject, access_id=card.access_id):
+                if policy.mode == POLICY_ONCE and policy.authority.resource in places:
+                    return True
+        return False
+
+    async def account(subject: str, _provider_id: str, account_id: str) -> Any:
+        return await _delegated_to_kdcube_store(entrypoint, subject).get_account(account_id)
+
+    return project_accounts.ProjectAccountDoor(
+        loans=loans, trace=trace, composition=composition, account=account, asks_each_time=asks_each_time,
+        lender_role=project_accounts.lender_role(_project_account_lender(entrypoint)),
+        claim_of=project_accounts.claims_by_right(connections))
+
+
+def _browser_session(entrypoint: Any) -> str:
+    routing = getattr(getattr(entrypoint, "comm_context", None), "routing", None)
+    return str(getattr(routing, "session_id", "") or "").strip()
 
 
 def _delegated_to_kdcube_operations(entrypoint: Any, platform_user_id: str) -> Any:
@@ -4418,6 +4516,9 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             await launch_consent_store(self, *_runtime_tenant_project(self)).ensure_schema()
             if card_succession_store is not None:
                 await card_succession_store(self, *_runtime_tenant_project(self)).ensure_schema()
+            if project_accounts is not None:
+                for store in _project_account_stores(self):
+                    await store.ensure_schema()
         authority_config = _delegated_authority_config(self)
         if authority_config.backend == AUTHORITY_BACKEND_POSTGRESQL:
             if pg_pool is None:
@@ -5454,6 +5555,107 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if answer.get("allowed") is not True and answer.get("retryable") is True:
             raise OwnerCardsUnavailable("card_unreadable")   # a Card nobody can read now is not a missing one
         return answer.get("ok") is True and answer.get("allowed") is True
+
+    # Accounts a project may use (services/project_accounts.py). Each operation takes the person from the session.
+    async def _project_accounts(self, act: Any) -> Dict[str, Any]:
+        """``act(operations, owner)`` for a signed-in person, while this is switched on."""
+        if project_accounts is None or not _project_accounts_config(self).enabled:
+            return {"ok": False, "error": "project_accounts_off", "status": 403}
+        owner = _protected_lifecycle_actor(self)
+        if not owner:
+            return project_accounts.refused("project_account_requires_person")
+        if self.pg_pool is None:
+            return project_accounts.unavailable("project_accounts_unavailable")
+        return await project_accounts.answered(act(_project_accounts_for_people(self), owner))
+
+    @api(method="POST", alias="project_account_loans_read", route="operations",
+         **_api_visibility("project_account_loans_read"))
+    async def project_account_loans_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(
+            lambda accounts, owner: accounts.read(owner=owner, project_ref=str(asked.get("project_ref") or "")))
+
+    @api(method="POST", alias="project_account_loans_mine", route="operations",
+         **_api_visibility("project_account_loans_mine"))
+    async def project_account_loans_mine(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        return await self._project_accounts(lambda accounts, owner: accounts.mine(owner=owner))
+
+    @api(method="POST", alias="project_account_loan_uses", route="operations",
+         **_api_visibility("project_account_loan_uses"))
+    async def project_account_loan_uses(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                        **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.trace(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")))
+
+    @api(method="POST", alias="project_account_loan_open", route="operations", csrf=True,
+         **_api_visibility("project_account_loan_open"))
+    async def project_account_loan_open(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                        **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+
+        async def open_question(accounts: Any, owner: str) -> Dict[str, Any]:
+            kept = await accounts.open(owner=owner, session=_browser_session(self), wanted=asked.get("loans"),
+                                       project_ref=str(asked.get("project_ref") or ""))
+            tenant, project = _runtime_tenant_project(self)
+            page = (f"{public_base_url_from_hub_props(getattr(self, 'bundle_props', None) or {})}/api/integrations/bundles/"
+                    f"{quote(tenant, safe='')}/{quote(project, safe='')}/{quote(BUNDLE_ID, safe='')}/"
+                    f"{ACTION_CONFIRMATION_PAGE}")
+            return {"ok": True, "url": _append_query(page, {project_accounts.PAGE_PARAMETER: kept["question"]})}
+
+        return await self._project_accounts(open_question)
+
+    @api(method="POST", alias="project_account_question_read", route="operations",
+         **_api_visibility("project_account_question_read"))
+    async def project_account_question_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                            **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.question(
+            owner=owner, session=_browser_session(self), name=str(asked.get("question") or "")))
+
+    @api(method="POST", alias="project_account_question_answer", route="operations", csrf=True,
+         **_api_visibility("project_account_question_answer"))
+    async def project_account_question_answer(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                              **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.answer(
+            owner=owner, session=_browser_session(self), name=str(asked.get("question") or ""),
+            allow=asked.get("allow") is True))
+
+    @api(method="POST", alias="project_account_loan_lower", route="operations", csrf=True,
+         **_api_visibility("project_account_loan_lower"))
+    async def project_account_loan_lower(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.lower(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or ""),
+            rights=asked.get("rights")))
+
+    @api(method="POST", alias="project_account_loan_end", route="operations", csrf=True,
+         **_api_visibility("project_account_loan_end"))
+    async def project_account_loan_end(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                       **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.end(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")))
+
+    @api(method="POST", alias="project_account_use", route="operations")
+    async def project_account_use(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                  **kwargs: Any) -> Dict[str, Any]:
+        """For the configured services on this server: whose account a call opens, decided anew each time."""
+        if project_accounts is None or not _project_accounts_config(self).enabled or self.pg_pool is None:
+            return {"ok": False, "error": "project_accounts_off", "status": 403}
+        return await project_accounts.use_account(
+            _project_account_door(self), _project_accounts_config(self), _payload(data, **kwargs))
+
+    @cron(alias="project-account-trace-prune", cron_expression="17 3 * * *", timezone="UTC", span="system")
+    async def prune_project_account_trace(self) -> Dict[str, Any]:
+        """Once a day: drop what the trace has kept long enough."""
+        if project_accounts is None or self.pg_pool is None:
+            return {"ok": True, "dropped": 0}
+        return {"ok": True, "dropped": await _project_account_stores(self)[2].prune()}
 
     @api(method="POST", alias="project_agent_launch_authorize", route="operations")
     async def project_agent_launch_authorize(
@@ -9764,6 +9966,17 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         provider_id = provider_id.strip()
 
         async def _remove() -> Dict[str, Any]:
+            # What projects may do with this account ends first. If that can't be said, the account stays; if the
+            # removal itself then fails, no project uses the account any more, which is the safe side.
+            if project_accounts is not None and getattr(self, "pg_pool", None) is not None:
+                try:
+                    await _project_account_stores(self)[0].end_account(
+                        lender_subject=platform_user_id, provider_id=provider_id, account_id=resolved_account_id,
+                        ended_by=platform_user_id)
+                except Exception as exc:  # noqa: BLE001 - its kind only
+                    LOGGER.warning("[connection-hub.delegated_to_kdcube] disconnect refused: projects' use not ended "
+                                   "account=%s: %s", resolved_account_id, type(exc).__name__)
+                    return {**refusal, "reason": "project_use_not_ended", "status": 503}
             # W578: with Card transactions on, the bindings and the account go
             # under ONE durable decision (a Card group, or the effects-only input
             # when no Card binds the account); None keeps this ordered path, only

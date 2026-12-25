@@ -77,6 +77,20 @@ def _text(value: Any, reason: str) -> str:
     return value
 
 
+def _checked_yes(*, project_ref: str, lender_subject: str, provider_id: str, account_id: str, incarnation: str,
+                 lender_term: str, rights: Any, expected_revision: int = 0) -> dict[str, Any]:
+    wanted = normalized_rights(rights)
+    if not wanted:
+        raise ProjectAccountLoanError("project_account_rights_required")
+    if type(expected_revision) is not int or expected_revision < 0:
+        raise ProjectAccountLoanError("project_account_revision_invalid")
+    return {"key": (_text(project_ref, "project_ref_invalid"), _text(lender_subject, "lender_invalid"),
+                    _text(provider_id, "provider_invalid"), _text(account_id, "account_invalid")),
+            "incarnation": _text(incarnation, "account_connection_required"),
+            "lender_term": _text(lender_term, "lender_term_required"), "wanted": wanted,
+            "expected_revision": expected_revision}
+
+
 class PostgresProjectAccountLoans:
     """The records of one application's projects. At most one is open for a project and an account of a lender."""
 
@@ -107,49 +121,41 @@ class PostgresProjectAccountLoans:
                 CREATE INDEX IF NOT EXISTS connection_hub_project_account_loan_lender ON {self._table}
                     (lender_subject, provider_id, account_id) WHERE ended_at IS NULL""")
 
-    async def allow(self, *, project_ref: str, lender_subject: str, provider_id: str, account_id: str,
-                    incarnation: str, lender_term: str, rights: Any, expected_revision: int = 0,
-                    ) -> dict[str, Any]:
-        """The lender's own yes: opens the record, or widens and sets the open one.
+    async def allow(self, **yes: Any) -> dict[str, Any]:
+        """The lender's own yes to one account; see ``allow_all``."""
+        return (await self.allow_all([yes]))[0]
 
-        ``expected_revision`` is the revision the lender saw, 0 when none was open. What they allowed before stays
-        allowed; what counts now is exactly what this yes names.
+    async def allow_all(self, answers: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        """The lender's own yes to several accounts at once: all are saved or none.
+
+        Each opens its record, or widens and sets the open one. ``expected_revision`` is the revision the lender saw,
+        0 when none was open. What they allowed before stays allowed; what counts now is exactly what this yes names.
         """
-        wanted = normalized_rights(rights)
-        if not wanted:
-            raise ProjectAccountLoanError("project_account_rights_required")
-        key = (_text(project_ref, "project_ref_invalid"), _text(lender_subject, "lender_invalid"),
-               _text(provider_id, "provider_invalid"), _text(account_id, "account_invalid"))
-        _text(incarnation, "account_connection_required")
-        _text(lender_term, "lender_term_required")
-        if type(expected_revision) is not int or expected_revision < 0:
-            raise ProjectAccountLoanError("project_account_revision_invalid")
+        rows = sorted((_checked_yes(**yes) for yes in answers), key=lambda row: row["key"])   # one order for the locks
         async with self._pool.acquire() as connection, connection.transaction():
-            await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                                     json.dumps([self._table, self._application, *key], separators=(",", ":")))
-            row = await connection.fetchrow(
-                f"""SELECT * FROM {self._table} WHERE project_ref=$1 AND lender_subject=$2 AND provider_id=$3
-                        AND account_id=$4 AND application=$5 AND ended_at IS NULL FOR UPDATE""", *key, self._application)
-            if expected_revision != (row["revision"] if row else 0):
-                raise ProjectAccountLoanError("project_account_revision_conflict")
-            if row is None:
-                saved = await connection.fetchrow(
-                    f"""INSERT INTO {self._table} (loan_id, project_ref, lender_subject, provider_id, account_id,
-                               incarnation, rights_allowed, rights, changed_by, application,
-                               lender_term)
-                        VALUES ($1,$2,$3,$4,$5,$6,($7::text)::jsonb,($7::text)::jsonb,$3,$8,$9)
-                        RETURNING *""",
-                    uuid.uuid4().hex, *key, incarnation, json.dumps(wanted), self._application, lender_term)
-            else:
-                allowed = sorted({*_rights(row["rights_allowed"]), *wanted})
-                saved = await connection.fetchrow(
-                    f"""UPDATE {self._table} SET incarnation=$2, rights_allowed=($3::text)::jsonb,
-                               rights=($4::text)::jsonb, revision=revision+1, changed_at=NOW(), changed_by=$5,
-                               lender_term=$6
-                        WHERE loan_id=$1 RETURNING *""",
-                    row["loan_id"], incarnation, json.dumps(allowed), json.dumps(wanted), key[1],
-                    lender_term)
-        return _view(saved)
+            return [_view(await self._allow(connection, **row)) for row in rows]
+
+    async def _allow(self, connection: Any, *, key: tuple[str, ...], incarnation: str, lender_term: str,
+                     wanted: tuple[str, ...], expected_revision: int) -> Any:
+        await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                                 json.dumps([self._table, self._application, *key], separators=(",", ":")))
+        row = await connection.fetchrow(
+            f"""SELECT * FROM {self._table} WHERE project_ref=$1 AND lender_subject=$2 AND provider_id=$3
+                    AND account_id=$4 AND application=$5 AND ended_at IS NULL FOR UPDATE""", *key, self._application)
+        if expected_revision != (row["revision"] if row else 0):
+            raise ProjectAccountLoanError("project_account_revision_conflict")
+        if row is None:
+            return await connection.fetchrow(
+                f"""INSERT INTO {self._table} (loan_id, project_ref, lender_subject, provider_id, account_id,
+                           incarnation, rights_allowed, rights, changed_by, application, lender_term)
+                    VALUES ($1,$2,$3,$4,$5,$6,($7::text)::jsonb,($7::text)::jsonb,$3,$8,$9) RETURNING *""",
+                uuid.uuid4().hex, *key, incarnation, json.dumps(wanted), self._application, lender_term)
+        allowed = sorted({*_rights(row["rights_allowed"]), *wanted})
+        return await connection.fetchrow(
+            f"""UPDATE {self._table} SET incarnation=$2, rights_allowed=($3::text)::jsonb, rights=($4::text)::jsonb,
+                       revision=revision+1, changed_at=NOW(), changed_by=$5, lender_term=$6
+                WHERE loan_id=$1 RETURNING *""",
+            row["loan_id"], incarnation, json.dumps(allowed), json.dumps(wanted), key[1], lender_term)
 
     async def set_rights(self, *, project_ref: str, loan_id: str, rights: Any, changed_by: str,
                          expected_revision: int) -> dict[str, Any]:
