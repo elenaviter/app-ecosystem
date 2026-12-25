@@ -32,6 +32,7 @@ LOGGER = logging.getLogger("connection_hub.project_account_use")
 
 KEEP_DAYS = 30
 SYSTEM = "connection-hub"
+PAGE = "page"   # stands in a row in place of a Card: a person opened a page, and ``client_id`` is that person
 
 
 class ProjectAccountRefused(Exception):
@@ -129,6 +130,29 @@ class PostgresProjectAccountTrace:
                            right_name, operation, refused) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
                 uuid.uuid4().hex, loan["loan_id"], loan["project_ref"], loan["lender_subject"], access_id, client_id,
                 right, operation[:200], refused)
+
+    async def write_opening(self, *, loan: Mapping[str, Any], person: str, artifact: str, right: str, refused: str,
+                            most: Mapping[str, int]) -> bool:
+        """A person opened a page (``project_page_questions``). False, and nothing written, when it was too often."""
+        operation = f"page:{artifact}"[:200]
+        async with self._pool.acquire() as connection, connection.transaction():
+            # One project's openings are counted one after the other: many at the same moment would all count zero.
+            await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
+                                     f"{self._table}:page:{loan['project_ref']}")
+            row = await connection.fetchrow(
+                f"""SELECT COUNT(*) AS project,
+                           COUNT(*) FILTER (WHERE client_id=$2 AND operation=$3) AS hour,
+                           COUNT(*) FILTER (WHERE client_id=$2 AND operation=$3 AND at > NOW() - INTERVAL '1 minute') AS minute
+                    FROM {self._table} WHERE at > NOW() - INTERVAL '1 hour' AND project_ref=$1 AND access_id=$4""",
+                loan["project_ref"], person, operation, PAGE)
+            if any(row[name] >= limit for name, limit in most.items()):
+                return False
+            await connection.execute(
+                f"""INSERT INTO {self._table} (use_id, loan_id, project_ref, lender_subject, access_id, client_id,
+                           right_name, operation, refused) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
+                uuid.uuid4().hex, loan["loan_id"], loan["project_ref"], loan["lender_subject"], PAGE, person, right,
+                operation, refused)
+        return True
 
     async def read(self, *, project_ref: str, loan_id: str, limit: int = 100) -> list[dict[str, Any]]:
         async with self._pool.acquire() as connection:

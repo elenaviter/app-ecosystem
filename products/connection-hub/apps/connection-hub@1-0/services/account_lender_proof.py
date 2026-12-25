@@ -29,7 +29,10 @@ from connection_hub.project_peer_proof import PEER_PROOF_SERVICE_ID
 
 ACCOUNT_LENDER_OPERATION = "project_account_lender_read"
 ACCOUNTS_ALLOWED_OPERATION = "project_account_allowed"
+PAGE_QUESTION_OPERATION = "project_page_question_read"
 _PROTOCOL = "account-lender.v1"
+_PAGE_PROTOCOL = "page-question.v1"
+_PAGE_FIELDS = ("request_id", "tenant", "project", "project_ref", "artifact", "subject")
 _ALLOWED_PROTOCOL = "account-allowed.v1"
 _ALLOWED_FIELDS = ("request_id", "tenant", "project", "project_ref", "subject", "accounts")
 _FIELDS = ("request_id", "tenant", "project", "project_ref", "subject", "caller", "for_page")
@@ -92,6 +95,34 @@ def told(sent: Mapping[str, Any], answer: Any) -> bool:
             and dict(answer["request"]) == dict(sent["request"]))
 
 
+def sign_page_question(
+    *, secret: str | bytes, application: str, tenant: str, project: str, project_ref: str, artifact: str, subject: str,
+    now: int | None = None,
+) -> dict[str, Any]:
+    """``subject`` opens the page ``artifact``: may it show something, and what?"""
+    request = dict(zip(_PAGE_FIELDS, (secrets.token_urlsafe(24), tenant, project, project_ref, artifact, subject)))
+    if any(not isinstance(value, str) or not 0 < len(value) <= 600 for value in request.values()):
+        raise ValueError("page_question_invalid")
+    return _body(secret, request, *_signed(application, request, PAGE_QUESTION_OPERATION, _PAGE_PROTOCOL), now)
+
+
+def read_page_answer(question: Mapping[str, Any], answer: Any) -> dict[str, Any] | None:
+    """What an admin allowed this page, from an answer to exactly this question; None for the application's clear no."""
+    if isinstance(answer, Mapping) and answer.get("ok") is False and answer.get("status") in (403, 409):
+        return None
+    try:
+        if not told(question, answer):
+            raise ValueError
+        page, control = answer["page"], answer["control"]
+        said = {**{name: page[name] for name in ("artifact", "question", "provider_id", "loan_id", "allowed_by")},
+                **{name: control[name] for name in ("control_id", "holder_subject")}}
+        if any(not isinstance(value, str) or not 0 < len(value) <= 600 for value in said.values()) or type(page["count"]) is not int:
+            raise ValueError
+    except (KeyError, TypeError, ValueError):
+        raise AccountLenderAnswerInvalid("page_answer_invalid") from None
+    return {**said, "count": page["count"]}
+
+
 def verify_account_lender_question(
     *, secret: str | bytes, application: str, body: Any, now: int | None = None,
     max_clock_skew_seconds: int = DEFAULT_MAX_CLOCK_SKEW_SECONDS,
@@ -128,6 +159,7 @@ def read_account_lender_answer(question: Mapping[str, Any], answer: Any) -> dict
 
 
 __all__ = [
-    "ACCOUNTS_ALLOWED_OPERATION", "ACCOUNT_LENDER_OPERATION", "AccountLenderAnswerInvalid", "read_account_lender_answer",
-    "sign_account_lender_question", "sign_accounts_allowed", "told", "verify_account_lender_question",
+    "ACCOUNTS_ALLOWED_OPERATION", "ACCOUNT_LENDER_OPERATION", "AccountLenderAnswerInvalid", "PAGE_QUESTION_OPERATION",
+    "read_account_lender_answer", "read_page_answer", "sign_account_lender_question", "sign_accounts_allowed",
+    "sign_page_question", "told", "verify_account_lender_question",
 ]

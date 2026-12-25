@@ -85,6 +85,7 @@ All take the person from the browser's session, never from the request.
 | `project_account_question_read`, `project_account_question_answer` | this browser of this person, once, for ten minutes | used by the page itself |
 | `project_account_switch_choose` `{client_id, on}` or `{project_ref, on}` | the agent's owner | `on` |
 | `project_account_switch_read` `{project_ref}` | whoever has an agent in the project | `on`, and `accounts`: who allowed which, how far |
+| `project_page_read` `{project_ref, artifact}` | everybody in the project, for a page an admin allowed | `rows`, or `page_not_available`, `page_try_again`, `page_try_later` |
 | `project_account_use` | only applications named in `services`, on this server | whose account the call opens, without a key |
 
 The page says its answer on the browser channel `kdcube-connection-hub`:
@@ -106,6 +107,33 @@ The operation `project_account_lender_read` of the application, public route, si
 The answer: `{"ok": true, "admin": true, "term": "…", "paused_until": "", "request": {…}}`, and with `for_page` also
 `project_title`. `term` changes whenever the person's role changes. An application that can't tell answers with an
 error, never with `admin: false`: that one word ends the use.
+
+## A page that shows something from an account
+
+Off unless `pages` is true. A page of the project can show, for example, the titles of the newest documents. An admin
+allows it on the application's side, for one page and one question, from an account of their own. No agent and no Card
+is part of it, so Connection Hub asks the application at each opening: `project_page_question_read`, public route,
+signed the same way with the protocol name `page-question.v1`:
+
+```json
+{"request": {"request_id": "…", "tenant": "…", "project": "…", "project_ref": "…", "artifact": "…",
+             "subject": "<who opens the page>"},
+ "service_proof": {"service_id": "…", "timestamp": "…", "nonce": "…", "signature": "…"}}
+```
+
+The answer: `{"ok": true, "request": {…}, "control": {"control_id", "holder_subject"}, "page": {"artifact", "question",
+"count", "provider_id", "loan_id", "allowed_by"}}`; or `ok: false` with status 403 or 409 when the person or the page may not.
+
+Then everything is checked that is checked for an agent's call and needs no Card, and that `allowed_by` is the account's
+person. The project's Control Card is read here, not taken from the answer; "Ask me each time" on it is a no, because
+nobody is there to ask.
+
+- **What is read** is one of the questions in `services/project_page_questions.py`: `google.docs.newest` is the name, the
+  address and the day of up to 20 documents. The page can't change it.
+- **How often:** one person and one page 5 times in a minute and 20 in an hour, one project 300 times in an hour.
+- **A row is written before the provider is called,** also for a refusal: who opened which page. In it `access_id` is
+  `page` and `client_id` is the person.
+- **The person's browser draws the rows.** The page never gets them, and nothing of them is kept.
 
 ## The news to the application
 
@@ -131,6 +159,7 @@ connections:
     enabled: false
     read_documents: false   # the gateway's two tools
     projects: []            # the only projects this counts for, by their exact names; none without a list
+    pages: false            # a page may show something from an account
     services: []            # applications that may ask whose account a call opens; none so far
     rights: ["docs:read"]   # what is offered and used so far
 ```

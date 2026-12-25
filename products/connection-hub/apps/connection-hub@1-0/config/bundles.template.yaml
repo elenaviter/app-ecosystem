@@ -71,6 +71,8 @@ bundles:
                 visibility: *default_visibility
               project_account_question_answer:
                 visibility: *default_visibility
+              project_page_read:
+                visibility: *default_visibility
               project_account_loan_lower:
                 visibility: *default_visibility
               project_account_loan_end:
@@ -194,6 +196,9 @@ bundles:
         enabled: false
         # Agents read a Google document through this app itself. Reading only.
         read_documents: false
+        # A page of a project may show something from an account, when an admin
+        # allowed that page. Reading only; the application must answer for it.
+        pages: false
         # The applications on this server that may ask whose account a call
         # opens. None so far.
         services: []

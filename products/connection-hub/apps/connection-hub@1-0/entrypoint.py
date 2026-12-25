@@ -282,7 +282,7 @@ from .services.agent_launch_consent import (
     ROTATE_SHARED, OwnerCardsUnavailable, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
     launch_consent_store, launch_profile_change, launch_profile_within,
 )
-from .services import project_account_tools, project_accounts
+from .services import project_account_tools, project_accounts, project_page_questions
 from .services.project_account_documents import GoogleDocumentTool
 from .services.project_account_use import project_of, switched_on
 from .services.issuer_authorities import (
@@ -326,6 +326,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "project_account_loan_end",
     "project_account_question_answer",
     "project_account_switch_choose",
+    "project_page_read",   # it changes nothing, but it calls the provider: no other site may make a browser do it
     "authenticators_remove",
     "authenticators_upsert",
     "authority_provider_set",
@@ -2544,6 +2545,23 @@ def _project_account_tools(entrypoint: Any) -> Any:
         door=door, chosen=lambda card: _project_account_choice(entrypoint, card),
         accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject), tools=tools,
         counts_for=config.counts_for)
+
+
+async def _project_page_door(entrypoint: Any, request: Any) -> Any:
+    loans, _questions, trace = _project_account_stores(entrypoint)
+    config, lender = _project_accounts_config(entrypoint), _project_account_lender(entrypoint)
+    service = await _automation_access_service(entrypoint, request)
+
+    async def account(subject: str, _provider_id: str, account_id: str) -> Any:
+        return await _delegated_to_kdcube_store(entrypoint, subject).get_account(account_id)
+
+    return project_accounts.ProjectPageDoor(
+        loans=loans, trace=trace, account=account, lender_role=project_accounts.lender_role(lender), allowed=lender.page,
+        claim_of=project_accounts.claims_by_right(_connections_config(entrypoint)),
+        offered=config.rights, counts_for=config.counts_for,
+        held=lambda control_id, holder: service.held_card(grantor_subject=holder, access_id=control_id),
+        client_of=lambda subject: DelegatedToKdcubeClient.from_entrypoint(
+            entrypoint, user_id=subject, store=_delegated_to_kdcube_store(entrypoint, subject)))
 
 
 def _browser_session(entrypoint: Any) -> str:
@@ -5788,6 +5806,23 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     "accounts": await accounts.for_agents_owner(project_ref=project_ref)}
 
         return await self._project_accounts(read)
+
+    @api(method="POST", alias="project_page_read", route="operations", csrf=True, **_api_visibility("project_page_read"))
+    async def project_page_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                **kwargs: Any) -> Dict[str, Any]:
+        """A signed-in person opens a page that shows something from an account of its project."""
+        if not _project_accounts_config(self).pages:
+            return {"ok": False, "error": "page_not_available", "status": 409}
+        asked = _payload(data, **kwargs)
+        project_ref, artifact = asked.get("project_ref"), asked.get("artifact")
+
+        async def read(_accounts: Any, owner: str) -> Dict[str, Any]:
+            if any(not isinstance(value, str) or not 0 < len(value) <= 600 for value in (project_ref, artifact)):
+                raise project_accounts.ProjectAccountRefused("page_not_allowed")
+            door = await _project_page_door(self, request)
+            return await door.open(person=owner, project_ref=project_ref, artifact=artifact)
+
+        return await self._project_accounts(lambda accounts, owner: project_page_questions.shown(read(accounts, owner)))
 
     @api(method="POST", alias="project_account_use", route="operations")
     async def project_account_use(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
