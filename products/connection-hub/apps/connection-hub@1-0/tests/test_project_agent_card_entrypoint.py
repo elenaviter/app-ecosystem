@@ -213,11 +213,11 @@ def test_taking_over_from_another_agent_asks_for_its_own_permission_and_names_bo
 
     host, kept = instance.bundle_props["project_membership"]["provider"]["bundle_id"], []
 
-    async def keep(_entrypoint, _request, owner_subject, access_id):
+    async def keep(_entrypoint, _request, owner_subject, access_id, user_code):
         assert not given   # before the new Card is given
-        kept.append((owner_subject, access_id))
+        kept.append((owner_subject, access_id, user_code))
 
-    monkeypatch.setitem(owner, "_keep_project_account_choice", keep)
+    monkeypatch.setitem(owner, "_keep_project_account_no", keep)
 
     def approve(**changes):
         with bind_peer_caller_bundle_id(host):
@@ -225,18 +225,18 @@ def test_taking_over_from_another_agent_asks_for_its_own_permission_and_names_bo
 
     assert approve() == {"ok": True} and asked == ["rotate_shared"]
     [decision] = given
-    assert kept == [(payload["owner_subject"], "card-old")]
+    assert kept == [(payload["owner_subject"], "card-old", payload["user_code"])]
 
     async def lost(*_):
         raise RuntimeError("the database is away")
 
     # What the owner chose about the project's accounts can't be kept: no new Card.
-    monkeypatch.setitem(owner, "_keep_project_account_choice", lost)
+    monkeypatch.setitem(owner, "_keep_project_account_no", lost)
     assert approve()["status"] == 503 and len(given) == 1
     asked.pop()
     given.clear()
     given.append(decision)
-    monkeypatch.setitem(owner, "_keep_project_account_choice", lambda *_: asyncio.sleep(0))
+    monkeypatch.setitem(owner, "_keep_project_account_no", lambda *_: asyncio.sleep(0))
     assert {key: decision[key] for key in names} == names and decision["claims"] == ("tenant", "host")
     assert decision["project_ref"] == payload["project_ref"] and decision["machine"] == payload["machine"]
 
@@ -439,7 +439,7 @@ def _approve_seen(monkeypatch, *, catalogs, knows_within=True, permission_answer
         monkeypatch, catalog_version="c2", catalogs=catalogs, permission_answer=permission_answer)
     seen = []
     if succeeds:
-        monkeypatch.setitem(type(instance).project_agent_launch_approve.__globals__, "_keep_project_account_choice",
+        monkeypatch.setitem(type(instance).project_agent_launch_approve.__globals__, "_keep_project_account_no",
                             lambda *_: asyncio.sleep(0))
         payload = {**payload, "succeeds": succeeds}
         instance.pg_pool = object()
@@ -692,3 +692,57 @@ def test_the_share_operations_pass_the_person_and_fail_closed_without_storage(mo
     monkeypatch.setattr(module.ConnectionHubEntrypoint, "_agent_card_shares", lambda _self: None)
     down = asyncio.run(E.agent_card_shared_with_me(instance, data={}))
     assert down["ok"] is False and down["error"] == "agent_card_shares_unavailable"
+
+
+def test_the_owners_no_goes_over_also_where_an_agent_is_replaced_in_one_project(monkeypatch):
+    """Such an agent starts like any new one, without ``succeeds``: the board only names the Card it replaces."""
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import device, routes
+    from starlette.responses import JSONResponse
+
+    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c1")
+    scope = type(instance).project_agent_launch_approve.__globals__
+    steps, held, code = [], {"card-old": SimpleNamespace(card="the old Card")}, {"status": "found"}
+
+    class Device:
+        async def read_user_code(self, user_code, *, attempt_key):
+            assert user_code == payload["user_code"]
+            return SimpleNamespace(status=code["status"], request={"client_id": "client-new"} if code["status"] == "found" else None)
+
+    class Service:
+        async def held_card(self, *, grantor_subject, access_id):
+            assert grantor_subject == payload["owner_subject"]   # never another person's Card
+            return held.get(access_id)
+
+    class Switch:
+        async def keep_no(self, **word):
+            steps.append(word)
+
+    async def service(_entrypoint, _request):
+        return Service()
+
+    async def approve_device(request, **decision):
+        steps.append("approved")
+        return JSONResponse({"ok": True})
+
+    monkeypatch.setattr(device, "get_device_grant_store", lambda _request: Device())
+    monkeypatch.setattr(routes, "approve_board_launch_device", approve_device)
+    monkeypatch.setitem(scope, "_automation_access_service", service)
+    monkeypatch.setitem(scope, "_project_account_switch", lambda _entrypoint: Switch())
+
+    def approve(**changes):
+        steps.clear()
+        with bind_peer_caller_bundle_id(instance.bundle_props["project_membership"]["provider"]["bundle_id"]):
+            return asyncio.run(instance.project_agent_launch_approve(data={**payload, **changes}))
+
+    owner = payload["owner_subject"]
+    assert approve(replaces_access_id="card-old")["ok"] is True
+    assert steps == [{"owner": owner, "earlier": "the old Card", "client_id": "client-new"}, "approved"]
+    assert approve(replaces_access_id="card-gone")["ok"] is True
+    assert steps == [{"owner": owner, "earlier": None, "client_id": "client-new"}, "approved"]
+    assert approve()["ok"] is True and steps == ["approved"]   # a board that names none: as before
+    code["status"] = "not_found"   # the repeated call of one that was decided
+    assert approve(replaces_access_id="card-old")["ok"] is True and steps == ["approved"]
+    code["status"] = "rate_limited"
+    assert approve(replaces_access_id="card-old")["status"] == 503 and steps == []
+    assert approve(replaces_access_id=7)["status"] == 400 and steps == []
