@@ -24,6 +24,7 @@ from connection_hub.delegated_to_kdcube.operations import (
     NothingGranted,
 )
 from connection_hub.delegated_to_kdcube.providers.google import GoogleOAuthAdapter
+from connection_hub.delegated_to_kdcube.providers.slack import SlackUserTokenAdapter
 from connection_hub.delegated_to_kdcube.store import DelegatedToKdcubeStore
 from test_github_app_provider import _MemoryBackend, _secret
 from test_granted_rights import AUTH, CLAIMS
@@ -186,6 +187,42 @@ async def test_replacing_what_an_account_may_do_asks_once(google):
     page = await google.press(DOCS, account_id=ana, claims_mode="replace")
     assert page["rights"] == {"documents.readonly"} and "ask_again_url" not in await google.agree(page, "ana")
     assert await google.kept() == {"ana": ([DOCS], "key-2")}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("person", "workspace", "refused"), [
+    ("subject-ana", "library", False), ("subject-ana", "garden", True), ("subject-ben", "library", True), ("subject-ana", "", False)])
+async def test_the_same_person_in_another_workspace_is_another_account(monkeypatch, person, workspace, refused):
+    states, store = MemoryOAuthStateStore(), DelegatedToKdcubeStore(user_id="person-1", backend=_MemoryBackend())
+    config = DelegatedToKdcubeConfig.from_config({"enabled": True, "providers": {"slack": {
+        "adapter": "slack.oauth_user_token", "claims": CLAIMS["slack"],
+        "connector_apps": {"app": {"client_id": "client", "allowed_claims": list(CLAIMS["slack"])}}}}})
+    operations = DelegatedToKdcubeOperations(config=config, store=store)
+
+    async def signs_in(subject: str, team: str, key: str, account_id: str = "") -> None:
+        async def exchange(_adapter: Any, **_: Any) -> dict[str, Any]:
+            return {"access_token": key, "scope": "channels:read,groups:read"}
+
+        async def profile(_adapter: Any, **_: Any) -> dict[str, Any]:
+            return {"external_subject": subject, "workspace": team, "display_name": subject}
+
+        monkeypatch.setattr(SlackUserTokenAdapter, "exchange_code", exchange)
+        monkeypatch.setattr(SlackUserTokenAdapter, "fetch_profile", profile)
+        started = await operations.start_oauth(
+            {"provider_id": "slack", "connector_app_id": "app", "claims": ["read"], "account_id": account_id},
+            user_id="person-1", callback_url=BACK, state_store=states, state_secret="state-secret")
+        state = parse_qs(urlsplit(started["authorize_url"]).query)["state"][0]
+        await operations.complete_oauth(code="code", state=state, callback_url=BACK, state_store=states,
+                                        state_secret="state-secret", client_secret_resolver=_secret)
+
+    await signs_in("subject-ana", "library", "key-1")
+    account = (await store.list_accounts())[0]
+    if refused:
+        with pytest.raises(AnotherAccountChosen):
+            await signs_in(person, workspace, "key-2", account.account_id)
+    else:
+        await signs_in(person, workspace, "key-2", account.account_id)
+    assert (await store.get_credential(account.credential_id))["access_token"] == ("key-1" if refused else "key-2")
 
 
 def test_only_google_is_told_which_account():

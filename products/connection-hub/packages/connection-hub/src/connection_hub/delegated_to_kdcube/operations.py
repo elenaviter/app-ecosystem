@@ -655,8 +655,11 @@ class DelegatedToKdcubeOperations:
             workspace=as_str(profile.get("workspace")),
         )
         known = await self.store.get_account(replaced_id)
-        if account_id and known is not None and known.external_subject and known.external_subject != as_str(external_subject):
-            # Stored under this account, the other one would take its place.
+        if account_id and known is not None and any(
+                here and there and here != there for here, there in (
+                    (known.external_subject, as_str(external_subject)),
+                    (known.workspace, as_str(profile.get("workspace"))))):
+            # Another person, or the same one in another workspace: stored under this account, it would take its place.
             raise AnotherAccountChosen(adapter.label or provider_id)
         if not account_id and known is not None and claims_mode != "replace" and (
                 _held_claims(known, provider, connector_app) - set(requested)):
