@@ -28,6 +28,8 @@ _ID = re.compile(r"[A-Za-z0-9_-]{20,200}")
 _ADDRESS = re.compile(r"https://(?:docs|drive)\.google\.com/(?:a/[^/]+/)?(?:document|file)/(?:u/\d+/)?d/([A-Za-z0-9_-]{20,200})(?:[/?#].*)?")
 # What Google says when a sign-in lacks the permission itself, not the document.
 _SCOPE = {"insufficientPermissions", "ACCESS_TOKEN_SCOPE_INSUFFICIENT"}
+# And when nobody switched its Docs service on for this application: no account and no new sign-in helps then.
+_SERVICE_OFF = {"accessNotConfigured", "SERVICE_DISABLED"}
 
 
 class GoogleDocumentTool:
@@ -120,6 +122,9 @@ def _no(status: int, body: bytes | None) -> Exception:
         reasons = set()
     if status == 403 and reasons & _SCOPE:
         return ProjectAccountRefused("lender_must_allow_at_the_provider")
+    if status == 403 and reasons & _SERVICE_OFF:
+        return ToolRefused("document_service_off", "Google's Docs service isn't switched on for this application. Its "
+                                                   "operator does that in Google's console; signing in again doesn't help.")
     if status == 404:
         return ToolRefused("document_not_found", "This account doesn't find the document. It may not be shared with it.")
     if status == 400:   # it answers so for a file that is no Google document
