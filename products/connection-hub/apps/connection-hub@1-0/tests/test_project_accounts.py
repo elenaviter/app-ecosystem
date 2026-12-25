@@ -80,9 +80,10 @@ class World:
         self.loans, self.questions = Loans(), Questions()
         self.accounts = {"ana": {"acc-1": ANAS}}
         self.admins, self.silent = {"ana", "ben"}, False
-        self.asked = []
+        self.asked, self.news, self.deaf = [], [], False
         self.people = service.ProjectAccounts(
-            loans=self.loans, questions=self.questions, trace=self, lender=self.lender, accounts_of=self.accounts_of,
+            loans=self.loans, questions=self.questions, trace=self, lender=self.lender, tell=self.tell,
+            accounts_of=self.accounts_of,
             claim_of=lambda provider, right: right if right in (READ, EDIT) else "",
             offered=frozenset({READ, EDIT, "docs:other"}))
 
@@ -92,6 +93,12 @@ class World:
             raise RuntimeError("team@library.example")
         admin = subject in self.admins
         return {"admin": admin, "term": "term-1" if admin else "", "project_title": "Street library" if for_page else ""}
+
+    async def tell(self, project_ref, subject, accounts):
+        assert not self.loans.rows   # before anything is saved
+        if self.deaf:
+            raise RuntimeError("team@library.example")
+        self.news.append((project_ref, subject, accounts))
 
     def accounts_of(self, subject):
         async def get_account(account_id):
@@ -133,7 +140,39 @@ def test_the_page_asks_once_and_the_yes_is_saved_with_the_role_of_that_moment(wo
 def test_a_no_saves_nothing(world):
     world.ask()
     assert world.do("answer", session="browser", name="q", allow=False)["allowed"] is False
-    assert world.loans.rows == {} and world.questions.kept == {}
+    assert world.loans.rows == {} and world.questions.kept == {} and world.news == []
+
+
+def test_the_project_is_told_before_the_account_counts(world, caplog):
+    world.lent()
+    assert world.news == [(LIBRARY, "ana", [{"provider_id": "google", "name": "team@library.example", "rights": [READ]}])]
+    world.loans.rows.clear()
+    world.deaf = True
+    world.ask()
+    answer = world.do("answer", session="browser", name="q", allow=True)
+    assert (answer["error"], answer["retryable"]) == ("project_not_told", True)
+    assert world.loans.rows == {} and "library.example" not in caplog.text
+
+
+def test_only_a_clear_yes_means_that_the_project_was_told():
+    replies = []
+
+    async def secret():
+        return "s" * 40
+
+    async def caller(*, data, operation, **_):
+        assert operation == "project_account_allowed"
+        return replies[-1](data["request"])
+
+    ask = service.LenderQuestion(application="board@1-0", secret=secret, tenant="t", project="p", caller=caller)
+    tell = lambda: asyncio.run(ask.tell(LIBRARY, "ana", [{"provider_id": "google", "name": "team", "rights": [READ]}]))
+    replies.append(lambda request: {"ok": True, "request": request})
+    tell()
+    for bad in (lambda _r: None, lambda _r: {"ok": True}, lambda r: {"ok": False, "request": r},
+                lambda r: {"ok": True, "request": {**r, "subject": "ben"}}):
+        replies.append(bad)
+        with pytest.raises((RuntimeError, ValueError)):
+            tell()
 
 
 def test_only_an_owner_or_admin_and_only_an_account_of_their_own(world):

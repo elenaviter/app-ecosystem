@@ -11,7 +11,7 @@ AccountLenderAnswerInvalid, read_account_lender_answer = _proof.AccountLenderAns
 sign_account_lender_question = _proof.sign_account_lender_question
 verify_account_lender_question = _proof.verify_account_lender_question
 
-SECRET, NOW = "s" * 40, 1_800_000_000
+SECRET, NOW, READ = "s" * 40, 1_800_000_000, "docs:read"
 
 
 def question(**changes):
@@ -50,3 +50,22 @@ def test_only_an_answer_to_this_question_counts():
                 {**answer, "request": question()["request"]}, {**answer, "request": None}):
         with pytest.raises(AccountLenderAnswerInvalid):
             read_account_lender_answer(body, bad)
+
+
+def test_an_application_with_its_own_code_signs_the_same(monkeypatch):
+    """One worked example: an application that checks the signature with other code compares with this one."""
+    words = iter(("request-id-0123456789", "nonce-0123456789abcdef"))
+    monkeypatch.setattr(_proof.secrets, "token_urlsafe", lambda _size: next(words))
+    body = question(project_ref="work:project:library", caller="ben")
+    assert body["service_proof"]["signature"] == "J7sezSG--fQz3b5x96cb9bf1gZsugoqkW3IGCpAMsKg"
+    assert verified(body).allowed
+
+
+def test_the_news_of_an_allowed_account_has_a_signature_of_its_own(monkeypatch):
+    words = iter(("request-id-0123456789", "nonce-0123456789abcdef"))
+    monkeypatch.setattr(_proof.secrets, "token_urlsafe", lambda _size: next(words))
+    news = _proof.sign_accounts_allowed(
+        secret=SECRET, application="board", tenant="t", project="p", project_ref="work:project:library", subject="ana",
+        accounts=[{"provider_id": "google", "name": "team@library.example", "rights": [READ]}], now=NOW)
+    assert news["service_proof"]["signature"] == "sFzrOavXUMaVhCQhZngR8qV4VRH__Y_YsYh01ZgDSio"
+    assert not verified(news).allowed   # never taken for the question about a role

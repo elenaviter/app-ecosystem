@@ -98,6 +98,22 @@ The answer: `{"ok": true, "admin": true, "term": "…", "paused_until": "", "req
 `project_title`. `term` changes whenever the person's role changes. An application that can't tell answers with an
 error, never with `admin: false`: that one word ends the use.
 
+## The news to the application
+
+Before a yes is saved, Connection Hub calls `project_account_allowed`, public route, signed the same way with the
+protocol name `account-allowed.v1`:
+
+```json
+{"request": {"request_id": "…", "tenant": "…", "project": "…", "project_ref": "…", "subject": "<whose accounts>",
+             "accounts": [{"provider_id": "google", "name": "<address>", "rights": ["docs:read"]}]},
+ "service_proof": {"service_id": "…", "timestamp": "…", "nonce": "…", "signature": "…"}}
+```
+
+The application checks that the person is owner or admin, tells everybody who has an agent in the project, and answers
+`{"ok": true, "request": {…}}`. The same `request_id` again tells nobody twice. Without this answer nothing is saved
+(`project_not_told`), so no agent uses an account its owner was not told of. When saving fails right after, the
+people were told one try too early.
+
 ## Settings
 
 ```yaml

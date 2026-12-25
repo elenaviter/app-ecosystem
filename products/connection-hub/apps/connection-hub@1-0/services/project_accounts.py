@@ -1,7 +1,7 @@
 """Accounts a project may use: what the application's page, the person's own page and a service on this server ask for.
 
 An owner or admin of a project lets it use an account of their own; every agent of the project can then use it. The
-rules stand in ``connection_hub.delegated_credentials.project_account_loan`` and ``project_account_use``. This module
+rules stand in ``project_account_loan`` and ``project_account_use``. This module
 binds them to this app: its database, the lender's accounts, and the signed question to the application.
 
 Off unless ``connections.project_accounts.enabled`` is true.
@@ -15,7 +15,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from .account_lender_proof import (
-    ACCOUNT_LENDER_OPERATION, read_account_lender_answer, sign_account_lender_question,
+    ACCOUNT_LENDER_OPERATION, ACCOUNTS_ALLOWED_OPERATION, read_account_lender_answer, sign_account_lender_question,
+    sign_accounts_allowed, told,
 )
 from connection_hub.bundle_operations import normalize_bundle_operation_result
 from connection_hub.delegated_credentials.admission import MIN_SERVICE_SECRET_BYTES
@@ -112,15 +113,25 @@ class LenderQuestion:
         self._tenant, self._project = tenant, project
 
     async def __call__(self, project_ref: str, subject: str, *, caller: str = "", for_page: bool = False) -> dict[str, Any]:
+        question = sign_account_lender_question(
+            **await self._signer(), project_ref=project_ref, subject=subject, caller=caller, for_page=for_page)
+        return read_account_lender_answer(question, await self._send(ACCOUNT_LENDER_OPERATION, question))
+
+    async def tell(self, project_ref: str, subject: str, accounts: list[dict[str, Any]]) -> None:
+        """The application tells the people whose agents are there; it raises when it didn't say that it did."""
+        news = sign_accounts_allowed(**await self._signer(), project_ref=project_ref, subject=subject, accounts=accounts)
+        if not told(news, await self._send(ACCOUNTS_ALLOWED_OPERATION, news)):
+            raise RuntimeError("accounts_allowed_not_told")
+
+    async def _signer(self) -> dict[str, str]:
         secret = (await self._secret()).strip()
         if not self._application or len(secret.encode()) < MIN_SERVICE_SECRET_BYTES:
             raise RuntimeError("account_lender_question_not_configured")
-        question = sign_account_lender_question(
-            secret=secret, application=self._application, tenant=self._tenant, project=self._project,
-            project_ref=project_ref, subject=subject, caller=caller, for_page=for_page)
-        answer = await self._caller(bundle_id=self._application, operation=ACCOUNT_LENDER_OPERATION, data=question,
-                                    route="public", http_method="POST")
-        return read_account_lender_answer(question, normalize_bundle_operation_result(ACCOUNT_LENDER_OPERATION, answer))
+        return {"secret": secret, "application": self._application, "tenant": self._tenant, "project": self._project}
+
+    async def _send(self, operation: str, data: dict[str, Any]) -> Any:
+        return normalize_bundle_operation_result(operation, await self._caller(
+            bundle_id=self._application, operation=operation, data=data, route="public", http_method="POST"))
 
 
 class ProjectAccounts:
@@ -128,9 +139,10 @@ class ProjectAccounts:
 
     def __init__(self, *, loans: PostgresProjectAccountLoans, questions: PostgresProjectAccountQuestions,
                  trace: PostgresProjectAccountTrace, lender: Callable[..., Awaitable[dict[str, Any]]],
+                 tell: Callable[[str, str, list[dict[str, Any]]], Awaitable[None]],
                  accounts_of: Callable[[str], Any], claim_of: Callable[[str, str], str], offered: frozenset[str]) -> None:
         self._loans, self._questions, self._trace, self._lender = loans, questions, trace, lender
-        self._accounts_of, self._claim_of, self._offered = accounts_of, claim_of, offered
+        self._accounts_of, self._claim_of, self._offered, self._tell = accounts_of, claim_of, offered, tell
 
     async def _role(self, project_ref: str, owner: str, *, for_page: bool = False) -> dict[str, Any]:
         """The person's role now; a refusal when they are no owner or admin."""
@@ -209,9 +221,14 @@ class ProjectAccounts:
             raise ProjectAccountRefused("project_account_question_gone")
         if allow is not True:
             return {"ok": True, "allowed": False, "project_ref": asked["project_ref"]}
-        for row in asked["accounts"]:
-            await self._own(owner, row["account_id"], row["rights"], row)
-        role = await self._role(asked["project_ref"], owner)   # last, right before it is saved
+        named = [{"provider_id": row["provider_id"], "rights": list(row["rights"]),
+                  "name": _name(await self._own(owner, row["account_id"], row["rights"], row))} for row in asked["accounts"]]
+        role = await self._role(asked["project_ref"], owner)
+        try:   # before it is saved: no account is used that the agents' owners were not told of
+            await self._tell(asked["project_ref"], owner, named)
+        except Exception as exc:  # noqa: BLE001 - not told is not allowed
+            LOGGER.warning("[connection-hub.project-accounts] the project was not told: %s", type(exc).__name__)
+            raise ProjectAccountRefused("project_not_told", retryable=True) from None
         saved = await self._loans.allow_all([
             {**row, "project_ref": asked["project_ref"], "lender_subject": owner, "lender_term": role["term"]}
             for row in asked["accounts"]])

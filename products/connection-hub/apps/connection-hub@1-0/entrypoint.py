@@ -2440,8 +2440,9 @@ def _project_account_lender(entrypoint: Any) -> Any:
 
 def _project_accounts_for_people(entrypoint: Any) -> Any:
     loans, questions, trace = _project_account_stores(entrypoint)
+    lender = _project_account_lender(entrypoint)
     return project_accounts.ProjectAccounts(
-        loans=loans, questions=questions, trace=trace, lender=_project_account_lender(entrypoint),
+        loans=loans, questions=questions, trace=trace, lender=lender, tell=lender.tell,
         accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject),
         claim_of=project_accounts.claims_by_right(_connections_config(entrypoint)),
         offered=_project_accounts_config(entrypoint).rights)

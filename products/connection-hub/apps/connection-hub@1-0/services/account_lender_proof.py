@@ -6,6 +6,9 @@
 Asked at each call through an account the project may use, and before a person's yes is saved. The scheme is the
 admission proof with the secret the two applications share. The answer repeats the question, so an answer to another
 question is none. No nonce is kept: a copied question gets the same yes or no again, inside the clock window.
+
+The same scheme tells the application, before a yes is saved, which accounts its project is about to use, so that it can
+say so to the people whose agents are there. A copy repeats the ``request_id``, for which the application writes once.
 """
 
 from __future__ import annotations
@@ -25,7 +28,10 @@ from connection_hub.delegated_credentials.admission import (
 from connection_hub.project_peer_proof import PEER_PROOF_SERVICE_ID
 
 ACCOUNT_LENDER_OPERATION = "project_account_lender_read"
+ACCOUNTS_ALLOWED_OPERATION = "project_account_allowed"
 _PROTOCOL = "account-lender.v1"
+_ALLOWED_PROTOCOL = "account-allowed.v1"
+_ALLOWED_FIELDS = ("request_id", "tenant", "project", "project_ref", "subject", "accounts")
 _FIELDS = ("request_id", "tenant", "project", "project_ref", "subject", "caller", "for_page")
 _REQUEST_ID = re.compile(r"[A-Za-z0-9_-]{16,64}")
 
@@ -41,12 +47,21 @@ def _valid(request: Any) -> bool:
             and _REQUEST_ID.fullmatch(request["request_id"]) is not None)
 
 
-def _signed(application: str, request: Mapping[str, Any]) -> tuple[str, AdmissionRequest]:
+def _signed(application: str, request: Mapping[str, Any], operation: str = ACCOUNT_LENDER_OPERATION,
+            protocol: str = _PROTOCOL) -> tuple[str, AdmissionRequest]:
     text = json.dumps(dict(request), sort_keys=True, separators=(",", ":"), ensure_ascii=True)
-    return f"{_PROTOCOL}:{request['request_id']}", AdmissionRequest(
-        resource=application, operation=ACCOUNT_LENDER_OPERATION,
+    return f"{protocol}:{request['request_id']}", AdmissionRequest(
+        resource=application, operation=operation,
         invocation_id=request["request_id"],
-        request_digest=hashlib.sha256(text.encode()).hexdigest(), approval_context={"protocol": _PROTOCOL})
+        request_digest=hashlib.sha256(text.encode()).hexdigest(), approval_context={"protocol": protocol})
+
+
+def _body(secret: str | bytes, request: dict[str, Any], token: str, signed: AdmissionRequest, now: int | None) -> dict[str, Any]:
+    timestamp, nonce = str(int(time.time()) if now is None else int(now)), secrets.token_urlsafe(24)
+    return {"request": request, "service_proof": {
+        "service_id": PEER_PROOF_SERVICE_ID, "timestamp": timestamp, "nonce": nonce,
+        "signature": sign_admission_request(secret=secret, service_id=PEER_PROOF_SERVICE_ID, timestamp=timestamp,
+                                            nonce=nonce, delegated_token=token, request=signed)}}
 
 
 def sign_account_lender_question(
@@ -59,12 +74,22 @@ def sign_account_lender_question(
                "for_page": for_page}
     if not _valid(request):
         raise ValueError("account_lender_question_invalid")
-    token, signed = _signed(application, request)
-    timestamp, nonce = str(int(time.time()) if now is None else int(now)), secrets.token_urlsafe(24)
-    return {"request": request, "service_proof": {
-        "service_id": PEER_PROOF_SERVICE_ID, "timestamp": timestamp, "nonce": nonce,
-        "signature": sign_admission_request(secret=secret, service_id=PEER_PROOF_SERVICE_ID, timestamp=timestamp,
-                                            nonce=nonce, delegated_token=token, request=signed)}}
+    return _body(secret, request, *_signed(application, request), now)
+
+
+def sign_accounts_allowed(
+    *, secret: str | bytes, application: str, tenant: str, project: str, project_ref: str, subject: str,
+    accounts: list[dict[str, Any]], now: int | None = None,
+) -> dict[str, Any]:
+    """``subject`` is about to let the project use these accounts: ``{provider_id, name, rights}`` each."""
+    request = dict(zip(_ALLOWED_FIELDS, (secrets.token_urlsafe(24), tenant, project, project_ref, subject, accounts)))
+    return _body(secret, request, *_signed(application, request, ACCOUNTS_ALLOWED_OPERATION, _ALLOWED_PROTOCOL), now)
+
+
+def told(sent: Mapping[str, Any], answer: Any) -> bool:
+    """Whether the application answered to exactly this that it told its people."""
+    return (isinstance(answer, Mapping) and answer.get("ok") is True and isinstance(answer.get("request"), Mapping)
+            and dict(answer["request"]) == dict(sent["request"]))
 
 
 def verify_account_lender_question(
@@ -103,6 +128,6 @@ def read_account_lender_answer(question: Mapping[str, Any], answer: Any) -> dict
 
 
 __all__ = [
-    "ACCOUNT_LENDER_OPERATION", "AccountLenderAnswerInvalid", "read_account_lender_answer",
-    "sign_account_lender_question", "verify_account_lender_question",
+    "ACCOUNTS_ALLOWED_OPERATION", "ACCOUNT_LENDER_OPERATION", "AccountLenderAnswerInvalid", "read_account_lender_answer",
+    "sign_account_lender_question", "sign_accounts_allowed", "told", "verify_account_lender_question",
 ]
