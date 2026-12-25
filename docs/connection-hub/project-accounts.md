@@ -44,7 +44,8 @@ The document comes from Google's Docs service, so nothing but Google documents o
 one line for each row, footnotes, and a word where a picture or a formula stands; headers, footers and comments aren't read.
 
 Google's Docs API must be enabled for the Google project of the connector app; else each reading ends with
-`document_service_off`.
+`document_service_off`. When Google doesn't take the request itself, it is asked once more for the whole document; if that
+fails too, the answer is `document_request_not_taken`, and Google's code is in the log.
 
 **The right at Google is `docs:open`:** documents by their link, not the whole Drive. The project's level is still
 `docs:read`; Connection Hub takes `docs:open` for it when the settings have that claim

@@ -9,6 +9,7 @@ one. The key is read, used and dropped here: no answer, error or log has it.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Callable, Mapping
 from typing import Any
@@ -18,6 +19,8 @@ import httpx
 from .google_document_text import FIELDS, text_of
 from .project_account_tools import ToolRefused
 from .project_account_use import ProjectAccountDoor, ProjectAccountRefused
+
+LOGGER = logging.getLogger("connection_hub.project_account_documents")
 
 DOCUMENT = "https://docs.googleapis.com/v1/documents/{document_id}"
 MAX_BYTES = 4_000_000          # what is taken in from Google: the text with the names of its parts around it
@@ -64,7 +67,10 @@ class GoogleDocumentTool:
             key = str((opened.credential.credential if opened.ok and opened.credential else {}).get("access_token") or "")
             if not key:
                 raise ProjectAccountRefused("lender_must_sign_in_again")
-            found = await self._read(document_id, key)
+            try:
+                found = await self._read(document_id, key, {"fields": FIELDS})
+            except _NotTaken:   # perhaps only the list of parts: the whole document says the same, with much around it
+                found = await self._read(document_id, key, {})
             if found is not None:
                 title, text = found
                 shown = _within_answer(text)
@@ -74,11 +80,11 @@ class GoogleDocumentTool:
         await client.mark_account_auth_failure(used.account_id)
         raise ProjectAccountRefused("lender_must_sign_in_again")
 
-    async def _read(self, document_id: str, key: str) -> tuple[str, str] | None:
+    async def _read(self, document_id: str, key: str, parts: Mapping[str, str]) -> tuple[str, str] | None:
         """The title and the text, or None when Google doesn't take the key."""
         async with (httpx.AsyncClient(timeout=20.0, transport=self._transport, follow_redirects=False) as http,
                     http.stream("GET", DOCUMENT.format(document_id=document_id), params={
-                        "includeTabsContent": "true", "suggestionsViewMode": "PREVIEW_WITHOUT_SUGGESTIONS", "fields": FIELDS},
+                        "includeTabsContent": "true", "suggestionsViewMode": "PREVIEW_WITHOUT_SUGGESTIONS", **parts},
                                 headers={"Authorization": f"Bearer {key}"}) as response):
             if response.status_code == 401:
                 return None
@@ -91,6 +97,14 @@ class GoogleDocumentTool:
             return text_of(json.loads(body))
         except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             raise ToolRefused("document_not_readable_now", "Google's answer could not be read.", retryable=True) from None
+
+
+class _NotTaken(ToolRefused):
+    """Google refused the request itself. That is this service's fault, and the agent is told so."""
+
+    def __init__(self) -> None:
+        super().__init__("document_request_not_taken", "Google didn't take the request of this service. That is a fault "
+                         "of the service, not of the document or the account; its operator finds Google's code in the log.")
 
 
 async def _up_to(response: httpx.Response, limit: int) -> bytes | None:
@@ -115,9 +129,11 @@ def _document_id(document: str) -> str:
 
 def _no(status: int, body: bytes | None) -> Exception:
     """Our own word for Google's no. Its message isn't passed on."""
+    said = ""
     try:
         error = json.loads(body or b"{}")["error"]
         reasons = {str(row.get("reason") or "") for row in [*(error.get("errors") or []), *(error.get("details") or [])]}
+        said = str(error.get("status") or "")
     except (ValueError, KeyError, TypeError, AttributeError):
         reasons = set()
     if status == 403 and reasons & _SCOPE:
@@ -127,6 +143,10 @@ def _no(status: int, body: bytes | None) -> Exception:
                                                    "operator does that in Google's console; signing in again doesn't help.")
     if status == 404:
         return ToolRefused("document_not_found", "This account doesn't find the document. It may not be shared with it.")
+    if status == 400 and said != "FAILED_PRECONDITION":
+        LOGGER.warning("[connection-hub.project-account] Google didn't take the request for a document: %s %s", status,
+                       said if re.fullmatch("[A-Z_]{1,40}", said) else "without a code")
+        return _NotTaken()
     if status == 400:   # it answers so for a file that is no Google document
         return ToolRefused("document_not_allowed", "This is no Google document, or it can't be read as one.")
     if status == 403 and not any("limit" in reason.lower() for reason in reasons):
