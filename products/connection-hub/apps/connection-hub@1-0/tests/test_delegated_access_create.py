@@ -339,7 +339,7 @@ async def test_entrypoint_builds_request_scoped_delegated_gateway(monkeypatch):
         "tenant": "t",
         "project": "p",
         "connections": {"gateway": True},
-        "project_accounts": None,   # off
+        "project_accounts": None, "project_servers": None,   # off
     }
     assert captured["surface"] == {
         "request": request,

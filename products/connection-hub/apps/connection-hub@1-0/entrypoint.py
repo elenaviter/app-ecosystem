@@ -2480,7 +2480,7 @@ def _project_account_door(entrypoint: Any) -> Any:
     from connection_hub.invocation_policy.models import POLICY_ONCE
 
     loans, _questions, trace = _project_account_stores(entrypoint)
-    connections = _connections_config(entrypoint)
+    connections, config = _connections_config(entrypoint), _project_accounts_config(entrypoint)
 
     async def asks_each_time(found: Any, right: str) -> bool:
         places = {resource for resource, grants in found.control_card.resource_grants.items() if right in grants}
@@ -2574,6 +2574,7 @@ def _project_question_page(entrypoint: Any, parameter: str, question: str) -> st
 
 
 def _project_servers_config(entrypoint: Any) -> Any:
+    """A project counts for servers only where it counts for accounts too: the owner's switch for both stands there."""
     return project_servers.ProjectServersConfig.read(_connections_config(entrypoint))
 
 

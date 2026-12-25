@@ -22,7 +22,7 @@ from urllib.parse import quote, urlsplit
 
 from connection_hub.delegated_credentials.controls.effective import control_has_union
 from connection_hub.delegated_credentials.controls.external_mcp_switch import EXTERNAL_MCP_FAMILY_PROPERTY, FAMILY_ON
-from connection_hub.remote_mcp import AUTH_OAUTH, RemoteMCPConnectorNotFound, RemoteMCPOAuthCredential
+from connection_hub.remote_mcp import AUTH_OAUTH, RemoteMCPOAuthCredential
 from connection_hub.remote_mcp.models import AUTH_NONE, CONNECTOR_ACTIVE
 
 from .project_account_loan import END_ACCOUNT
@@ -142,12 +142,13 @@ class ProjectServerDoor(ProjectAccountDoor):
         return [loan for loan in loans if loan["tools"]]
 
     async def server(self, loan: Mapping[str, Any]) -> Any:
-        """The lender's server as it was chosen, or a refusal. It isn't called."""
+        """The lender's server as it was chosen, or a refusal. It isn't called.
+
+        One that isn't found ends nothing: a store that is away for a moment says the same. When its owner removes a
+        server, its loans end before it does.
+        """
         try:
             connector = await self._servers.get(owner_subject=loan["lender_subject"], connector_id=loan["connector_id"])
-        except RemoteMCPConnectorNotFound:
-            await self._end(loan, END_ACCOUNT)
-            raise ProjectAccountRefused("project_account_loan_ended") from None
         except Exception as exc:  # noqa: BLE001 - its kind only
             raise _away(exc) from None
         if incarnation_of(connector) != loan["incarnation"]:
