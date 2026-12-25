@@ -1,7 +1,7 @@
 import { InfoMark } from '../../components/InfoMark';
 
-const HELP = 'This agent can use the accounts that owners and admins of its project let the team use, only as far as the '
-  + 'project allows for each account.';
+const HELP = 'This agent can use the accounts and MCP servers that owners and admins of its project let the team use, only '
+  + 'as far as the project allows for each.';
 
 /** ``perhaps``: the project uses no accounts now, or a new agent's project isn't known yet. */
 export function ProjectAccountsSwitch({ on, perhaps, disabled, onChange }: {
