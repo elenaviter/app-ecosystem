@@ -62,6 +62,10 @@ class World:
         self.answers("trace")
         self.rows.append((loan["loan_id"], row["right"], refused))
 
+    async def asks_each_time(self, found, right):
+        self.answers("policy")
+        return self.asks
+
     async def composition(self, access_id, client_id):
         self.answers("card")
         return self.card and SimpleNamespace(caller_card=self.card, control_card=self.control)
@@ -79,7 +83,7 @@ class World:
     def use(self, loan=A, claim=READ, **changes):
         door = ProjectAccountDoor(loans=self, trace=self, composition=self.composition, lender_role=self.lender_role,
                                   account=self.account, claim_of=lambda provider, right: right,
-                                  asks_each_time=lambda found, right: self.asks)
+                                  asks_each_time=self.asks_each_time)
         call = {"access_id": "card-ben", "client_id": "agent-ben", "account_id": call_name(loan),
                 "provider_id": "google", "claim": claim, "operation": "object.get", **changes}
         return asyncio.run(door.use(**call))
@@ -162,7 +166,7 @@ def test_admin_again_with_no_call_in_between_does_not_revive_it(world):
 def test_no_answer_is_a_no_and_ends_nothing(world, caplog):
     caplog.set_level(logging.DEBUG)
     for broken, reason in (("card", "agent_card_unavailable"), ("loans", "project_account_unavailable"),
-                           ("role", "lender_role_unavailable"), ("account", "project_account_unavailable"),
+                           ("policy", "agent_card_unavailable"), ("role", "lender_role_unavailable"), ("account", "project_account_unavailable"),
                            ("trace", "project_account_trace_unavailable")):
         world.broken = {broken}
         world.refuses(reason, retryable=True)

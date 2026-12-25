@@ -152,7 +152,7 @@ class ProjectAccountDoor:
         self, *, loans: PostgresProjectAccountLoans, trace: PostgresProjectAccountTrace,
         composition: Callable[[str, str], Awaitable[Any]], lender_role: Callable[[str, str], Awaitable[LenderRole]],
         account: Callable[[str, str, str], Awaitable[Any]], claim_of: Callable[[str, str], str],
-        asks_each_time: Callable[[Any, str], bool],
+        asks_each_time: Callable[[Any, str], Awaitable[bool]],
     ) -> None:
         self._loans, self._trace = loans, trace
         self._composition, self._lender_role, self._account = composition, lender_role, account
@@ -204,7 +204,7 @@ class ProjectAccountDoor:
                                             else "project_account_right_not_given")
             if not any(right in grants for grants in found.control_card.resource_grants.values()):
                 raise ProjectAccountRefused("project_does_not_allow_this")
-            if self._asks_each_time(found, right):
+            if await _answer(self._asks_each_time(found, right), "agent_card_unavailable"):
                 raise ProjectAccountRefused("project_account_asks_each_time")
             await self._lender_still_may(loan)
             await self._account_still_there(loan, claim)

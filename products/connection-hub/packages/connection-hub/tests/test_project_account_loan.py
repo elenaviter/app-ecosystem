@@ -11,6 +11,9 @@ from connection_hub.delegated_credentials.project_account_loan import (
     END_ADMIN, END_LENDER, PostgresProjectAccountLoans, ProjectAccountLoanError, call_name, covers, loan_id_of,
     normalized_rights,
 )
+from connection_hub.delegated_credentials.project_account_question import (
+    PostgresProjectAccountQuestions, checked_accounts,
+)
 from connection_hub.delegated_credentials.project_account_use import KEEP_DAYS, PostgresProjectAccountTrace
 
 LIBRARY, CHOIR = "project:library", "project:choir"
@@ -184,4 +187,37 @@ def test_the_trace_names_agent_right_and_refusal_and_is_dropped_after_its_time(r
                 f"UPDATE {trace._table} SET at = NOW() - make_interval(days => $1) WHERE refused <> ''", KEEP_DAYS + 1)
         assert await trace.prune() == 1
         assert len(await trace.read(project_ref=LIBRARY, loan_id=loan["loan_id"])) == 1
+    run(body)
+
+
+ASKED = {"provider_id": "google", "account_id": "account-1", "incarnation": "first", "rights": [READ],
+         "expected_revision": 0}
+
+
+def test_a_question_names_each_account_once_with_its_rights():
+    assert checked_accounts([ASKED]) == [ASKED]
+    for bad in ([], "x", None, [ASKED, ASKED], [{**ASKED, "rights": []}], [{**ASKED, "more": 1}],
+                [{**ASKED, "expected_revision": True}], [{**ASKED, "account_id": ""}], [ASKED] * 21):
+        refused("project_account_question_invalid", lambda: checked_accounts(bad))
+
+
+def test_a_question_is_for_one_person_in_one_browser_and_answered_once(run):
+    async def body(loans):
+        questions = PostgresProjectAccountQuestions(pool=loans._pool, tenant="x", project="p", application="board")
+        questions._schema, questions._table = loans._schema, f"{loans._schema}.connection_hub_project_account_question"
+        await questions.ensure_schema()
+        me = {"owner_subject": "ana", "session": "browser-1"}
+        name = await questions.ask(project_ref=LIBRARY, accounts=[ASKED], **me)
+        assert await questions.read(name, **me) == {"project_ref": LIBRARY, "accounts": [ASKED]}
+        for other in ({**me, "owner_subject": "ben"}, {**me, "session": "browser-2"}, {**me, "session": ""}):
+            assert await questions.read(name, **other) is None
+            assert await questions.take(name, **other) is None
+        assert await questions.read(name + "x", **me) is None
+        taken = await asyncio.gather(*(questions.take(name, **me) for _ in range(5)))
+        assert len([one for one in taken if one]) == 1
+        assert await questions.read(name, **me) is None
+        late = await questions.ask(project_ref=LIBRARY, accounts=[ASKED], **me)
+        async with loans._pool.acquire() as connection:
+            await connection.execute(f"UPDATE {questions._table} SET expires_at = NOW() - INTERVAL '1 second'")
+        assert await questions.take(late, **me) is None
     run(body)
