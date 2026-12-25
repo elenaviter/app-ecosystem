@@ -2027,13 +2027,12 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
 
   // The operations a save sends, and the ones the short page of an agent tells. A new Card never carries an operation
   // the application manages (it needs a managed grant).
-  const notManaged = (resource: string, operations: string[]) => {
-    const managed = new Set((createResources.find((option) => option.resource === resource)?.operations || [])
-      .filter((operation) => operation.managed).map((operation) => operation.name));
-    return operations.filter((operation) => !managed.has(operation));
-  };
   const operationsToSave = () => Object.fromEntries(
-    selectedResourceEntries.map(([resource]) => [resource, notManaged(resource, resourceOperations[resource] || [])]),
+    selectedResourceEntries.map(([resource]) => {
+      const managed = new Set((createResources.find((option) => option.resource === resource)?.operations || [])
+        .filter((operation) => operation.managed).map((operation) => operation.name));
+      return [resource, (resourceOperations[resource] || []).filter((operation) => !managed.has(operation))];
+    }),
   );
   // An agent's first approval shows the switch for the project's accounts; a computer's own sign-in has none.
   const offersProjectAccounts = projectAccounts && Boolean(oauthDraft?.device_authorization)
@@ -2044,8 +2043,11 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     const before = items.find((item) => item.client_id === oauthDraft.client.client_id && item.project_accounts_on !== undefined);
     if (before) return projectAccountsOn(before);
     if (projectAccountsTakenOut) return false;
+    const managed = new Set(createResources.flatMap((option) => (option.operations || [])
+      .filter((operation) => operation.managed).map((operation) => `${option.resource}\n${operation.name}`)));
     return startsOn(Object.fromEntries(Object.entries(oauthDraft.selection.resource_operations || {})
-      .map(([resource, operations]) => [resource, notManaged(resource, operations || [])])), operationsToSave());
+      .map(([resource, operations]) => [resource, (operations || []).filter((name) => !managed.has(`${resource}\n${name}`))])),
+    operationsToSave());
   };
 
   const submit = async (event: FormEvent) => {
@@ -4064,11 +4066,13 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         return;
       }
     }
-    if (isNothingToSave(updated) && !switched) {
+    if (isNothingToSave(updated)) {
       // W755 (operator diagram, 2026-10-11): "identical ──► ok "nothing to save" (no new revision)". The editor
       // stays open on the same draft and the same revision.
-      setEditSaveNotice(NOTHING_TO_SAVE_MESSAGE);
-      return;
+      if (!switched) {
+        setEditSaveNotice(NOTHING_TO_SAVE_MESSAGE);
+        return;
+      }
     }
     clearEditState();
     void dispatch(loadDelegatedAccess());
