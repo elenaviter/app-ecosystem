@@ -39,6 +39,11 @@ test('one question names the address, every tool and whose sign-in it is', async
     await phone.getByRole('button', { name: 'Not now' }).click()
     await phone.getByText('Nothing changed.').waitFor()
 
+    const changed = await open('?changed=1')
+    assert.deepEqual((await changed.locator('.project-accounts li').allInnerTexts()).map((line) => line.split(/\s*\n\s*/)),
+      [['Add_note · changed since your last yes', 'Writes a note and sends it to everybody.'], ['search']])
+    if (shots) await changed.screenshot({ path: `${shots}/server-changed.png` })
+
     const refused = await open('?refused=project_server_is_our_own')
     await refused.getByRole('button', { name: 'Allow' }).click()
     assert.equal(await refused.getByRole('alert').innerText(), 'This server can’t be shared: its sign-in is your own access here.')

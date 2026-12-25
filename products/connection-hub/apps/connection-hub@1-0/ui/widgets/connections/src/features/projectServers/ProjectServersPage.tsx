@@ -6,7 +6,8 @@ import { startPlatformSignIn } from '../../api/platformAuth';
 import { InfoMark } from '../../components/InfoMark';
 import { announceProjectAccounts } from '../projectAccounts/projectAccountWords';
 
-type AskedServer = { name: string; endpoint: string; tools: string[] };
+/** ``changed``: tools the server changed since this person's last yes, each with what the server says about it now. */
+type AskedServer = { name: string; endpoint: string; tools: string[]; changed?: Record<string, string> };
 type Reply = { ok?: boolean; error?: string; project_title?: string; server?: AskedServer; project_ref?: string;
   allowed?: boolean };
 type Status = 'reading' | 'asking' | 'saving' | 'allowed' | 'not_now' | 'signin' | 'refused';
@@ -79,7 +80,9 @@ export function ProjectServersPage({ question }: { question: string }) {
         <h1>Let the team use <span className="project-accounts__name">{asked.server.name}</span>?</h1>
         <p><span className="project-accounts__name">{asked.server.endpoint}</span></p>
         <p>Every agent of {asked.title} can then call {asked.server.tools.length === 1 ? 'this tool' : 'these tools'}:</p>
-        <ul>{asked.server.tools.map((tool) => <li key={tool}><strong className="project-accounts__name">{tool}</strong></li>)}</ul>
+        <ul>{asked.server.tools.map((tool) => <li key={tool}><strong className="project-accounts__name">{tool}</strong>
+          {asked.server.changed?.[tool] !== undefined && <> · changed since your last yes
+            <span className="project-accounts__words">{asked.server.changed[tool] || 'The server says nothing about it.'}</span></>}</li>)}</ul>
         <p>What agents do there happens under your sign-in. What they send goes to this server.
           {' '}<InfoMark text={'This counts for everybody in the project, also people who join later. '
             + 'Any of these tools can change things there. Their names and descriptions come from the server; nobody has checked them. '
