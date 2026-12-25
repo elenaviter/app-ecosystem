@@ -15,7 +15,8 @@ from connection_hub.delegated_credentials.project_account_use import KEEP_DAYS, 
 
 LIBRARY, CHOIR = "project:library", "project:choir"
 READ, EDIT, SEND = "docs:read", "docs:write", "mail:send"
-ACCOUNT = {"lender_subject": "ana", "provider_id": "google", "account_id": "account-1", "incarnation": "first"}
+ACCOUNT = {"lender_subject": "ana", "provider_id": "google", "account_id": "account-1", "incarnation": "first",
+           "lender_term": "term-1"}
 
 
 def refused(reason, work):

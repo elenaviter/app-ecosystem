@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import replace
-from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -15,7 +14,6 @@ from connection_hub.delegated_credentials.project_account_use import (
 )
 from connection_hub.delegated_to_kdcube.models import ConnectedAccount
 
-OPENED = datetime(2026, 1, 10, tzinfo=timezone.utc)
 A, B = "a" * 32, "b" * 32
 READ, EDIT = "docs:read", "docs:write"
 DOOR = "*/public/mcp/services*"
@@ -33,10 +31,10 @@ class World:
     def __init__(self):
         self.loans = {one: {"loan_id": one, "project_ref": "library", "lender_subject": "ana", "provider_id": "google",
                             "account_id": number, "incarnation": "first", "rights": (right,), "rights_allowed": (right,),
-                            "opened_at": OPENED, "ended_at": None, "end_reason": None}
+                            "lender_term": "term-1", "ended_at": None, "end_reason": None}
                       for one, number, right in ((A, "acc-1", READ), (B, "acc-2", EDIT))}
         self.accounts = {"acc-1": account(), "acc-2": account(account_id="acc-2")}
-        self.role = LenderRole(True, OPENED - timedelta(days=1))
+        self.role = LenderRole(True, "term-1")
         self.card = self.card_of("library")
         self.control = SimpleNamespace(resource_grants={DOOR: (READ, EDIT)})
         self.asks = False
@@ -151,12 +149,12 @@ def test_the_project_stays_the_upper_limit_and_a_question_for_each_call_refuses(
 def test_a_lender_who_is_no_longer_admin_ends_it_and_it_does_not_come_back(world):
     world.role = LenderRole(False)
     world.refuses("lender_no_longer_admin")
-    world.role = LenderRole(True, OPENED - timedelta(days=1))
+    world.role = LenderRole(True, "term-1")
     world.refuses("project_account_loan_ended")
 
 
 def test_admin_again_with_no_call_in_between_does_not_revive_it(world):
-    world.role = LenderRole(True, OPENED + timedelta(days=3))
+    world.role = LenderRole(True, "term-3")
     world.refuses("lender_no_longer_admin")
     assert world.loans[A]["end_reason"] == "lender_no_longer_admin"
 

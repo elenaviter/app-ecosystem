@@ -6,7 +6,7 @@
 The call names a record (``project_account_loan``) and presents the agent's Card. All of this must hold now: the Card
 is valid and belongs to a project of this application, its owner has not switched the project's accounts off, the
 record is open for exactly that project and has the right, the project's Control has it too, the application says the
-lender is still an owner or admin and has been since before the record, and the account is the one that was chosen. No
+lender is an owner or admin in the same term as at their yes, and the account is the one that was chosen. No
 answer from any of them is a no. A refusal never leads to another account.
 
 The answer tells the service on this server whose account to open. It holds no key.
@@ -18,7 +18,6 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 
 from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT
@@ -46,10 +45,10 @@ class ProjectAccountRefused(Exception):
 
 @dataclass(frozen=True)
 class LenderRole:
-    """What the application says of the lender: owner or admin now, and since when without a break."""
+    """What the application says of the lender: owner or admin now, and its mark, a new one after each change of role."""
 
     admin: bool
-    since: datetime | None = None
+    term: str = ""
 
 
 @dataclass(frozen=True)
@@ -223,9 +222,9 @@ class ProjectAccountDoor:
 
     async def _lender_still_may(self, loan: Mapping[str, Any]) -> None:
         role = await _answer(self._lender_role(loan["project_ref"], loan["lender_subject"]), "lender_role_unavailable")
-        if role.admin and role.since is None:
+        if role.admin and not role.term:
             raise ProjectAccountRefused("lender_role_unavailable", retryable=True)
-        if not role.admin or role.since > loan["opened_at"]:
+        if not role.admin or role.term != loan["lender_term"]:
             await self._end(loan, END_ROLE)
             raise ProjectAccountRefused("lender_no_longer_admin")
 

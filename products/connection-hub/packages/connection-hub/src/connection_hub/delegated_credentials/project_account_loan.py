@@ -5,7 +5,8 @@
 
 The account stays its person's own. A record names the application and its project, the lender, the account with its
 present connection, and two sets of rights: ``rights_allowed`` is what the lender said yes to, ``rights`` is
-what counts now and is never more. It holds no key and no address. A record that ended never opens again; the same
+what counts now and is never more. ``lender_term`` is the application's mark of the lender's role at their yes: another
+mark later means the role was written in between. It holds no key and no address. A record that ended never opens again; the same
 account chosen once more gets a new record.
 
 This module keeps records. Who may open, change or end one is decided by its caller, and nothing here opens an account.
@@ -36,9 +37,9 @@ END_ROLE = "lender_no_longer_admin"
 END_PROJECT = "project_deleted"
 END_REASONS = frozenset({END_LENDER, END_ADMIN, END_ACCOUNT, END_ROLE, END_PROJECT})
 
-_COLUMNS = ("loan_id", "application", "project_ref", "lender_subject", "provider_id", "account_id", "incarnation", 
-            "rights_allowed", "rights", "revision", "opened_at", "changed_at", "changed_by", "ended_at", "ended_by",
-            "end_reason")
+_COLUMNS = ("loan_id", "application", "project_ref", "lender_subject", "provider_id", "account_id", "incarnation",
+            "lender_term", "rights_allowed", "rights", "revision", "opened_at", "changed_at", "changed_by", "ended_at",
+            "ended_by", "end_reason")
 
 
 class ProjectAccountLoanError(ValueError):
@@ -93,6 +94,7 @@ class PostgresProjectAccountLoans:
                 CREATE TABLE IF NOT EXISTS {self._table} (
                     loan_id TEXT PRIMARY KEY, application TEXT NOT NULL, project_ref TEXT NOT NULL, lender_subject TEXT NOT NULL,
                     provider_id TEXT NOT NULL, account_id TEXT NOT NULL, incarnation TEXT NOT NULL,
+                    lender_term TEXT NOT NULL,
                     rights_allowed JSONB NOT NULL, rights JSONB NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
                     opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
                     changed_by TEXT NOT NULL, ended_at TIMESTAMPTZ, ended_by TEXT, end_reason TEXT
@@ -106,7 +108,8 @@ class PostgresProjectAccountLoans:
                     (lender_subject, provider_id, account_id) WHERE ended_at IS NULL""")
 
     async def allow(self, *, project_ref: str, lender_subject: str, provider_id: str, account_id: str,
-                    incarnation: str, rights: Any, expected_revision: int = 0) -> dict[str, Any]:
+                    incarnation: str, lender_term: str, rights: Any, expected_revision: int = 0,
+                    ) -> dict[str, Any]:
         """The lender's own yes: opens the record, or widens and sets the open one.
 
         ``expected_revision`` is the revision the lender saw, 0 when none was open. What they allowed before stays
@@ -118,6 +121,7 @@ class PostgresProjectAccountLoans:
         key = (_text(project_ref, "project_ref_invalid"), _text(lender_subject, "lender_invalid"),
                _text(provider_id, "provider_invalid"), _text(account_id, "account_invalid"))
         _text(incarnation, "account_connection_required")
+        _text(lender_term, "lender_term_required")
         if type(expected_revision) is not int or expected_revision < 0:
             raise ProjectAccountLoanError("project_account_revision_invalid")
         async with self._pool.acquire() as connection, connection.transaction():
@@ -131,16 +135,20 @@ class PostgresProjectAccountLoans:
             if row is None:
                 saved = await connection.fetchrow(
                     f"""INSERT INTO {self._table} (loan_id, project_ref, lender_subject, provider_id, account_id,
-                               incarnation, rights_allowed, rights, changed_by, application)
-                        VALUES ($1,$2,$3,$4,$5,$6,($7::text)::jsonb,($7::text)::jsonb,$3,$8) RETURNING *""",
-                    uuid.uuid4().hex, *key, incarnation, json.dumps(wanted), self._application)
+                               incarnation, rights_allowed, rights, changed_by, application,
+                               lender_term)
+                        VALUES ($1,$2,$3,$4,$5,$6,($7::text)::jsonb,($7::text)::jsonb,$3,$8,$9)
+                        RETURNING *""",
+                    uuid.uuid4().hex, *key, incarnation, json.dumps(wanted), self._application, lender_term)
             else:
                 allowed = sorted({*_rights(row["rights_allowed"]), *wanted})
                 saved = await connection.fetchrow(
                     f"""UPDATE {self._table} SET incarnation=$2, rights_allowed=($3::text)::jsonb,
-                               rights=($4::text)::jsonb, revision=revision+1, changed_at=NOW(), changed_by=$5
+                               rights=($4::text)::jsonb, revision=revision+1, changed_at=NOW(), changed_by=$5,
+                               lender_term=$6
                         WHERE loan_id=$1 RETURNING *""",
-                    row["loan_id"], incarnation, json.dumps(allowed), json.dumps(wanted), key[1])
+                    row["loan_id"], incarnation, json.dumps(allowed), json.dumps(wanted), key[1],
+                    lender_term)
         return _view(saved)
 
     async def set_rights(self, *, project_ref: str, loan_id: str, rights: Any, changed_by: str,
