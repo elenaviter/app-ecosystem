@@ -155,6 +155,11 @@ def test_the_project_is_told_before_the_account_counts(world, caplog):
     assert world.loans.rows == {} and "library.example" not in caplog.text
 
 
+def _as_delivered(data):
+    """What the other application gets to read: the platform puts its own ``request`` over a field of that name."""
+    return {**data, "request": None}["data"]
+
+
 def test_only_a_clear_yes_means_that_the_project_was_told():
     replies = []
 
@@ -163,7 +168,7 @@ def test_only_a_clear_yes_means_that_the_project_was_told():
 
     async def caller(*, data, operation, **_):
         assert operation == "project_account_allowed"
-        return replies[-1](data["request"])
+        return replies[-1](_as_delivered(data)["request"])
 
     ask = service.LenderQuestion(application="board@1-0", secret=secret, tenant="t", project="p", caller=caller)
     tell = lambda: asyncio.run(ask.tell(LIBRARY, "ana", [{"provider_id": "google", "name": "team", "rights": [READ]}]))
@@ -323,7 +328,7 @@ def test_the_signed_question_reaches_the_application_and_silence_raises():
 
     async def caller(*, data, **where):
         sent.append(where)
-        return {"ok": True, "admin": True, "term": "t1", "request": data["request"]}
+        return {"ok": True, "admin": True, "term": "t1", "request": _as_delivered(data)["request"]}
 
     ask = service.LenderQuestion(application="board@1-0", secret=secret, tenant="t", project="p", caller=caller)
     assert asyncio.run(ask(LIBRARY, "ana"))["term"] == "t1"
