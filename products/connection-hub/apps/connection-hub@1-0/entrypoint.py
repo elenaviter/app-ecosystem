@@ -4457,14 +4457,16 @@ def _project_of_listed(item: Mapping[str, Any]) -> str:
 async def _with_project_account_switches(entrypoint: Any, listing: Dict[str, Any]) -> None:
     """Each of the owner's agents in a project that may use accounts, with their choice about it.
 
-    Whoever has none there is shown nothing, also not at a new agent's approval: its project isn't known then.
+    A new agent's approval offers the choice to everybody while any project may use accounts: which project the agent
+    joins isn't known then, and what is taken away there has to be kept from the start. An earlier no to an agent that is
+    approved again is told also where its project uses no accounts now, so the page can't turn it into a yes.
     """
-    counts_for = _project_accounts_config(entrypoint).counts_for
+    config = _project_accounts_config(entrypoint)
+    if listing.get("ok") is not True or not config.anywhere or getattr(entrypoint, "pg_pool", None) is None:
+        return
     owner = str(listing.get("platform_user_id") or "").strip()
     items = [item for item in listing.get("items") or []
-             if item.get("grantor_subject") == owner and counts_for(_project_of_listed(item))]
-    if listing.get("ok") is not True or not items or getattr(entrypoint, "pg_pool", None) is None:
-        return
+             if item.get("grantor_subject") == owner and item.get("source") != "control"]
     switch = _project_account_switch(entrypoint)
     try:
         chosen = await switch.chosen_of(owner=owner, cards=[
@@ -4477,10 +4479,12 @@ async def _with_project_account_switches(entrypoint: Any, listing: Dict[str, Any
     listing["project_accounts"] = True
     listing["project_accounts_taken_out"] = taken_out
     for item in items:
-        if item.get("source") != "control":
+        said = chosen.get(item.get("access_id"))
+        if config.counts_for(_project_of_listed(item)):
             item["project_accounts_on"] = switched_on(
-                card_kind=str(item.get("card_kind") or ""), source=str(item.get("source") or ""),
-                chosen=chosen.get(item.get("access_id")))
+                card_kind=str(item.get("card_kind") or ""), source=str(item.get("source") or ""), chosen=said)
+        elif said is False:
+            item["project_accounts_no"] = True
 
 
 async def _delegated_access_listing(

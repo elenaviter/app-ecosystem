@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { moreAbout, questionFromLocation, rightsInWords, whatFollows } from '../src/features/projectAccounts/projectAccountWords.ts'
-import { projectAccountsOn, startsOn } from '../src/features/projectAccounts/cardSwitch.ts'
+import { projectAccountsOn, saidNoBefore, startsOn } from '../src/features/projectAccounts/cardSwitch.ts'
 
 const account = (...rights) => ({ provider_id: 'google', name: 'team@library.example', rights })
 
@@ -36,6 +36,16 @@ test('the page shows what the server says, and no switch where it says nothing',
   assert.equal(projectAccountsOn({ project_accounts_on: false }), false)
   assert.equal(projectAccountsOn({}), undefined)
   assert.equal(projectAccountsOn(undefined), undefined)
+})
+
+test('an approval starts with off after an earlier no, also where the project uses no accounts now', () => {
+  const agent = (more, client_id = 'a') => ({ client_id, ...more })
+  assert.equal(saidNoBefore([], 'a', false), false)
+  assert.equal(saidNoBefore([], 'a', true), true)
+  assert.equal(saidNoBefore([agent({ project_accounts_on: true })], 'a', true), false)
+  assert.equal(saidNoBefore([agent({ project_accounts_on: false })], 'a', false), true)
+  assert.equal(saidNoBefore([agent({ project_accounts_no: true })], 'a', false), true)
+  assert.equal(saidNoBefore([agent({ project_accounts_no: true }, 'b')], 'a', false), false)
 })
 
 test('a Card cut down to single acts starts with the switch off', () => {

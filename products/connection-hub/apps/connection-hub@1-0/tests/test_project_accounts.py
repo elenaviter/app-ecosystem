@@ -155,6 +155,11 @@ def test_the_project_is_told_before_the_account_counts(world, caplog):
     assert world.loans.rows == {} and "library.example" not in caplog.text
 
 
+def _as_delivered(data):
+    """What the other application gets to read: the platform puts its own ``request`` over a field of that name."""
+    return {**data, "request": None}["data"]
+
+
 def test_only_a_clear_yes_means_that_the_project_was_told():
     replies = []
 
@@ -163,7 +168,7 @@ def test_only_a_clear_yes_means_that_the_project_was_told():
 
     async def caller(*, data, operation, **_):
         assert operation == "project_account_allowed"
-        return replies[-1](data["request"])
+        return replies[-1](_as_delivered(data)["request"])
 
     ask = service.LenderQuestion(application="board@1-0", secret=secret, tenant="t", project="p", caller=caller)
     tell = lambda: asyncio.run(ask.tell(LIBRARY, "ana", [{"provider_id": "google", "name": "team", "rights": [READ]}]))
@@ -323,7 +328,7 @@ def test_the_signed_question_reaches_the_application_and_silence_raises():
 
     async def caller(*, data, **where):
         sent.append(where)
-        return {"ok": True, "admin": True, "term": "t1", "request": data["request"]}
+        return {"ok": True, "admin": True, "term": "t1", "request": _as_delivered(data)["request"]}
 
     ask = service.LenderQuestion(application="board@1-0", secret=secret, tenant="t", project="p", caller=caller)
     assert asyncio.run(ask(LIBRARY, "ana"))["term"] == "t1"
@@ -351,7 +356,7 @@ def test_the_list_of_cards_says_what_each_call_will_say(monkeypatch):
              card("the-limit", source="control"), card("of-ana", grantor_subject="ana")]
 
     async def chosen_of(*, owner, cards):
-        assert owner == "ben" and ("agent-present", "present", LIBRARY) in cards
+        assert owner == "ben" and (not cards or cards[0][:2] == ("agent-present", "present"))
         return {"taken-out": False}
 
     async def took_agents_out(*, owner):
@@ -365,7 +370,17 @@ def test_the_list_of_cards_says_what_each_call_will_say(monkeypatch):
     assert listing["project_accounts"] is True
     assert {item["access_id"]: item["project_accounts_on"] for item in cards if "project_accounts_on" in item} == {
         "present": True, "taken-out": False, "by-hand": False}
-    listed[:] = ["choir"]   # nobody with an agent only elsewhere is shown anything
+    # A project that isn't listed: no switch, but the choice at an approval, and an earlier no is told.
+    listed[:] = ["choir"]
+    listing = {"ok": True, "platform_user_id": "ben", "items": [card("present"), card("taken-out")]}
+    look = lambda: asyncio.run(_entrypoint._with_project_account_switches(SimpleNamespace(pg_pool=object()), listing))
+    look()
+    assert listing["project_accounts"] is True and not any("project_accounts_on" in item for item in listing["items"])
+    assert [item.get("project_accounts_no") for item in listing["items"]] == [None, True]
+    listing = {"ok": True, "platform_user_id": "ben", "items": []}   # somebody's first agent
+    look()
+    assert listing["project_accounts"] is True and listing["project_accounts_taken_out"] is False
+    listed.clear()   # no project at all: nothing is offered
     listing = {"ok": True, "platform_user_id": "ben", "items": [card("present")]}
-    asyncio.run(_entrypoint._with_project_account_switches(SimpleNamespace(pg_pool=object()), listing))
-    assert "project_accounts" not in listing and "project_accounts_on" not in listing["items"][0]
+    look()
+    assert "project_accounts" not in listing

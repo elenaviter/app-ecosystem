@@ -57,6 +57,11 @@ class ProjectAccountsConfig:
     projects: frozenset[str] = frozenset()   # the only projects this counts for, by their exact names; none without a list
     pages: bool = False   # a page of a project may show something from an account
 
+    @property
+    def anywhere(self) -> bool:
+        """Whether any project may use accounts here."""
+        return self.enabled and bool(self.projects)
+
     def counts_for(self, project_ref: str) -> bool:
         """Whether a project may use accounts here. Asked before a yes, for what is shown, and at each call.
 
@@ -148,8 +153,9 @@ class LenderQuestion:
         return {"secret": secret, "application": self._application, "tenant": self._tenant, "project": self._project}
 
     async def _send(self, operation: str, data: dict[str, Any]) -> Any:
+        # Wrapped in ``data``: the platform puts its own ``request`` over a field of that name beside it.
         return normalize_bundle_operation_result(operation, await self._caller(
-            bundle_id=self._application, operation=operation, data=data, route="public", http_method="POST"))
+            bundle_id=self._application, operation=operation, data={"data": data}, route="public", http_method="POST"))
 
 
 class ProjectAccounts:
