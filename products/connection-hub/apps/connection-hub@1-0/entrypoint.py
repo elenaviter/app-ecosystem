@@ -236,6 +236,7 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube
 )
 import connection_hub.delegated_to_kdcube.providers  # noqa: F401
 from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore, sign_state
+from connection_hub.delegated_to_kdcube.operations import NothingGranted
 from connection_hub.one_time_state import OneTimeStateError
 from connection_hub.delegated_to_kdcube.refresh_lock import RedisRefreshLock
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
@@ -2934,6 +2935,7 @@ def _delegated_to_kdcube_html_done(
     body: str,
     link: str = "",
     notify: Mapping[str, Any] | None = None,
+    stays_open: bool = False,
 ) -> HTMLResponse:
     safe_title = html.escape(str(title or ""))
     safe_body = html.escape(str(body or ""))
@@ -2946,13 +2948,14 @@ def _delegated_to_kdcube_html_done(
         # plan/account cards already reflect the approval. Closing is
         # best-effort — browsers may refuse for a tab with history.
         payload = json.dumps(dict(notify))
+        closing = "" if stays_open else "setTimeout(function(){try{window.close()}catch(e){}},1200);"
         notify_html = (
             "<script>"
             "try{"
             f"new BroadcastChannel({json.dumps(DELEGATED_TO_KDCUBE_BROADCAST_CHANNEL)})"
             f".postMessage({payload});"
             "}catch(e){}"
-            "setTimeout(function(){try{window.close()}catch(e){}},1200);"
+            f"{closing}"
             "</script>"
         )
     content = (
@@ -10190,15 +10193,26 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 origin=origin,
                 candidate=str(result.get("return_hint") or ""),
             )
+            left_out = [str(item) for item in result.get("left_out") or ()]
             return _delegated_to_kdcube_html_done(
                 title="Connection complete",
-                body=f"Connected {label}. You can close this tab and return to KDCube.",
+                body=(f"Connected {label}, without: {', '.join(left_out)}. To add it, connect the account again and "
+                      f"allow it at {result.get('provider_label')}." if left_out
+                      else f"Connected {label}. You can close this tab and return to KDCube."),
+                stays_open=bool(left_out),
                 link=return_link or origin,
                 notify={
                     "type": "delegated_to_kdcube.account.connected",
                     "account_id": str(account.get("account_id") or ""),
                     "provider_id": str(account.get("provider_id") or ""),
                 },
+            )
+        except NothingGranted as exc:
+            return _delegated_to_kdcube_html_done(
+                title="Nothing was connected",
+                body=(f"Not allowed at {exc.provider_label}: {', '.join(exc.left_out)}. To connect the account, start "
+                      "again and allow it there."),
+                link=_request_origin(request),
             )
         except OneTimeStateUnavailable as exc:
             return _delegated_to_kdcube_html_done(

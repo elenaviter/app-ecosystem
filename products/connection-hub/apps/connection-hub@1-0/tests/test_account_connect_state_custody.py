@@ -312,6 +312,33 @@ async def test_a_state_expiring_during_the_exchange_is_classified_from_the_verif
 
 
 @pytest.mark.asyncio
+async def test_the_page_names_what_was_not_allowed_and_stays_open(routes, monkeypatch):
+    from connection_hub.delegated_to_kdcube.operations import NothingGranted
+
+    module, entrypoint, _redis = routes
+    body = await _callback(module, entrypoint, (await _start(module, entrypoint))["state"])
+    assert "You can close this tab" in body and "window.close()" in body
+
+    class _Partly(_Operations):
+        async def complete_oauth(self, **kwargs):
+            return {**await super().complete_oauth(**kwargs), "provider_label": "Google", "left_out": ["Read <Docs>"]}
+
+    class _Nothing(_Operations):
+        async def complete_oauth(self, **kwargs):
+            raise NothingGranted("Google", ["Read <Docs>"])
+
+    monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _Partly())
+    body = await _callback(module, entrypoint, (await _start(module, entrypoint))["state"])
+    assert "Connected acc-1, without: Read &lt;Docs&gt;. To add it, connect the account again and allow it at Google." in body
+    assert "delegated_to_kdcube.account.connected" in body and "window.close()" not in body
+
+    monkeypatch.setattr(module, "_delegated_to_kdcube_operations", lambda _entrypoint, _user: _Nothing())
+    body = await _callback(module, entrypoint, (await _start(module, entrypoint))["state"])
+    assert "Nothing was connected" in body and "Not allowed at Google: Read &lt;Docs&gt;." in body
+    assert "account.connected" not in body
+
+
+@pytest.mark.asyncio
 async def test_unexpected_callback_failures_log_only_code_type_and_incident(routes, monkeypatch, caplog):
     import logging
 

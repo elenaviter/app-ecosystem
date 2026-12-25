@@ -52,6 +52,10 @@ class GoogleOAuthAdapter(DelegatedToKdcubeAdapter):
             if not (scope.endswith(suffix) and scope[: -len(suffix)] in present)
         ]
 
+    def scope_granted(self, wanted: str, granted: set) -> bool:
+        # The read-only one of a pair isn't requested beside the other, see above.
+        return wanted in granted or wanted.removesuffix(".readonly") in granted
+
     async def fetch_profile(self, *, access_token: str, token: dict | None = None) -> dict:
         del token
         try:
