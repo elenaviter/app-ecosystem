@@ -29,6 +29,8 @@ RESOURCE = "connection-hub:project-accounts"
 REVISION = "1"
 LIST = "list_project_accounts"
 CALL_SECONDS = 25.0   # for one whole call
+#: A project that never allowed an account has no such right yet: for an agent that asks for the list that is "none", not a no.
+NONE_YET = "project_does_not_allow_this"
 
 _SAY = {
     "project_account_choose": "The project has several accounts for this. Name one of them.",
@@ -150,7 +152,13 @@ class ProjectAccountTools:
         """Only this Card's own project's records: service, address and rights. Nothing else of the person's."""
         found: dict[str, tuple[dict[str, Any], list[str]]] = {}
         for tool in tools:
-            for loan in await self._door.choices(**who, right=tool.right):
+            try:
+                loans = await self._door.choices(**who, right=tool.right)
+            except ProjectAccountRefused as exc:
+                if exc.reason != NONE_YET:
+                    raise
+                continue
+            for loan in loans:
                 if loan["provider_id"] == tool.provider_id:
                     found.setdefault(loan["loan_id"], (loan, []))[1].append(tool.right)
         shown = []

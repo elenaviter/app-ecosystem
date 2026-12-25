@@ -47,6 +47,7 @@ class World:
         self.rows, self.keys, self.marked, self.asked = [], [KEY, SECOND_KEY], [], []
         self.google = lambda request: google_says("Open on Sundays")
         self.seconds, self.listed = 25.0, {"library"}
+        self.allows = (READ,)   # the rights the project itself has
         self.claims, self.claim_of = [], lambda _provider, right: right
 
     @staticmethod
@@ -73,7 +74,7 @@ class World:
     async def composition(self, access_id, client_id):
         caller = SimpleNamespace(card_kind=CARD_KIND_AUTOMATION, source=self.card.source, grantor_subject="owner-1", client_id=client_id, resource_grants={},
                                  access_id=access_id, control_card=self.card.control_card)
-        control = SimpleNamespace(resource_grants={"door": (READ,)}, composition_mode="and", properties={})
+        control = SimpleNamespace(resource_grants={"door": self.allows}, composition_mode="and", properties={})
         return SimpleNamespace(caller_card=caller, control_card=control)
 
     async def chosen(self, card):
@@ -177,6 +178,16 @@ def test_with_several_accounts_none_is_guessed(world):
     assert world.reads(account=f"pa_{B}")["ok"] is True
     world.loans.clear()
     assert world.reads()["reason"] == "project_account_none"
+
+
+def test_a_project_that_never_allowed_an_account_has_an_empty_list_and_reads_nothing(world):
+    world.allows = ()
+    world.loans.clear()
+    assert asyncio.run(world.call("list_project_accounts")) == {"ok": True, "accounts": []}
+    assert world.reads()["reason"] == "project_account_none"
+    world.loans[A] = world.loan(A, "acc-1")   # the project took the right back: neither listed nor read
+    assert asyncio.run(world.call("list_project_accounts"))["accounts"] == []
+    assert world.reads(account=f"pa_{A}")["reason"] == "project_does_not_allow_this" and not world.asked
 
 
 def test_listed_then_switched_off_the_call_is_refused(world):
