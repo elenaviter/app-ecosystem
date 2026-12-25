@@ -1868,6 +1868,7 @@ bundles:
                   - "sheets:read"
                   - "sheets:write"
                   - "docs:read"
+                  - "docs:open"
                   - "docs:write"
                   - "docs:comment"
               claims:
@@ -1915,6 +1916,16 @@ bundles:
                   - "profile"
                   - "https://www.googleapis.com/auth/documents.readonly"
                   - "https://www.googleapis.com/auth/drive.readonly"
+                # Enough for a project's account (project_accounts): one document
+                # by its link or id. It lists, searches and exports nothing.
+                docs:open:
+                  label: "Read Google documents by their link"
+                  description: "Read the text of a document whose link or id is known. Nothing else in Google Drive."
+                  provider_scopes:
+                  - "openid"
+                  - "email"
+                  - "profile"
+                  - "https://www.googleapis.com/auth/documents.readonly"
                 docs:write:
                   label: "Edit Google Docs"
                   description: "Create, copy, edit, embed images into, and import Google documents."

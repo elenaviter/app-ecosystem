@@ -34,6 +34,19 @@ KEEP_DAYS = 30
 SYSTEM = "connection-hub"
 
 
+#: One of our rights that a provider can give more narrowly than the catalog's right of the same name, where the catalog
+#: has the narrow one. ``docs:read`` at Google also opens every file of the person's Drive; for one document by its link
+#: the documents are enough.
+NARROW = {("google", "docs:read"): "docs:open"}
+#: Who connected with the wide right before needn't connect again: it holds the narrow one.
+_WIDE = {"docs:open": "docs:read"}
+
+
+def claim_held(account: Any, claim: str) -> str:
+    """The right this account opens for ``claim``: itself, or the wide one that holds it; "" when it has neither."""
+    return next((held for held in (claim, _WIDE.get(claim)) if held and account.allows(held)), "")
+
+
 class ProjectAccountRefused(Exception):
     """The call is refused. ``retryable`` when an answer was missing, not when it was no."""
 
@@ -183,7 +196,7 @@ class ProjectAccountDoor:
         loan = await _answer(self._loans.read(project_ref=project_ref, loan_id=loan_id), "project_account_unavailable")
         if loan is None:   # also a record of another project: the caller learns nothing about it
             raise ProjectAccountRefused("project_account_loan_not_found")
-        right, refusal = await self._decide(found, loan, provider_id=provider_id, claim=claim)
+        right, refusal, held = await self._decide(found, loan, provider_id=provider_id, claim=claim)
         # Written first. A call nobody could look up later is not made.
         await _answer(self._trace.write(
             loan=loan, access_id=access_id, client_id=client_id, right=right or claim, operation=operation,
@@ -191,7 +204,7 @@ class ProjectAccountDoor:
         if refusal is not None:
             raise refusal
         return ProjectAccountUse(loan_id=loan_id, project_ref=project_ref, lender_subject=loan["lender_subject"],
-                                 provider_id=loan["provider_id"], account_id=loan["account_id"], claim=claim)
+                                 provider_id=loan["provider_id"], account_id=loan["account_id"], claim=held)
 
     async def choices(self, *, access_id: str, client_id: str, right: str) -> list[dict[str, Any]]:
         """The project's records this agent could name for this right now. It opens none of them: ``use`` decides."""
@@ -258,8 +271,8 @@ class ProjectAccountDoor:
             raise ProjectAccountRefused("project_account_asks_each_time")
 
     async def _decide(self, found: Any, loan: Mapping[str, Any], *, provider_id: str, claim: str,
-                      ) -> tuple[str, ProjectAccountRefused | None]:
-        right = ""
+                      ) -> tuple[str, ProjectAccountRefused | None, str]:
+        right = held = ""
         try:
             if loan["ended_at"] is not None:
                 raise ProjectAccountRefused("project_account_loan_ended")
@@ -272,10 +285,10 @@ class ProjectAccountDoor:
                                             else "project_account_right_not_given")
             await self._agent_may(found, right)
             await self._lender_still_may(loan, str(found.caller_card.grantor_subject or ""))
-            await self._account_still_there(loan, claim)
+            held = await self._account_still_there(loan, claim)
         except ProjectAccountRefused as refusal:
-            return right, refusal
-        return right, None
+            return right, refusal, ""
+        return right, None, held
 
     def _right_for(self, loan: Mapping[str, Any], claim: str) -> str:
         """Our right behind the provider's: one the record has now, else one its lender allowed, else none."""
@@ -298,7 +311,7 @@ class ProjectAccountDoor:
         if role.paused_until:   # it rests and works again by itself
             raise ProjectAccountRefused("project_account_paused", paused_until=role.paused_until)
 
-    async def _account_still_there(self, loan: Mapping[str, Any], claim: str) -> None:
+    async def _account_still_there(self, loan: Mapping[str, Any], claim: str) -> str:
         account = await _answer(self._account(loan["lender_subject"], loan["provider_id"], loan["account_id"]),
                                 "project_account_unavailable")
         if account is None:   # also what a store that is away for a moment answers; a disconnect ends the use itself
@@ -308,8 +321,10 @@ class ProjectAccountDoor:
             raise ProjectAccountRefused("project_account_loan_ended")
         if not account.connected:
             raise ProjectAccountRefused("lender_must_sign_in_again")
-        if not account.allows(claim):
+        held = claim_held(account, claim)
+        if not held:
             raise ProjectAccountRefused("lender_must_allow_at_the_provider")
+        return held
 
     async def _end(self, loan: Mapping[str, Any], reason: str) -> None:
         await _answer(self._loans.end(project_ref=loan["project_ref"], loan_id=loan["loan_id"], ended_by=SYSTEM,
@@ -328,6 +343,6 @@ async def _answer(asked: Awaitable[Any], reason: str) -> Any:
 
 
 __all__ = [
-    "KEEP_DAYS", "LenderRole", "PostgresProjectAccountTrace", "ProjectAccountDoor",
-    "ProjectAccountRefused", "ProjectAccountUse", "project_of", "same_account", "switched_on",
+    "KEEP_DAYS", "LenderRole", "NARROW", "PostgresProjectAccountTrace", "ProjectAccountDoor",
+    "ProjectAccountRefused", "ProjectAccountUse", "claim_held", "project_of", "same_account", "switched_on",
 ]
