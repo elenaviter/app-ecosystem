@@ -143,8 +143,9 @@ class LenderQuestion:
         return {"secret": secret, "application": self._application, "tenant": self._tenant, "project": self._project}
 
     async def _send(self, operation: str, data: dict[str, Any]) -> Any:
+        # Wrapped in ``data``: the platform puts its own ``request`` over a field of that name beside it.
         return normalize_bundle_operation_result(operation, await self._caller(
-            bundle_id=self._application, operation=operation, data=data, route="public", http_method="POST"))
+            bundle_id=self._application, operation=operation, data={"data": data}, route="public", http_method="POST"))
 
 
 class ProjectAccounts:
