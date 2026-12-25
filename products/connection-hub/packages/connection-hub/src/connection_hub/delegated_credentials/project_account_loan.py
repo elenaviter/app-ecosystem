@@ -3,8 +3,8 @@
 
 """One person's connected account that a project may use: the record of it.
 
-The account stays its person's own. A record names the project (as its application names it), the lender, the account
-with its present connection, and two sets of rights: ``rights_allowed`` is what the lender said yes to, ``rights`` is
+The account stays its person's own. A record names the application and its project, the lender, the account with its
+present connection, and two sets of rights: ``rights_allowed`` is what the lender said yes to, ``rights`` is
 what counts now and is never more. It holds no key and no address. A record that ended never opens again; the same
 account chosen once more gets a new record.
 
@@ -36,8 +36,9 @@ END_ROLE = "lender_no_longer_admin"
 END_PROJECT = "project_deleted"
 END_REASONS = frozenset({END_LENDER, END_ADMIN, END_ACCOUNT, END_ROLE, END_PROJECT})
 
-_COLUMNS = ("loan_id", "project_ref", "lender_subject", "provider_id", "account_id", "incarnation", "rights_allowed",
-            "rights", "revision", "opened_at", "changed_at", "changed_by", "ended_at", "ended_by", "end_reason")
+_COLUMNS = ("loan_id", "application", "project_ref", "lender_subject", "provider_id", "account_id", "incarnation", 
+            "rights_allowed", "rights", "revision", "opened_at", "changed_at", "changed_by", "ended_at", "ended_by",
+            "end_reason")
 
 
 class ProjectAccountLoanError(ValueError):
@@ -76,10 +77,11 @@ def _text(value: Any, reason: str) -> str:
 
 
 class PostgresProjectAccountLoans:
-    """The records of one deployment. At most one is open for a project and an account of a lender."""
+    """The records of one application's projects. At most one is open for a project and an account of a lender."""
 
-    def __init__(self, *, pool: Any, tenant: str, project: str) -> None:
+    def __init__(self, *, pool: Any, tenant: str, project: str, application: str) -> None:
         self._pool = pool
+        self._application = _text(application, "application_invalid")
         self._schema = schema_for_scope(tenant=tenant, project=project)
         self._table = f"{self._schema}.connection_hub_project_account_loan"
 
@@ -89,7 +91,7 @@ class PostgresProjectAccountLoans:
             await connection.execute(f"CREATE SCHEMA IF NOT EXISTS {self._schema}")
             await connection.execute(f"""
                 CREATE TABLE IF NOT EXISTS {self._table} (
-                    loan_id TEXT PRIMARY KEY, project_ref TEXT NOT NULL, lender_subject TEXT NOT NULL,
+                    loan_id TEXT PRIMARY KEY, application TEXT NOT NULL, project_ref TEXT NOT NULL, lender_subject TEXT NOT NULL,
                     provider_id TEXT NOT NULL, account_id TEXT NOT NULL, incarnation TEXT NOT NULL,
                     rights_allowed JSONB NOT NULL, rights JSONB NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
                     opened_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), changed_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -98,7 +100,7 @@ class PostgresProjectAccountLoans:
             """)
             await connection.execute(f"""
                 CREATE UNIQUE INDEX IF NOT EXISTS connection_hub_project_account_loan_open ON {self._table}
-                    (project_ref, lender_subject, provider_id, account_id) WHERE ended_at IS NULL""")
+                    (application, project_ref, lender_subject, provider_id, account_id) WHERE ended_at IS NULL""")
             await connection.execute(f"""
                 CREATE INDEX IF NOT EXISTS connection_hub_project_account_loan_lender ON {self._table}
                     (lender_subject, provider_id, account_id) WHERE ended_at IS NULL""")
@@ -120,18 +122,18 @@ class PostgresProjectAccountLoans:
             raise ProjectAccountLoanError("project_account_revision_invalid")
         async with self._pool.acquire() as connection, connection.transaction():
             await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                                     json.dumps([self._table, *key], separators=(",", ":")))
+                                     json.dumps([self._table, self._application, *key], separators=(",", ":")))
             row = await connection.fetchrow(
                 f"""SELECT * FROM {self._table} WHERE project_ref=$1 AND lender_subject=$2 AND provider_id=$3
-                        AND account_id=$4 AND ended_at IS NULL FOR UPDATE""", *key)
+                        AND account_id=$4 AND application=$5 AND ended_at IS NULL FOR UPDATE""", *key, self._application)
             if expected_revision != (row["revision"] if row else 0):
                 raise ProjectAccountLoanError("project_account_revision_conflict")
             if row is None:
                 saved = await connection.fetchrow(
                     f"""INSERT INTO {self._table} (loan_id, project_ref, lender_subject, provider_id, account_id,
-                               incarnation, rights_allowed, rights, changed_by)
-                        VALUES ($1,$2,$3,$4,$5,$6,($7::text)::jsonb,($7::text)::jsonb,$3) RETURNING *""",
-                    uuid.uuid4().hex, *key, incarnation, json.dumps(wanted))
+                               incarnation, rights_allowed, rights, changed_by, application)
+                        VALUES ($1,$2,$3,$4,$5,$6,($7::text)::jsonb,($7::text)::jsonb,$3,$8) RETURNING *""",
+                    uuid.uuid4().hex, *key, incarnation, json.dumps(wanted), self._application)
             else:
                 allowed = sorted({*_rights(row["rights_allowed"]), *wanted})
                 saved = await connection.fetchrow(
@@ -166,26 +168,27 @@ class PostgresProjectAccountLoans:
         async with self._pool.acquire() as connection, connection.transaction():
             await connection.execute(
                 f"""UPDATE {self._table} SET ended_at=NOW(), ended_by=$3, end_reason=$4, revision=revision+1
-                    WHERE project_ref=$1 AND loan_id=$2 AND ended_at IS NULL""", project_ref, loan_id, ended_by, reason)
-            row = await connection.fetchrow(
-                f"SELECT * FROM {self._table} WHERE project_ref=$1 AND loan_id=$2", project_ref, loan_id)
+                    WHERE project_ref=$1 AND loan_id=$2 AND application=$5 AND ended_at IS NULL""",
+                project_ref, loan_id, ended_by, reason, self._application)
+            row = await self._row(connection, project_ref, loan_id)
         if row is None:
             raise ProjectAccountLoanError("project_account_loan_not_found")
         return _view(row)
 
     async def end_account(self, *, lender_subject: str, provider_id: str, account_id: str, ended_by: str,
                           connection: Any = None) -> int:
-        """The account was disconnected: its records in every project end. With ``connection`` in that transaction."""
+        """The account was disconnected: its records end in every project of every application. With ``connection`` in that transaction."""
         return await self._end_many("lender_subject=$1 AND provider_id=$2 AND account_id=$3",
                                     (lender_subject, provider_id, account_id), ended_by, END_ACCOUNT, connection)
 
     async def end_lender(self, *, project_ref: str, lender_subject: str, ended_by: str) -> int:
         """The lender left the project or is no longer its owner or admin."""
-        return await self._end_many("project_ref=$1 AND lender_subject=$2", (project_ref, lender_subject), ended_by,
-                                    END_ROLE)
+        return await self._end_many("application=$1 AND project_ref=$2 AND lender_subject=$3",
+                                    (self._application, project_ref, lender_subject), ended_by, END_ROLE)
 
     async def end_project(self, *, project_ref: str, ended_by: str) -> int:
-        return await self._end_many("project_ref=$1", (project_ref,), ended_by, END_PROJECT)
+        return await self._end_many("application=$1 AND project_ref=$2", (self._application, project_ref), ended_by,
+                                    END_PROJECT)
 
     async def _end_many(self, where: str, values: tuple[str, ...], ended_by: str, reason: str,
                         connection: Any = None) -> int:
@@ -201,26 +204,29 @@ class PostgresProjectAccountLoans:
     async def read(self, *, project_ref: str, loan_id: str) -> dict[str, Any] | None:
         """One record of exactly this project, open or ended. Another project's is not found."""
         async with self._pool.acquire() as connection:
-            row = await connection.fetchrow(
-                f"SELECT * FROM {self._table} WHERE project_ref=$1 AND loan_id=$2", project_ref, loan_id)
+            row = await self._row(connection, project_ref, loan_id)
         return _view(row) if row is not None else None
 
     async def open_in_project(self, project_ref: str) -> list[dict[str, Any]]:
-        return await self._open("project_ref=$1", project_ref)
+        return await self._open("application=$1 AND project_ref=$2", self._application, project_ref)
 
     async def open_of_lender(self, lender_subject: str) -> list[dict[str, Any]]:
         """Every project that may use an account of this person, for their own list of accounts."""
         return await self._open("lender_subject=$1", lender_subject)
 
-    async def _open(self, where: str, value: str) -> list[dict[str, Any]]:
+    async def _open(self, where: str, *values: str) -> list[dict[str, Any]]:
         async with self._pool.acquire() as connection:
             rows = await connection.fetch(
-                f"SELECT * FROM {self._table} WHERE {where} AND ended_at IS NULL ORDER BY opened_at, loan_id", value)
+                f"SELECT * FROM {self._table} WHERE {where} AND ended_at IS NULL ORDER BY opened_at, loan_id", *values)
         return [_view(row) for row in rows]
 
+    async def _row(self, connection: Any, project_ref: str, loan_id: str, lock: str = "") -> Any:
+        return await connection.fetchrow(
+            f"SELECT * FROM {self._table} WHERE project_ref=$1 AND loan_id=$2 AND application=$3 {lock}",
+            project_ref, loan_id, self._application)
+
     async def _open_row(self, connection: Any, project_ref: str, loan_id: str) -> Any:
-        row = await connection.fetchrow(
-            f"SELECT * FROM {self._table} WHERE project_ref=$1 AND loan_id=$2 FOR UPDATE", project_ref, loan_id)
+        row = await self._row(connection, project_ref, loan_id, "FOR UPDATE")
         if row is None:
             raise ProjectAccountLoanError("project_account_loan_not_found")
         if row["ended_at"] is not None:

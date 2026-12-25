@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import os
 import uuid
 
@@ -10,6 +11,7 @@ from connection_hub.delegated_credentials.project_account_loan import (
     END_ADMIN, END_LENDER, PostgresProjectAccountLoans, ProjectAccountLoanError, call_name, covers, loan_id_of,
     normalized_rights,
 )
+from connection_hub.delegated_credentials.project_account_use import KEEP_DAYS, PostgresProjectAccountTrace
 
 LIBRARY, CHOIR = "project:library", "project:choir"
 READ, EDIT, SEND = "docs:read", "docs:write", "mail:send"
@@ -57,7 +59,8 @@ def run():
     def go(test):
         async def body():
             pool = await asyncpg.create_pool(dsn, min_size=1, max_size=8)
-            loans = PostgresProjectAccountLoans(pool=pool, tenant="t" + uuid.uuid4().hex[:10], project="p")
+            loans = PostgresProjectAccountLoans(pool=pool, tenant="t" + uuid.uuid4().hex[:10], project="p",
+                                                application="board")
             try:
                 await asyncio.gather(loans.ensure_schema(), loans.ensure_schema())
                 await test(loans)
@@ -108,6 +111,10 @@ def test_a_record_belongs_to_its_project_alone(run):
         other = {"project_ref": CHOIR, "loan_id": loan["loan_id"]}
         assert await loans.read(**other) is None
         await refuses("project_account_loan_not_found", loans.end(ended_by="eva", reason=END_ADMIN, **other))
+        shop = copy.copy(loans)   # another application may name a project of its own the same
+        shop._application = "shop"
+        assert await shop.read(project_ref=LIBRARY, loan_id=loan["loan_id"]) is None
+        assert await shop.open_in_project(LIBRARY) == [] and await shop.end_project(project_ref=LIBRARY, ended_by="x") == 0
         await refuses("project_account_loan_not_found",
                       loans.set_rights(rights=[], changed_by="eva", expected_revision=1, **other))
         assert covers(await loans.read(project_ref=LIBRARY, loan_id=loan["loan_id"]), [READ])
@@ -155,4 +162,25 @@ def test_an_end_that_rolls_back_with_its_disconnect_leaves_the_record_open(run):
                                            ended_by="ana", connection=connection) == 1
             await transaction.rollback()
         assert len(await loans.open_in_project(LIBRARY)) == 1
+    run(body)
+
+
+def test_the_trace_names_agent_right_and_refusal_and_is_dropped_after_its_time(run):
+    async def body(loans):
+        trace = PostgresProjectAccountTrace(pool=loans._pool, tenant="x", project="p")
+        trace._schema, trace._table = loans._schema, f"{loans._schema}.connection_hub_project_account_use"
+        await asyncio.gather(trace.ensure_schema(), trace.ensure_schema())
+        loan = await loans.allow(project_ref=LIBRARY, rights=[READ], **ACCOUNT)
+        for refused_with in ("", "lender_must_allow"):
+            await trace.write(loan=loan, access_id="card", client_id="agent", right=READ, operation="object.get",
+                              refused=refused_with)
+        rows = await trace.read(project_ref=LIBRARY, loan_id=loan["loan_id"])
+        assert {(row["client_id"], row["right_name"], row["refused"]) for row in rows} == {
+            ("agent", READ, ""), ("agent", READ, "lender_must_allow")}
+        assert await trace.read(project_ref=CHOIR, loan_id=loan["loan_id"]) == []
+        async with loans._pool.acquire() as connection:
+            await connection.execute(
+                f"UPDATE {trace._table} SET at = NOW() - make_interval(days => $1) WHERE refused <> ''", KEEP_DAYS + 1)
+        assert await trace.prune() == 1
+        assert len(await trace.read(project_ref=LIBRARY, loan_id=loan["loan_id"])) == 1
     run(body)

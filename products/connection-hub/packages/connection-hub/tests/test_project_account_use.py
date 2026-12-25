@@ -1,0 +1,201 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+
+import pytest
+
+from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT, CARD_KIND_AUTOMATION, ControlCardBinding
+from connection_hub.delegated_credentials.project_account_loan import call_name
+from connection_hub.delegated_credentials.project_account_use import (
+    LenderRole, ProjectAccountDoor, ProjectAccountRefused, project_of, same_account, switched_on,
+)
+from connection_hub.delegated_to_kdcube.models import ConnectedAccount
+
+OPENED = datetime(2026, 1, 10, tzinfo=timezone.utc)
+A, B = "a" * 32, "b" * 32
+READ, EDIT = "docs:read", "docs:write"
+DOOR = "*/public/mcp/services*"
+
+
+def account(**changes):
+    return replace(ConnectedAccount(account_id="acc-1", provider_id="google", external_subject="10042",
+                                    email="team@library.example", claims=(READ, EDIT), credential_id="key-1",
+                                    incarnation="first"), **changes)
+
+
+class World:
+    """Ana lets the library use two accounts, A for reading and B for writing. Ben's agent calls."""
+
+    def __init__(self):
+        self.loans = {one: {"loan_id": one, "project_ref": "library", "lender_subject": "ana", "provider_id": "google",
+                            "account_id": number, "incarnation": "first", "rights": (right,), "rights_allowed": (right,),
+                            "opened_at": OPENED, "ended_at": None, "end_reason": None}
+                      for one, number, right in ((A, "acc-1", READ), (B, "acc-2", EDIT))}
+        self.accounts = {"acc-1": account(), "acc-2": account(account_id="acc-2")}
+        self.role = LenderRole(True, OPENED - timedelta(days=1))
+        self.card = self.card_of("library")
+        self.control = SimpleNamespace(resource_grants={DOOR: (READ, EDIT)})
+        self.asks = False
+        self.rows, self.broken = [], set()
+
+    @staticmethod
+    def card_of(project, *, kind="application", card_kind=CARD_KIND_AGENT, properties=()):
+        return SimpleNamespace(card_kind=card_kind, properties=dict(properties),
+                               control_card=ControlCardBinding(control_id="c", issuer_ref=project, issuer_kind=kind))
+
+    def answers(self, name):
+        if name in self.broken:
+            raise RuntimeError("team@library.example secret-key")
+
+    async def read(self, *, project_ref, loan_id):
+        self.answers("loans")
+        loan = self.loans.get(loan_id)
+        return dict(loan) if loan and loan["project_ref"] == project_ref else None
+
+    async def end(self, *, project_ref, loan_id, ended_by, reason):
+        self.answers("end")
+        self.loans[loan_id].update(ended_at="now", end_reason=reason)
+
+    async def write(self, *, loan, refused="", **row):
+        self.answers("trace")
+        self.rows.append((loan["loan_id"], row["right"], refused))
+
+    async def composition(self, access_id, client_id):
+        self.answers("card")
+        return self.card and SimpleNamespace(caller_card=self.card, control_card=self.control)
+
+    async def lender_role(self, project_ref, subject):
+        self.answers("role")
+        assert (project_ref, subject) == ("library", "ana")
+        return self.role
+
+    async def account(self, subject, provider_id, account_id):
+        self.answers("account")
+        assert subject == "ana"   # never the agent's owner
+        return self.accounts.get(account_id)
+
+    def use(self, loan=A, claim=READ, **changes):
+        door = ProjectAccountDoor(loans=self, trace=self, composition=self.composition, lender_role=self.lender_role,
+                                  account=self.account, claim_of=lambda provider, right: right,
+                                  asks_each_time=lambda found, right: self.asks)
+        call = {"access_id": "card-ben", "client_id": "agent-ben", "account_id": call_name(loan),
+                "provider_id": "google", "claim": claim, "operation": "object.get", **changes}
+        return asyncio.run(door.use(**call))
+
+    def refuses(self, reason, retryable=False, **call):
+        with pytest.raises(ProjectAccountRefused) as caught:
+            self.use(**call)
+        assert (caught.value.reason, caught.value.retryable) == (reason, retryable)
+        assert "library.example" not in str(caught.value) and "secret" not in str(caught.value)
+
+
+@pytest.fixture
+def world():
+    return World()
+
+
+def test_an_agent_of_another_person_reads_through_the_lenders_account(world):
+    used = world.use()
+    assert (used.lender_subject, used.account_id, used.claim) == ("ana", "acc-1", READ)
+    assert world.rows == [(A, READ, "")]
+
+
+def test_one_account_for_reading_and_one_for_writing(world):
+    assert world.use(B, EDIT).account_id == "acc-2"
+    world.refuses("lender_must_allow", loan=A, claim=EDIT)
+    world.loans[A]["rights_allowed"] = (READ, EDIT)
+    world.refuses("project_account_right_not_given", loan=A, claim=EDIT)
+    world.refuses("lender_must_allow", loan=A, claim="docs:delete")
+
+
+def test_the_card_of_another_project_opens_nothing_and_learns_nothing(world):
+    world.card = world.card_of("choir")
+    world.refuses("project_account_loan_not_found")
+    assert world.rows == []
+    world.card = world.card_of("library", kind="agent")
+    world.refuses("agent_card_has_no_project")
+    world.card.control_card = None
+    world.refuses("agent_card_has_no_project")
+    world.card = None
+    world.refuses("agent_card_not_valid")
+
+
+def test_a_call_without_an_agent_or_a_record_is_refused(world):
+    for call in ({"access_id": ""}, {"client_id": ""}):
+        world.refuses("project_account_needs_an_agent", **call)
+    for name in ("", "acc-1", "pa_x"):
+        world.refuses("project_account_loan_invalid", account_id=name)
+    world.refuses("project_account_of_another_service", provider_id="slack")
+
+
+def test_the_owner_switches_it_off_for_their_agent(world):
+    world.card = world.card_of("library", properties={"project_accounts": "off"})
+    world.refuses("project_accounts_off_for_this_agent")
+    assert not switched_on(world.card_of("library", card_kind=CARD_KIND_AUTOMATION))
+    assert switched_on(world.card_of("library", card_kind=CARD_KIND_AUTOMATION, properties={"project_accounts": "on"}))
+    assert not switched_on(world.card_of("library", properties={"project_accounts": "yes"}))
+    assert project_of(SimpleNamespace()) == ""
+
+
+def test_the_project_stays_the_upper_limit_and_a_question_for_each_call_refuses(world):
+    world.asks = True
+    world.refuses("project_account_asks_each_time")
+    world.control.resource_grants = {DOOR: ("services:use",)}
+    world.refuses("project_does_not_allow_this")
+
+
+def test_a_lender_who_is_no_longer_admin_ends_it_and_it_does_not_come_back(world):
+    world.role = LenderRole(False)
+    world.refuses("lender_no_longer_admin")
+    world.role = LenderRole(True, OPENED - timedelta(days=1))
+    world.refuses("project_account_loan_ended")
+
+
+def test_admin_again_with_no_call_in_between_does_not_revive_it(world):
+    world.role = LenderRole(True, OPENED + timedelta(days=3))
+    world.refuses("lender_no_longer_admin")
+    assert world.loans[A]["end_reason"] == "lender_no_longer_admin"
+
+
+def test_no_answer_is_a_no_and_ends_nothing(world, caplog):
+    caplog.set_level(logging.DEBUG)
+    for broken, reason in (("card", "agent_card_unavailable"), ("loans", "project_account_unavailable"),
+                           ("role", "lender_role_unavailable"), ("account", "project_account_unavailable"),
+                           ("trace", "project_account_trace_unavailable")):
+        world.broken = {broken}
+        world.refuses(reason, retryable=True)
+    world.broken, world.role = set(), LenderRole(True)
+    world.refuses("lender_role_unavailable", retryable=True)
+    assert world.loans[A]["ended_at"] is None
+    assert "library.example" not in caplog.text and "secret-key" not in caplog.text
+
+
+def test_the_account_must_be_the_one_that_was_chosen(world):
+    world.accounts["acc-1"] = account(status="reconnect_required")
+    world.refuses("lender_must_sign_in_again")
+    world.accounts["acc-1"] = account(claims=())
+    world.refuses("lender_must_allow_at_the_provider")
+    world.accounts["acc-1"] = account(incarnation="second")   # signed in again, same fixed id
+    assert world.use().account_id == "acc-1"
+    del world.accounts["acc-1"]
+    world.refuses("project_account_loan_ended")
+    assert world.loans[A]["end_reason"] == "account_disconnected"
+
+
+def test_an_address_is_no_fixed_id():
+    loan = {"account_id": "acc-1", "provider_id": "google", "incarnation": "first"}
+    for subject in ("team@library.example", "TEAM@library.example", "other@library.example", ""):
+        assert same_account(loan, account(external_subject=subject))
+        assert not same_account(loan, account(external_subject=subject, incarnation="second"))
+    assert not same_account(loan, account(account_id="acc-9"))
+    assert not same_account({**loan, "incarnation": ""}, account(incarnation="", external_subject=""))
+
+
+def test_every_decision_leaves_a_row_with_its_refusal(world):
+    world.use()
+    world.refuses("lender_must_allow", claim=EDIT)
+    assert world.rows == [(A, READ, ""), (A, EDIT, "lender_must_allow")]

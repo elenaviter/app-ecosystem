@@ -1,0 +1,262 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Elena Viter
+
+"""One call through an account a project may use: decided anew each time, and written down before the account is opened.
+
+The call names a record (``project_account_loan``) and presents the agent's Card. All of this must hold now: the Card
+is valid and belongs to a project of this application, its owner has not switched the project's accounts off, the
+record is open for exactly that project and has the right, the project's Control has it too, the application says the
+lender is still an owner or admin and has been since before the record, and the account is the one that was chosen. No
+answer from any of them is a no. A refusal never leads to another account.
+
+The answer tells the service on this server whose account to open. It holds no key.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT
+from connection_hub.delegated_credentials.project_account_loan import (
+    END_ACCOUNT, END_ROLE, PostgresProjectAccountLoans, ProjectAccountLoanError, covers, loan_id_of,
+)
+from connection_hub.hub.authenticator_store import schema_for_scope
+
+LOGGER = logging.getLogger("connection_hub.project_account_use")
+
+# The Card's own switch: "on" or "off". Set by its owner alone.
+PROJECT_ACCOUNTS_PROPERTY = "project_accounts"
+KEEP_DAYS = 30
+SYSTEM = "connection-hub"
+
+
+class ProjectAccountRefused(Exception):
+    """The call is refused. ``retryable`` when an answer was missing, not when it was no."""
+
+    def __init__(self, reason: str, *, retryable: bool = False) -> None:
+        super().__init__(reason)
+        self.reason = reason
+        self.retryable = retryable
+
+
+@dataclass(frozen=True)
+class LenderRole:
+    """What the application says of the lender: owner or admin now, and since when without a break."""
+
+    admin: bool
+    since: datetime | None = None
+
+
+@dataclass(frozen=True)
+class ProjectAccountUse:
+    loan_id: str
+    project_ref: str
+    lender_subject: str
+    provider_id: str
+    account_id: str
+    claim: str
+
+
+def project_of(card: Any) -> str:
+    """The project an agent's Card belongs to, from its Control: only an application's Control names a project."""
+    binding = getattr(card, "control_card", None)
+    if binding is None or binding.issuer_kind != "application":
+        return ""
+    return binding.issuer_ref
+
+
+def switched_on(card: Any) -> bool:
+    """On for an agent's Card unless its owner switched it off; any other Card needs the owner's explicit on."""
+    value = dict(getattr(card, "properties", None) or {}).get(PROJECT_ACCOUNTS_PROPERTY)
+    return value == "on" or (value is None and card.card_kind == CARD_KIND_AGENT)
+
+
+def same_account(loan: Mapping[str, Any], account: Any) -> bool:
+    """Whether this is still the account that was chosen.
+
+    A new sign-in is a new connection. It carries the record on only where the provider names its accounts by a fixed
+    id (the account id is made from it). Where the address itself is the id, somebody else may own it by now.
+    """
+    if account.account_id != loan["account_id"] or account.provider_id != loan["provider_id"]:
+        return False
+    if account.incarnation and account.incarnation == loan["incarnation"]:
+        return True
+    fixed = str(account.external_subject or "").strip()
+    return bool(fixed) and fixed.casefold() != str(account.email or "").strip().casefold() and "@" not in fixed
+
+
+class PostgresProjectAccountTrace:
+    """One row for each call, allowed or refused: who, through which record, what, when. Never what was read."""
+
+    def __init__(self, *, pool: Any, tenant: str, project: str) -> None:
+        self._pool = pool
+        self._schema = schema_for_scope(tenant=tenant, project=project)
+        self._table = f"{self._schema}.connection_hub_project_account_use"
+
+    async def ensure_schema(self) -> None:
+        async with self._pool.acquire() as connection, connection.transaction():
+            await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", self._table)
+            await connection.execute(f"CREATE SCHEMA IF NOT EXISTS {self._schema}")
+            await connection.execute(f"""
+                CREATE TABLE IF NOT EXISTS {self._table} (
+                    use_id TEXT PRIMARY KEY, loan_id TEXT NOT NULL, project_ref TEXT NOT NULL,
+                    lender_subject TEXT NOT NULL, access_id TEXT NOT NULL, client_id TEXT NOT NULL,
+                    right_name TEXT NOT NULL, operation TEXT NOT NULL, refused TEXT NOT NULL DEFAULT '',
+                    at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+            await connection.execute(
+                f"CREATE INDEX IF NOT EXISTS connection_hub_project_account_use_loan ON {self._table} (loan_id, at)")
+            await connection.execute(
+                f"CREATE INDEX IF NOT EXISTS connection_hub_project_account_use_at ON {self._table} (at)")
+
+    async def write(self, *, loan: Mapping[str, Any], access_id: str, client_id: str, right: str, operation: str,
+                    refused: str = "") -> None:
+        async with self._pool.acquire() as connection:
+            await connection.execute(
+                f"""INSERT INTO {self._table} (use_id, loan_id, project_ref, lender_subject, access_id, client_id,
+                           right_name, operation, refused) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)""",
+                uuid.uuid4().hex, loan["loan_id"], loan["project_ref"], loan["lender_subject"], access_id, client_id,
+                right, operation[:200], refused)
+
+    async def read(self, *, project_ref: str, loan_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        async with self._pool.acquire() as connection:
+            rows = await connection.fetch(
+                f"""SELECT access_id, client_id, right_name, operation, refused, at FROM {self._table}
+                    WHERE project_ref=$1 AND loan_id=$2 ORDER BY at DESC, use_id LIMIT $3""",
+                project_ref, loan_id, max(1, min(limit, 500)))
+        return [dict(row) for row in rows]
+
+    async def prune(self) -> int:
+        """Drop what is older than it is kept. Run it once a day."""
+        async with self._pool.acquire() as connection:
+            rows = await connection.fetch(
+                f"DELETE FROM {self._table} WHERE at < NOW() - make_interval(days => $1) RETURNING 1", KEEP_DAYS)
+        return len(rows)
+
+
+class ProjectAccountDoor:
+    """Decides one call. What it needs to know it asks through the functions it was given.
+
+    ``composition(access_id, client_id)`` answers the Card with its Control as they are now, or None.
+    ``lender_role(project_ref, subject)`` asks the application. ``account(subject, provider_id, account_id)`` reads the
+    lender's connected account. ``claim_of(provider_id, right)`` is the provider's own right for one of ours, or "".
+    ``asks_each_time(composition, right)`` says whether the Card or the Control wants a person asked for each call.
+    """
+
+    def __init__(
+        self, *, loans: PostgresProjectAccountLoans, trace: PostgresProjectAccountTrace,
+        composition: Callable[[str, str], Awaitable[Any]], lender_role: Callable[[str, str], Awaitable[LenderRole]],
+        account: Callable[[str, str, str], Awaitable[Any]], claim_of: Callable[[str, str], str],
+        asks_each_time: Callable[[Any, str], bool],
+    ) -> None:
+        self._loans, self._trace = loans, trace
+        self._composition, self._lender_role, self._account = composition, lender_role, account
+        self._claim_of, self._asks_each_time = claim_of, asks_each_time
+
+    async def use(self, *, access_id: str, client_id: str, account_id: str, provider_id: str, claim: str,
+                  operation: str) -> ProjectAccountUse:
+        """Whose account this call opens, or ``ProjectAccountRefused``."""
+        if not access_id or not client_id:
+            raise ProjectAccountRefused("project_account_needs_an_agent")
+        try:
+            loan_id = loan_id_of(account_id)
+        except ProjectAccountLoanError as exc:
+            raise ProjectAccountRefused(str(exc)) from None
+        if not loan_id:
+            raise ProjectAccountRefused("project_account_loan_invalid")
+        found = await _answer(self._composition(access_id, client_id), "agent_card_unavailable")
+        if found is None:
+            raise ProjectAccountRefused("agent_card_not_valid")
+        project_ref = project_of(found.caller_card)
+        if not project_ref or found.control_card is None:
+            raise ProjectAccountRefused("agent_card_has_no_project")
+        loan = await _answer(self._loans.read(project_ref=project_ref, loan_id=loan_id), "project_account_unavailable")
+        if loan is None:   # also a record of another project: the caller learns nothing about it
+            raise ProjectAccountRefused("project_account_loan_not_found")
+        right, refusal = await self._decide(found, loan, provider_id=provider_id, claim=claim)
+        # Written first. A call nobody could look up later is not made.
+        await _answer(self._trace.write(
+            loan=loan, access_id=access_id, client_id=client_id, right=right or claim, operation=operation,
+            refused=refusal.reason if refusal is not None else ""), "project_account_trace_unavailable")
+        if refusal is not None:
+            raise refusal
+        return ProjectAccountUse(loan_id=loan_id, project_ref=project_ref, lender_subject=loan["lender_subject"],
+                                 provider_id=loan["provider_id"], account_id=loan["account_id"], claim=claim)
+
+    async def _decide(self, found: Any, loan: Mapping[str, Any], *, provider_id: str, claim: str,
+                      ) -> tuple[str, ProjectAccountRefused | None]:
+        right = ""
+        try:
+            if loan["ended_at"] is not None:
+                raise ProjectAccountRefused("project_account_loan_ended")
+            if not switched_on(found.caller_card):
+                raise ProjectAccountRefused("project_accounts_off_for_this_agent")
+            if provider_id != loan["provider_id"]:
+                raise ProjectAccountRefused("project_account_of_another_service")
+            right = self._right_for(loan, claim)
+            if not covers(loan, [right]):
+                raise ProjectAccountRefused("lender_must_allow" if right not in loan["rights_allowed"]
+                                            else "project_account_right_not_given")
+            if not any(right in grants for grants in found.control_card.resource_grants.values()):
+                raise ProjectAccountRefused("project_does_not_allow_this")
+            if self._asks_each_time(found, right):
+                raise ProjectAccountRefused("project_account_asks_each_time")
+            await self._lender_still_may(loan)
+            await self._account_still_there(loan, claim)
+        except ProjectAccountRefused as refusal:
+            return right, refusal
+        return right, None
+
+    def _right_for(self, loan: Mapping[str, Any], claim: str) -> str:
+        """Our right behind the provider's: one the record has now, else one its lender allowed, else none."""
+        for held in (loan["rights"], loan["rights_allowed"]):
+            for right in held:
+                if claim and self._claim_of(loan["provider_id"], right) == claim:
+                    return right
+        return ""
+
+    async def _lender_still_may(self, loan: Mapping[str, Any]) -> None:
+        role = await _answer(self._lender_role(loan["project_ref"], loan["lender_subject"]), "lender_role_unavailable")
+        if role.admin and role.since is None:
+            raise ProjectAccountRefused("lender_role_unavailable", retryable=True)
+        if not role.admin or role.since > loan["opened_at"]:
+            await self._end(loan, END_ROLE)
+            raise ProjectAccountRefused("lender_no_longer_admin")
+
+    async def _account_still_there(self, loan: Mapping[str, Any], claim: str) -> None:
+        account = await _answer(self._account(loan["lender_subject"], loan["provider_id"], loan["account_id"]),
+                                "project_account_unavailable")
+        if account is None or not same_account(loan, account):
+            await self._end(loan, END_ACCOUNT)
+            raise ProjectAccountRefused("project_account_loan_ended")
+        if not account.connected:
+            raise ProjectAccountRefused("lender_must_sign_in_again")
+        if not account.allows(claim):
+            raise ProjectAccountRefused("lender_must_allow_at_the_provider")
+
+    async def _end(self, loan: Mapping[str, Any], reason: str) -> None:
+        await _answer(self._loans.end(project_ref=loan["project_ref"], loan_id=loan["loan_id"], ended_by=SYSTEM,
+                                      reason=reason), "project_account_unavailable")
+
+
+async def _answer(asked: Awaitable[Any], reason: str) -> Any:
+    """What was asked, or a refusal under one name. The cause is logged by its kind only: it may hold an address."""
+    try:
+        return await asked
+    except ProjectAccountRefused:
+        raise
+    except Exception as exc:  # noqa: BLE001 - no answer is a no
+        LOGGER.warning("[connection-hub.project-account] %s: %s", reason, type(exc).__name__)
+        raise ProjectAccountRefused(reason, retryable=True) from None
+
+
+__all__ = [
+    "KEEP_DAYS", "LenderRole", "PROJECT_ACCOUNTS_PROPERTY", "PostgresProjectAccountTrace", "ProjectAccountDoor",
+    "ProjectAccountRefused", "ProjectAccountUse", "project_of", "same_account", "switched_on",
+]
