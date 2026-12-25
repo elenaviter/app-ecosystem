@@ -46,10 +46,10 @@ def control(*, issuer=FURTHER, operations=("plan.read", "plan.write", "mail.send
 
 
 def agent(access_id, parent, *, owner=OWNER, operations=("plan.read", "plan.write", "mail.send"), kind=AGENT_KIND,
-          machine="studio", session="new-session", scope=""):
+          machine="studio", session="new-session", scope="", source="oauth"):
     return CardAuthority(
         access_id=access_id, client_id=f"client-{access_id}", grantor_subject=owner, delegate_subject="agent",
-        source="oauth", card_kind=kind, card_revision=3, resource_grants={DOOR: ("app:use", "app:write")},
+        source=source, card_kind=kind, card_revision=3, resource_grants={DOOR: ("app:use", "app:write")},
         resource_operations={DOOR: operations}, named_service_operations=NamedServiceSelection.exact({}),
         identity_scope="grantor", created_at=1, expires_at=2000000000, scope_ref=scope,
         client_metadata={"client_metadata": {**SIGN_IN, "kdcube_machine_id": machine, "kdcube_agent_session_id": session}},
@@ -107,8 +107,8 @@ def test_the_new_card_gets_the_profile_when_the_old_one_holds_all_of_it():
 def test_an_agent_on_a_persons_machine_and_a_hosted_one_can_take_over():
     assert AGENT_KIND == "automation"
     hub = Hub()
-    hub.cards.update(new=agent("new", hub.first, kind="agent"),
-                     old=agent("old", hub.further, kind="agent", session="old-session", scope=FURTHER))
+    hub.cards.update(new=agent("new", hub.first, kind="agent", source="agent"),
+                     old=agent("old", hub.further, kind="agent", source="agent", session="old-session", scope=FURTHER))
     assert hub.select()["resource_grants"] == {DOOR: ["app:use", "app:write"]}
 
 
@@ -135,7 +135,7 @@ def test_an_operation_allowed_once_is_not_given_a_second_time():
 
 @pytest.mark.parametrize("change", [
     {"new": None}, {"new": {"owner": "user:other"}}, {"new": {"machine": "laptop"}}, {"new": {"session": "another"}},
-    {"new": {"kind": "connector"}},
+    {"new": {"kind": "connector"}}, {"new": {"source": "manual"}},
 ])
 def test_the_proof_is_an_active_card_of_this_agent_on_this_machine_and_of_the_same_person(change):
     hub = Hub()
@@ -144,7 +144,7 @@ def test_the_proof_is_an_active_card_of_this_agent_on_this_machine_and_of_the_sa
 
 
 def test_the_ceiling_is_an_active_card_of_the_same_person_in_that_project():
-    for change in (None, {"owner": "user:other"}, {"kind": "connector"}):
+    for change in (None, {"owner": "user:other"}, {"kind": "connector"}, {"source": "manual"}):
         hub = Hub()
         hub.cards["old"] = change and agent("old", hub.further, **change)
         assert hub.refused() == "card_succession_predecessor_refused", change
