@@ -145,6 +145,8 @@ class ProjectServerTools:
             return ProjectAccountRefused("project_server_unavailable", retryable=True)
 
 
+# Not marked as the gateway's own refusal, as an account's is: the server's own answer stands in the same place and could copy
+# the mark, so no client may learn to trust it here.
 def _refused(reason: str, *, message: str = "", retryable: bool = False, **details: Any) -> ProviderCallResult:
     said = message or _SAY.get(reason, "")
     return ProviderCallResult(structured_content={
