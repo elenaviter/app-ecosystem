@@ -47,6 +47,7 @@ from connection_hub.delegated_credentials.cards.model import (
     CardCredentialHandles,
     CardCurrentPointer,
     authority_is_credential_free,
+    authority_is_credentialless,
 )
 from connection_hub.delegated_credentials.cards.resolver import (
     CardUnavailable,
@@ -108,7 +109,9 @@ class CardPersistence(Protocol):
 
     async def current_revision_time(self, access_id: str, *, subject_hash: str) -> str: ...
 
-    async def list_current(self, *, subject_hash: str) -> list[CardAuthority]: ...
+    async def list_current(
+        self, *, subject_hash: str, credentialless: bool = True
+    ) -> list[CardAuthority]: ...
 
     async def list_all_current(self, *, subject_hash: str) -> list[CardAuthority]: ...
 
@@ -349,13 +352,20 @@ class DurableCardPersistence:
             raise CardUnavailable("durable_card_unreadable") from exc
         return str(current[0].updated_at or "") if current is not None else ""
 
-    async def list_current(self, *, subject_hash: str) -> list[CardAuthority]:
+    async def list_current(
+        self, *, subject_hash: str, credentialless: bool = True
+    ) -> list[CardAuthority]:
         """Every card the grantor still owns: active and expired, revoked
-        excluded. Durable membership decides, as for list_active."""
+        excluded. Durable membership decides, as for list_active.
+
+        ``credentialless=False`` leaves out the Cards that carry no credential,
+        and does not open those the store knows as such."""
         return [
             authority
-            for authority in await self._list_owner_cards(subject_hash=subject_hash, revoked=False)
+            for authority in await self._list_owner_cards(
+                subject_hash=subject_hash, revoked=False, credentialless=credentialless)
             if authority.state == CARD_STATE_ACTIVE
+            and (credentialless or not authority_is_credentialless(authority))
         ]
 
     async def list_all_current(self, *, subject_hash: str) -> list[CardAuthority]:
@@ -367,7 +377,9 @@ class DurableCardPersistence:
         """
         return await self._list_owner_cards(subject_hash=subject_hash, revoked=True)
 
-    async def _list_owner_cards(self, *, subject_hash: str, revoked: bool) -> list[CardAuthority]:
+    async def _list_owner_cards(
+        self, *, subject_hash: str, revoked: bool, credentialless: bool = True
+    ) -> list[CardAuthority]:
         try:
             durable_ids = await self._store.list_card_ids(subject_hash=subject_hash)
         except Exception as exc:
@@ -386,7 +398,8 @@ class DurableCardPersistence:
         pointers: dict[str, CardCurrentPointer | None] | None = None
         if callable(read_pointers):
             try:
-                pointers = await read_pointers(subject_hash=subject_hash, access_ids=durable_ids)
+                pointers = await read_pointers(
+                    subject_hash=subject_hash, access_ids=durable_ids, credentialless=credentialless)
             except Exception as exc:
                 _log.warning("Card listing could not read a Card (reason=%s)", _failure_reason(exc))
                 raise CardUnavailable("durable_card_unreadable") from exc
