@@ -716,6 +716,50 @@ async def test_exact_access_id_card_reader_is_owner_scoped_and_typed(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_card_client_id_reads_the_card_alone_and_refuses_what_the_card_reader_refuses(tmp_path, monkeypatch):
+    h = _Harness(tmp_path)
+    created = await h.service.create_access(
+        USER, label="lg-react",
+        resource_grants={MEMORIES: ["memories:read"]}, resource_operations={MEMORIES: ["search"]},
+        client_id=CLIENT,
+    )
+    access_id = created["access"]["access_id"]
+    policy_reads, catalog_reads = [], []
+    list_policies, active_catalog = h.policies.list_for_card, h.service._active_catalog
+
+    async def counted_policies(**kwargs):
+        policy_reads.append(kwargs)
+        return await list_policies(**kwargs)
+
+    async def counted_catalog(*args, **kwargs):
+        catalog_reads.append(args)
+        return await active_catalog(*args, **kwargs)
+
+    monkeypatch.setattr(h.policies, "list_for_card", counted_policies)
+    monkeypatch.setattr(h.service, "_active_catalog", counted_catalog)
+
+    async def client(grantor=GRANTOR, card=access_id):
+        return await h.service.card_client_id(grantor_subject=grantor, access_id=card)
+
+    assert await client() == CLIENT
+    assert policy_reads == [] and catalog_reads == []
+    await h.service.card_for_access_id(grantor_subject=GRANTOR, access_id=access_id)
+    assert policy_reads and catalog_reads  # the full view does read them
+
+    assert await client(grantor=OTHER) is None
+    assert await client(grantor="") is None and await client(card="") is None and await client(card="aut_none") is None
+
+    authority, handles = h.persistence.cards[access_id]
+    h.persistence.cards[access_id] = (replace(authority, expires_at=int(time.time()) - 1), handles)
+    assert await client() is None
+    h.persistence.cards[access_id] = (authority, handles)
+    assert await client() == CLIENT
+
+    assert (await h.service.revoke_access(USER, access_id=access_id))["ok"]
+    assert await client() is None
+
+
+@pytest.mark.asyncio
 async def test_resident_profile_exact_token_lookup_returns_card_observation(tmp_path):
     h = _Harness(tmp_path)
     created = await h.service.create_access(
