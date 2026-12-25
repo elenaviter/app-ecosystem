@@ -16,10 +16,11 @@ from connection_hub.delegated_gateway import (
     AcceptedDescriptor, DelegatedResourceEntry, GatewayProviderContext, ProviderCallAdmission, ProviderCallResult,
     ProviderDescriptor, ProviderTool,
 )
+from connection_hub.delegated_credentials.cards.model import CARD_KIND_AUTOMATION
 from connection_hub.delegated_gateway.models import canonical_digest
 
 from .project_account_loan import call_name
-from .project_account_use import ProjectAccountDoor, ProjectAccountRefused, project_of
+from .project_account_use import ProjectAccountDoor, ProjectAccountRefused, project_of, switched_on
 
 LOGGER = logging.getLogger("kdcube.connection_hub.project_account_tools")
 
@@ -82,7 +83,9 @@ class ProjectAccountTools:
         self._digest = canonical_digest(self._digests)
 
     async def entry_for(self, card: Any) -> DelegatedResourceEntry | None:
-        if not project_of(card) or await self._chosen(card) is False:
+        # This view of a Card names no kind; the door, which knows it, decides again at each call.
+        if not project_of(card) or not switched_on(card_kind=CARD_KIND_AUTOMATION, source=card.source,
+                                                   chosen=await self._chosen(card)):
             return None
         return DelegatedResourceEntry(
             resource_id=RESOURCE, kind=KIND, provider_id=KIND, display_label="Accounts of the project",

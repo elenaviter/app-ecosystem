@@ -301,7 +301,7 @@ export interface ProjectAgentCardGetResult {
 }
 
 export interface DelegatedAccessRecord {
-  /** The owner's choice whether this agent uses the project's accounts; missing when they never chose. */
+  /** Whether this agent uses the project's accounts, as the server decides it; only on a Card that has the switch. */
   project_accounts_on?: boolean;
   access_id: string;
   /** Set when this Card was opened through the project path, not the owner's list (W319). */

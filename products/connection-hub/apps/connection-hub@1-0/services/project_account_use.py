@@ -21,7 +21,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT
+from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT, CARD_KIND_AUTOMATION
 from connection_hub.delegated_credentials.controls.effective import control_has_union
 from .project_account_loan import (
     END_ACCOUNT, END_ROLE, PostgresProjectAccountLoans, ProjectAccountLoanError, covers, loan_id_of,
@@ -71,9 +71,15 @@ def project_of(card: Any) -> str:
     return binding.issuer_ref
 
 
-def switched_on(card: Any, chosen: bool | None) -> bool:
-    """On for an agent's Card unless its owner chose off; any other Card needs the owner's explicit on."""
-    return chosen is True or (chosen is None and card.card_kind == CARD_KIND_AGENT)
+def switched_on(*, card_kind: str, source: str, chosen: bool | None) -> bool:
+    """On for an agent's Card unless its owner chose off; any other Card needs the owner's explicit on.
+
+    An agent on a person's machine signs in as a general client: its Card is of the kind "automation"
+    (``automation_access.oauth_card_kind``), "agent" is a hosted agent's. The same rule as ``card_succession`` has. The
+    door, the gateway's list and the page ask here, so that none says "on" where another refuses.
+    """
+    agents = card_kind in {CARD_KIND_AGENT, CARD_KIND_AUTOMATION} and source in {"oauth", "agent"}
+    return chosen if chosen is not None else agents
 
 
 def same_account(loan: Mapping[str, Any], account: Any) -> bool:
@@ -223,7 +229,8 @@ class ProjectAccountDoor:
         return found, project_ref
 
     async def _owner_left_it_on(self, card: Any) -> None:
-        if not switched_on(card, await _answer(self._chosen(card), "agent_card_unavailable")):
+        chosen = await _answer(self._chosen(card), "agent_card_unavailable")
+        if not switched_on(card_kind=card.card_kind, source=card.source, chosen=chosen):
             raise ProjectAccountRefused("project_accounts_off_for_this_agent")
 
     async def _agent_may(self, found: Any, right: str) -> None:

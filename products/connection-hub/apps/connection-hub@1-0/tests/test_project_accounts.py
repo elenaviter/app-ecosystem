@@ -316,3 +316,28 @@ def test_the_signed_question_reaches_the_application_and_silence_raises():
                                            "caller": caller, **changes})
         with pytest.raises(RuntimeError):
             asyncio.run(broken(LIBRARY, "ana"))
+
+
+def test_the_list_of_cards_says_what_each_call_will_say(monkeypatch):
+    """The Card of an agent that signed in through its machine's client is of the kind "automation"."""
+    def card(access_id, **changes):
+        return {"access_id": access_id, "client_id": f"agent-{access_id}", "grantor_subject": "ben", "source": "oauth",
+                "card_kind": "automation", "control_card": {"binding": {"issuer_kind": "application", "issuer_ref": LIBRARY}},
+                **changes}
+    cards = [card("present"), card("taken-out"), card("by-hand", source="manual"), card("no-project", control_card=None),
+             card("the-limit", source="control"), card("of-ana", grantor_subject="ana")]
+
+    async def chosen_of(*, owner, cards):
+        assert owner == "ben" and ("agent-present", "present", LIBRARY) in cards
+        return {"taken-out": False}
+
+    async def took_agents_out(*, owner):
+        return False
+    switch = SimpleNamespace(chosen_of=chosen_of, took_agents_out=took_agents_out)
+    monkeypatch.setattr(_entrypoint, "_project_account_switch", lambda _entrypoint: switch)
+    monkeypatch.setattr(_entrypoint, "_connections_config", lambda _entrypoint: {"project_accounts": {"enabled": True}})
+    listing = {"ok": True, "platform_user_id": "ben", "items": cards}
+    asyncio.run(_entrypoint._with_project_account_switches(SimpleNamespace(pg_pool=object()), listing))
+    assert listing["project_accounts"] is True
+    assert {item["access_id"]: item["project_accounts_on"] for item in cards if "project_accounts_on" in item} == {
+        "present": True, "taken-out": False, "by-hand": False}

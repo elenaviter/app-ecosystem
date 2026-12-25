@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { moreAbout, questionFromLocation, rightsInWords, whatFollows } from '../src/features/projectAccounts/projectAccountWords.ts'
-import { hasProjectAccounts, projectAccountsOn, startsOn } from '../src/features/projectAccounts/cardSwitch.ts'
+import { projectAccountsOn, startsOn } from '../src/features/projectAccounts/cardSwitch.ts'
 
 const account = (...rights) => ({ provider_id: 'google', name: 'team@library.example', rights })
 
@@ -31,20 +31,11 @@ test('only a question the Hub made is read from the address', () => {
   }
 })
 
-test('the switch is on until its owner turns it off', () => {
-  assert.equal(projectAccountsOn(undefined), true)
-  assert.equal(projectAccountsOn({}), true)
+test('the page shows what the server says, and no switch where it says nothing', () => {
   assert.equal(projectAccountsOn({ project_accounts_on: true }), true)
   assert.equal(projectAccountsOn({ project_accounts_on: false }), false)
-})
-
-test('only the owner of an agent that works in a project sees the switch', () => {
-  const card = { source: 'client', grantor_subject: 'ana', control_card: { state: 'active', binding: { issuer_kind: 'application' } } }
-  assert.equal(hasProjectAccounts(card, 'ana'), true)
-  assert.equal(hasProjectAccounts(card, 'ben'), false)
-  assert.equal(hasProjectAccounts(card, undefined), false)
-  assert.equal(hasProjectAccounts({ ...card, source: 'control' }, 'ana'), false)
-  assert.equal(hasProjectAccounts({ ...card, control_card: undefined }, 'ana'), false)
+  assert.equal(projectAccountsOn({}), undefined)
+  assert.equal(projectAccountsOn(undefined), undefined)
 })
 
 test('a Card cut down to single acts starts with the switch off', () => {

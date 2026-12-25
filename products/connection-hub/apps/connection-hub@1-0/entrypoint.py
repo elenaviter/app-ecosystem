@@ -284,6 +284,7 @@ from .services.agent_launch_consent import (
 )
 from .services import project_account_tools, project_accounts
 from .services.project_account_documents import GoogleDocumentTool
+from .services.project_account_use import switched_on
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -4433,8 +4434,10 @@ async def _with_project_account_switches(entrypoint: Any, listing: Dict[str, Any
     listing["project_accounts"] = True
     listing["project_accounts_taken_out"] = taken_out
     for item in items:
-        if item.get("access_id") in chosen:
-            item["project_accounts_on"] = chosen[item["access_id"]]
+        if _project_of_listed(item) and item.get("source") != "control":
+            item["project_accounts_on"] = switched_on(
+                card_kind=str(item.get("card_kind") or ""), source=str(item.get("source") or ""),
+                chosen=chosen.get(item.get("access_id")))
 
 
 async def _delegated_access_listing(

@@ -17,7 +17,7 @@ import { subscribeConnectionHubEvents } from '../../api/dataBus';
 import { DelegatedResourceCatalog, operationRows } from './DelegatedResourceCatalog';
 import { AgentCardConsentReview } from './AgentCardConsentReview';
 import { agentJoin, agentMay } from './agentJoin';
-import { hasProjectAccounts, projectAccountsOn, startsOn } from '../projectAccounts/cardSwitch';
+import { projectAccountsOn, startsOn } from '../projectAccounts/cardSwitch';
 import { chooseProjectAccounts } from '../projectAccounts/chooseProjectAccounts';
 import { ProjectAccountsSwitch } from '../projectAccounts/ProjectAccountsSwitch';
 import { decisionProblem } from './consentProblem';
@@ -2040,9 +2040,8 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     && !sameSet(oauthDraft!.oauth.requested_scopes || [], [MACHINE_PROFILE_SCOPE]);
   const newProjectAccounts = () => {
     if (createProjectAccounts !== null || !oauthDraft) return createProjectAccounts ?? true;
-    const before = items.find((item) => item.client_id === oauthDraft.client.client_id && item.project_accounts_on !== undefined);
-    if (before) return projectAccountsOn(before);
-    if (projectAccountsTakenOut) return false;
+    const before = items.find((item) => item.client_id === oauthDraft.client.client_id && projectAccountsOn(item) !== undefined);
+    if (before ? !projectAccountsOn(before) : projectAccountsTakenOut) return false;
     const managed = new Set(createResources.flatMap((option) => (option.operations || [])
       .filter((operation) => operation.managed).map((operation) => `${option.resource}\n${operation.name}`)));
     return startsOn(Object.fromEntries(Object.entries(oauthDraft.selection.resource_operations || {})
@@ -2745,7 +2744,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         : item.composition_mode === 'or' ? 'or' : 'and',
     );
     setEditConversationTargets(cardConversationTargets(item.properties));
-    setEditProjectAccounts(projectAccountsOn(item));
+    setEditProjectAccounts(projectAccountsOn(item) ?? true);
     setEditAgentCapabilities(agentCapabilitySelectionMap(
       item.source === 'control' && isAgentDescriptorControl(item.properties)
         ? cardAgentCapabilityDefaults(item.properties)
@@ -4056,8 +4055,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
       return;
     }
     // The switch for the project's accounts stands beside the Card, so it is saved by a request of its own.
-    const switched = projectAccounts && hasProjectAccounts(item, platformUserId)
-      && editProjectAccounts !== projectAccountsOn(item);
+    const switched = projectAccountsOn(item) !== undefined && editProjectAccounts !== projectAccountsOn(item);
     if (switched) {
       try {
         await chooseProjectAccounts(item.client_id || '', editProjectAccounts);
@@ -5992,7 +5990,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         />
       : null
   );
-  const renderProjectAccounts = (item: DelegatedAccessRecord) => (projectAccounts && hasProjectAccounts(item, platformUserId)
+  const renderProjectAccounts = (item: DelegatedAccessRecord) => (projectAccountsOn(item) !== undefined
     ? <ProjectAccountsSwitch on={editProjectAccounts} onChange={setEditProjectAccounts} /> : null);
   // The workbench: the rail on the left lists every matched card and marks the
   // one being edited; the editor on the right is that card alone, with its

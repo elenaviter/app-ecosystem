@@ -7,7 +7,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT, CARD_KIND_AUTOMATION, ControlCardBinding
+from connection_hub.delegated_credentials.cards.model import (
+    CARD_KIND_AGENT, CARD_KIND_AUTOMATION, CARD_KIND_CONNECTOR, ControlCardBinding,
+)
+from connection_hub.delegated_credentials.automation_access import oauth_card_kind
+from connection_hub.delegated_credentials.card_succession import _is_agents_card
 from connection_hub.delegated_to_kdcube.models import ConnectedAccount
 from hub_services import hub_service
 
@@ -24,6 +28,9 @@ switched_on = _use.switched_on
 A, B = "a" * 32, "b" * 32
 READ, EDIT = "docs:read", "docs:write"
 DOOR = "*/public/mcp/services*"
+# What pb says about itself when an agent signs in on a person's machine: the kind comes from there, never by hand.
+PB = {"kdcube_app_id": "board@1-0", "kdcube_credential_use": "multi_resource", "kdcube_authorization_profile": "worker"}
+PB_KIND = oauth_card_kind({"client_metadata": PB}, "https://host/public/mcp/board")
 
 
 def account(**changes):
@@ -48,8 +55,8 @@ class World:
         self.rows, self.broken = [], set()
 
     @staticmethod
-    def card_of(project, *, kind="application", card_kind=CARD_KIND_AGENT):
-        return SimpleNamespace(card_kind=card_kind, grantor_subject="ben", properties={}, resource_grants={},
+    def card_of(project, *, kind="application", card_kind=PB_KIND, source="oauth"):
+        return SimpleNamespace(card_kind=card_kind, source=source, grantor_subject="ben", properties={}, resource_grants={},
                                control_card=ControlCardBinding(control_id="c", issuer_ref=project, issuer_kind=kind))
 
     def answers(self, name):
@@ -174,12 +181,27 @@ def test_taking_the_last_right_away_is_noticed_before_the_card_is_saved(world):
 def test_the_owner_switches_it_off_for_their_agent(world):
     world.choice = False
     world.refuses("project_accounts_off_for_this_agent")
-    world.choice, other = None, world.card_of("library", card_kind=CARD_KIND_AUTOMATION)
-    assert switched_on(world.card, None) and switched_on(other, True)
-    assert not switched_on(other, None) and not switched_on(world.card, False)
+    world.choice = None
+    assert world.use().account_id == "acc-1"
+    world.card.source = "manual"   # a Card a person made by hand is no agent's: it needs their yes
+    world.refuses("project_accounts_off_for_this_agent")
+    world.choice = True
+    assert world.use().account_id == "acc-1"
+    world.card.source, world.choice = "oauth", None
     world.broken = {"switch"}   # a choice that can't be read is not a yes
     world.refuses("agent_card_unavailable", retryable=True)
     assert project_of(SimpleNamespace()) == ""
+
+
+@pytest.mark.parametrize("card_kind,source,on", [
+    (PB_KIND, "oauth", True), (CARD_KIND_AGENT, "agent", True), (CARD_KIND_AUTOMATION, "manual", False),
+    (CARD_KIND_CONNECTOR, "oauth", False), ("", "", False)])
+def test_whose_card_is_an_agents_is_said_in_one_place(card_kind, source, on):
+    assert switched_on(card_kind=card_kind, source=source, chosen=None) is on
+    assert switched_on(card_kind=card_kind, source=source, chosen=True) is True
+    assert switched_on(card_kind=card_kind, source=source, chosen=False) is False
+    seen = _is_agents_card(SimpleNamespace(card_kind=card_kind, source=source))
+    assert seen is on   # the rule an agent's successor is found by
 
 
 def test_the_project_stays_the_upper_limit_and_a_question_for_each_call_refuses(world):

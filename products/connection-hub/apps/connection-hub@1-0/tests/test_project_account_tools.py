@@ -13,7 +13,7 @@ import httpx
 import pytest
 
 import test_delegated_gateway_host as host_tests
-from connection_hub.delegated_credentials.cards.model import CARD_KIND_AGENT, ControlCardBinding
+from connection_hub.delegated_credentials.cards.model import CARD_KIND_AUTOMATION, ControlCardBinding
 from connection_hub.delegated_gateway import DelegatedGatewayError
 from connection_hub.delegated_to_kdcube.models import ConnectedAccount
 from hub_services import hub_service
@@ -64,7 +64,7 @@ class World:
         self.rows.append((loan["loan_id"], row["operation"], refused))
 
     async def composition(self, access_id, client_id):
-        caller = SimpleNamespace(card_kind=CARD_KIND_AGENT, grantor_subject="owner-1", client_id=client_id, resource_grants={},
+        caller = SimpleNamespace(card_kind=CARD_KIND_AUTOMATION, source=self.card.source, grantor_subject="owner-1", client_id=client_id, resource_grants={},
                                  access_id=access_id, control_card=self.card.control_card)
         control = SimpleNamespace(resource_grants={"door": (READ,)}, composition_mode="and", properties={})
         return SimpleNamespace(caller_card=caller, control_card=control)
@@ -195,7 +195,9 @@ def test_the_door_refuses_also_when_the_list_was_wrong(world):
     assert not world.asked and world.rows == [(A, "read_google_document", "project_account_right_not_given")]
 
 
-def test_a_card_without_a_project_gets_no_entry(world):
+def test_a_card_without_a_project_or_made_by_hand_gets_no_entry(world):
+    world.card = replace(world.card, source="manual")
+    assert asyncio.run(world.named())[1] == {}
     world.card = host_tests._read_card()
     assert asyncio.run(world.named())[1] == {}
 
