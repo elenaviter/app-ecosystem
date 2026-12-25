@@ -15,8 +15,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from .account_lender_proof import (
-    ACCOUNT_LENDER_OPERATION, ACCOUNTS_ALLOWED_OPERATION, read_account_lender_answer, sign_account_lender_question,
-    sign_accounts_allowed, told,
+    ACCOUNT_LENDER_OPERATION, ACCOUNTS_ALLOWED_OPERATION, PAGE_QUESTION_OPERATION, read_account_lender_answer,
+    read_page_answer, sign_account_lender_question, sign_accounts_allowed, sign_page_question, told,
 )
 from connection_hub.bundle_operations import normalize_bundle_operation_result
 from connection_hub.delegated_credentials.admission import MIN_SERVICE_SECRET_BYTES
@@ -28,6 +28,7 @@ from .project_account_switch import PostgresProjectAccountSwitch
 from .project_account_use import (
     NARROW, LenderRole, PostgresProjectAccountTrace, ProjectAccountDoor, ProjectAccountRefused, claim_held, same_account,
 )
+from .project_page_questions import PageAllowed, ProjectPageDoor
 from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import call_bundle_operation, current_peer_caller_bundle_id
 
 LOGGER = logging.getLogger("kdcube.connection_hub.project_accounts")
@@ -54,6 +55,7 @@ class ProjectAccountsConfig:
     rights: frozenset[str] = frozenset()   # what may be allowed and used so far
     read_documents: bool = False   # agents read a document through this app itself
     projects: frozenset[str] = frozenset()   # the only projects this counts for, by their exact names; none without a list
+    pages: bool = False   # a page of a project may show something from an account
 
     @property
     def anywhere(self) -> bool:
@@ -77,7 +79,7 @@ class ProjectAccountsConfig:
             return frozenset(name for name in (listed if isinstance(listed, (list, tuple)) else ())
                              if isinstance(name, str) and name)
         return cls(raw.get("enabled") is True, names("services"), names("rights"),
-                   raw.get("read_documents") is True, names("projects"))
+                   raw.get("read_documents") is True, names("projects"), raw.get("pages") is True)
 
 
 def claims_by_right(connections: Mapping[str, Any]) -> Callable[[str, str], str]:
@@ -139,6 +141,14 @@ class LenderQuestion:
         news = sign_accounts_allowed(**await self._signer(), project_ref=project_ref, subject=subject, accounts=accounts)
         if not told(news, await self._send(ACCOUNTS_ALLOWED_OPERATION, news)):
             raise RuntimeError("accounts_allowed_not_told")
+
+    async def page(self, project_ref: str, artifact: str, person: str) -> PageAllowed:
+        """What an admin allowed this page to show, for a person of the project; a refusal when it is nothing."""
+        question = sign_page_question(**await self._signer(), project_ref=project_ref, artifact=artifact, subject=person)
+        said = read_page_answer(question, await self._send(PAGE_QUESTION_OPERATION, question))
+        if said is None:
+            raise ProjectAccountRefused("page_not_allowed")
+        return PageAllowed(**said)
 
     async def _signer(self) -> dict[str, str]:
         secret = (await self._secret()).strip()
@@ -359,6 +369,6 @@ async def use_account(door: ProjectAccountDoor, config: ProjectAccountsConfig, d
 
 
 __all__ = [
-    "LenderQuestion", "PAGE_PARAMETER", "ProjectAccounts", "ProjectAccountsConfig", "answered", "claims_by_right",
+    "LenderQuestion", "PAGE_PARAMETER", "ProjectAccounts", "ProjectPageDoor", "ProjectAccountsConfig", "answered", "claims_by_right",
     "lender_role", "refused", "unavailable", "use_account",
 ]

@@ -71,6 +71,8 @@ bundles:
                 visibility: *default_visibility
               project_account_question_answer:
                 visibility: *default_visibility
+              project_page_read:
+                visibility: *default_visibility
               project_account_loan_lower:
                 visibility: *default_visibility
               project_account_loan_end:
@@ -224,6 +226,9 @@ bundles:
         enabled: false
         # Agents read a Google document through this app itself. Reading only.
         read_documents: false
+        # A page of a project may show something from an account, when an admin
+        # allowed that page. Reading only; the application must answer for it.
+        pages: false
         # The applications on this server that may ask whose account a call
         # opens. None so far.
         services: []
@@ -1869,6 +1874,7 @@ bundles:
                   - "sheets:write"
                   - "docs:read"
                   - "docs:open"
+                  - "docs:list"
                   - "docs:write"
                   - "docs:comment"
               claims:
@@ -1926,6 +1932,16 @@ bundles:
                   - "email"
                   - "profile"
                   - "https://www.googleapis.com/auth/documents.readonly"
+                # For a page of a project that shows the newest documents
+                # (project_accounts.pages): names and days, no contents.
+                docs:list:
+                  label: "See the names of Google documents"
+                  description: "See the names and days of the files in Google Drive. No contents."
+                  provider_scopes:
+                  - "openid"
+                  - "email"
+                  - "profile"
+                  - "https://www.googleapis.com/auth/drive.metadata.readonly"
                 docs:write:
                   label: "Edit Google Docs"
                   description: "Create, copy, edit, embed images into, and import Google documents."
