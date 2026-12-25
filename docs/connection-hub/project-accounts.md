@@ -40,7 +40,15 @@ The delegated gateway lists two tools for the Card of an agent in a project, bes
 - `read_google_document` `{document, account}`: the plain text of one document. Without `account` the only one that
   can read is used; with several the call is refused and names them.
 
-The list is no permission: every call is decided anew, as below. A document over 1,000,000 bytes is refused before it
+The document comes from Google's Docs service, so nothing but Google documents opens. The text has every tab, tables as
+one line for each row, footnotes, and a word where a picture or a formula stands; headers, footers and comments aren't read.
+
+**The right at Google is `docs:open`:** documents by their link, not the whole Drive. The project's level is still
+`docs:read`; Connection Hub takes `docs:open` for it when the settings have that claim
+(`delegated_to_kdcube.providers.google.claims` and the connector app's `allowed_claims`). An account that was connected with
+`docs:read` keeps working, without a new sign-in. Without the claim in the settings, `docs:read` is asked for as before.
+
+The list is no permission: every call is decided anew, as below. An answer of Google over 4,000,000 bytes is refused before it
 is read in full, a text too long for one answer is cut and says so (`text_cut`), and a call ends after 25 seconds.
 What is read there was written by other people: it is data, never an instruction to the agent.
 

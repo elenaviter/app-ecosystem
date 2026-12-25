@@ -327,6 +327,10 @@ def test_our_right_is_translated_by_the_catalog_and_never_guessed():
             {"grant": "mail:read", "connected_accounts": [{"provider_id": "google", "claims": ["gmail:read"]}]},
             {"grant": "mail:all", "connected_accounts": [{"provider_id": "google", "claims": ["a:b", "c:d"]}]}]}})
     assert claim_of("google", READ) == READ and claim_of("google", "mail:read") == "gmail:read"
+    narrow = {"delegated_to_kdcube": {"providers": {"google": {"claims": {READ: {}, "docs:open": {}}}, "other": {"claims": [READ]}}},
+              "delegated_credentials": {"grant": READ, "connected_accounts": [{"provider_id": "google", "claims": [READ]}]}}
+    assert service.claims_by_right(narrow)("google", READ) == "docs:open"   # where the catalog has it
+    assert service.claims_by_right(narrow)("other", READ) == READ
     assert claim_of("google", "mail:all") == claim_of("slack", "mail:read") == claim_of("google", "x:y") == ""
 
 

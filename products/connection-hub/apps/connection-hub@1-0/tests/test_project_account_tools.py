@@ -27,6 +27,12 @@ DOCUMENT = "1" * 40
 READ, KEY, SECOND_KEY = "docs:read", "secret-key-one", "secret-key-two"
 
 
+def google_says(text, title="Opening hours"):
+    """A document of one paragraph, as Google's Docs service answers it."""
+    return httpx.Response(200, json={"title": title, "tabs": [{"documentTab": {"body": {"content": [
+        {"paragraph": {"elements": [{"textRun": {"content": text}}]}}]}}}]})
+
+
 class World:
     """Ana lets the library use her account. Owner-1's agent reads."""
 
@@ -39,8 +45,9 @@ class World:
                          "acc-2": self.account("acc-2", "events@library.example"),
                          "acc-9": self.account("acc-9", "ana.private@home.example")}
         self.rows, self.keys, self.marked, self.asked = [], [KEY, SECOND_KEY], [], []
-        self.google = lambda request: httpx.Response(200, text="\ufeffOpen on Sundays")
+        self.google = lambda request: google_says("Open on Sundays")
         self.seconds, self.listed = 25.0, {"library"}
+        self.claims, self.claim_of = [], lambda _provider, right: right
 
     @staticmethod
     def loan(loan_id, account_id):
@@ -88,6 +95,7 @@ class World:
         assert subject == "ana"   # never the agent's own person
 
         async def ensure_claim(*, provider_id, claim, account_id, force_refresh):
+            self.claims.append(claim)
             key = self.keys[1 if force_refresh else 0]
             handle = SimpleNamespace(credential={"access_token": key} if key else {})
             return SimpleNamespace(ok=bool(key), credential=handle)
@@ -109,12 +117,12 @@ class World:
     async def binding(self):
         door = use.ProjectAccountDoor(
             loans=self, trace=self, composition=self.composition, lender_role=self.role, account=self.account_of,
-            claim_of=lambda provider, right: right, chosen=self.chosen, asks_each_time=self.no, offered=self.offered,
+            claim_of=self.claim_of, chosen=self.chosen, asks_each_time=self.no, offered=self.offered,
             counts_for=self.listed.__contains__)
         entry = tools.ProjectAccountTools(
             door=door, chosen=self.chosen, accounts_of=self.accounts_of, seconds=self.seconds,
             counts_for=self.listed.__contains__,
-            tools=(documents.GoogleDocumentTool(door=door, client_of=self.client_of, claim_of=lambda _p, right: right,
+            tools=(documents.GoogleDocumentTool(door=door, client_of=self.client_of, claim_of=self.claim_of,
                                                 transport=httpx.MockTransport(self.answer)),))
 
         async def nothing(**_):
@@ -149,7 +157,7 @@ def test_the_agent_reads_one_document_through_the_lenders_account(world):
     assert (answer["ok"], answer["text"], answer["text_cut"], answer["account"]) == (
         True, "Open on Sundays", False, f"pa_{A}")
     [asked] = world.asked
-    assert (asked.method, asked.url.path) == ("GET", f"/drive/v3/files/{DOCUMENT}/export")
+    assert (asked.method, asked.url.path) == ("GET", f"/v1/documents/{DOCUMENT}")
     assert asked.headers["Authorization"] == f"Bearer {KEY}"
     assert world.rows == [(A, "read_google_document", "")]
 
@@ -236,7 +244,8 @@ def test_a_card_without_a_project_or_made_by_hand_gets_no_entry(world):
 
 
 def test_a_refused_key_is_renewed_once_and_decided_again(world):
-    world.google = lambda request: httpx.Response(401 if KEY in request.headers["Authorization"] else 200, text="Hello")
+    world.google = lambda request: (httpx.Response(401) if KEY in request.headers["Authorization"]
+                                    else google_says("Hello"))
     assert world.reads()["text"] == "Hello"
     assert len(world.rows) == 2 and world.marked == []
     world.google = lambda request: httpx.Response(401, text="no")
@@ -247,11 +256,12 @@ def test_a_refused_key_is_renewed_once_and_decided_again(world):
 @pytest.mark.parametrize("status,reason,said", [
     (404, "notFound", "document_not_found"), (403, "forbidden", "document_not_allowed"),
     (403, "insufficientPermissions", "lender_must_allow_at_the_provider"),
-    (403, "exportSizeLimitExceeded", "document_too_large"), (403, "userRateLimitExceeded", "document_not_readable_now"),
+    (403, "ACCESS_TOKEN_SCOPE_INSUFFICIENT", "lender_must_allow_at_the_provider"),
+    (400, "failedPrecondition", "document_not_allowed"), (403, "userRateLimitExceeded", "document_not_readable_now"),
     (500, "x", "document_not_readable_now"), (302, "x", "document_not_readable_now")])
 def test_googles_no_gets_our_own_word(world, status, reason, said):
     world.google = lambda request: httpx.Response(status, headers={"Location": "https://elsewhere.example"}, json={
-        "error": {"errors": [{"reason": reason}], "message": f"team@library.example {KEY}"}})
+        "error": {"details" if reason.isupper() else "errors": [{"reason": reason}], "message": f"team@library.example {KEY}"}})
     answer = world.reads()
     assert answer["reason"] == said and "library.example" not in json.dumps(answer)
     assert len(world.asked) == 1   # a redirect is not followed: the key goes to one address
@@ -267,11 +277,28 @@ def test_a_very_large_document_is_refused_before_it_is_all_here(world):
                 yield b"x" * 100_000
     world.google = lambda request: httpx.Response(200, stream=Endless())
     assert world.reads()["reason"] == "document_too_large"
-    assert len(sent) < 15
+    assert len(sent) < 45
+
+
+def test_an_answer_that_is_no_document_is_not_passed_on(world):
+    for strange in (httpx.Response(200, text="<html>"), httpx.Response(200, json=[]), httpx.Response(200, json={"tabs": 1})):
+        world.google = lambda request: strange
+        assert world.reads()["reason"] == "document_not_readable_now"
+
+
+def test_an_account_with_only_the_narrow_right_is_enough_and_one_with_the_wide_right_still_reads(world):
+    world.claim_of = lambda _provider, right: "docs:open" if right == READ else right
+    for held, asked_for in (("docs:open", "docs:open"), (READ, READ)):
+        world.accounts["acc-1"] = replace(world.accounts["acc-1"], claims=(held,))
+        assert world.reads()["ok"] is True
+        assert world.claims.pop() == asked_for   # the key is fetched for what this account has, never for more
+    world.accounts["acc-1"] = replace(world.accounts["acc-1"], claims=("gmail:read",))
+    assert world.reads()["reason"] == "lender_must_allow_at_the_provider"
+    assert not world.claims
 
 
 def test_a_text_that_fills_the_answer_is_cut_and_says_so(world):
-    world.google = lambda request: httpx.Response(200, text="ж" * 450_000)
+    world.google = lambda request: google_says("ж" * 450_000)
     answer = world.reads()
     assert answer["ok"] and answer["text_cut"] and len(json.dumps(answer)) < 1_000_000
 
@@ -320,7 +347,7 @@ def test_no_answer_and_no_log_holds_a_key(world, caplog):
     def broken(request):
         raise httpx.ConnectError(f"{KEY} team@library.example")
     said = []
-    for google in (broken, lambda _r: httpx.Response(401, text=KEY), lambda _r: httpx.Response(200, text="fine")):
+    for google in (broken, lambda _r: httpx.Response(401, text=KEY), lambda _r: google_says("fine")):
         world.google = google
         said.append(json.dumps(world.reads()))
     assert "project_accounts_unavailable" in said[0]

@@ -98,7 +98,10 @@ https://www.googleapis.com/auth/drive.readonly
 https://www.googleapis.com/auth/drive
 ```
 
-Docs uses broader Drive scopes than Sheets: `drive.readonly` (document export
+`docs:open` requests only `documents.readonly`, beside the three for name and address. It is enough to read one document
+by its link, which is all an account used by a project does. It can't find, list or export anything.
+
+The other Docs claims use broader Drive scopes than Sheets: `drive.readonly` (document export
 and full-text read stream Drive content) and full `drive` (comments and export
 act on any document the user names, not only app-created files). For the exact
 Sheets and Docs per-claim scope mapping and the read-write-supersedes-read-only

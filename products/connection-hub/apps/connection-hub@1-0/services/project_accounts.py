@@ -26,7 +26,7 @@ from .project_account_loan import (
 from .project_account_question import MAX_ACCOUNTS, PostgresProjectAccountQuestions
 from .project_account_switch import PostgresProjectAccountSwitch
 from .project_account_use import (
-    LenderRole, PostgresProjectAccountTrace, ProjectAccountDoor, ProjectAccountRefused, same_account,
+    NARROW, LenderRole, PostgresProjectAccountTrace, ProjectAccountDoor, ProjectAccountRefused, claim_held, same_account,
 )
 from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import call_bundle_operation, current_peer_caller_bundle_id
 
@@ -83,7 +83,8 @@ class ProjectAccountsConfig:
 def claims_by_right(connections: Mapping[str, Any]) -> Callable[[str, str], str]:
     """The provider's own right behind one of ours, from the catalog: ``mail:read`` at Google is ``gmail:read``.
 
-    A right the catalog doesn't translate is the provider's own name, when that provider has it.
+    A right the catalog doesn't translate is the provider's own name, when that provider has it. Where the catalog has a
+    narrower one that is enough (``NARROW``), that one is meant.
     """
     delegated = connections.get("delegated_to_kdcube")
     providers = delegated.get("providers") if isinstance(delegated, Mapping) else None
@@ -107,12 +108,15 @@ def claims_by_right(connections: Mapping[str, Any]) -> Callable[[str, str], str]
     walk(connections.get("delegated_credentials"))
 
     def claim_of(provider_id: str, right: str) -> str:
+        provider = providers.get(provider_id)
+        claims = provider.get("claims") if isinstance(provider, Mapping) else None
+        claims = claims if isinstance(claims, (Mapping, list, tuple)) else ()
+        if NARROW.get((provider_id, right)) in claims:
+            return NARROW[provider_id, right]
         found = named.get((provider_id, right))
         if found:
             return next(iter(found)) if len(found) == 1 else ""   # two at once: which one is meant is never guessed
-        provider = providers.get(provider_id)
-        claims = provider.get("claims") if isinstance(provider, Mapping) else None
-        return right if isinstance(claims, (Mapping, list, tuple)) and right in claims else ""
+        return right if right in claims else ""
 
     return claim_of
 
@@ -295,7 +299,7 @@ class ProjectAccounts:
             claim = self._claim_of(account.provider_id, right)
             if not claim:
                 raise ProjectAccountRefused("project_account_right_unknown")
-            if not account.allows(claim):
+            if not claim_held(account, claim):
                 raise ProjectAccountRefused("lender_must_allow_at_the_provider")
         return account
 

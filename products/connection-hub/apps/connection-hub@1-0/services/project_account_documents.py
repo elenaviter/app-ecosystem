@@ -1,7 +1,9 @@
 """An agent reads one Google document through an account of its project. Reading only: one fixed address, GET.
 
-The document comes as plain text, in pieces, and is refused as soon as it passes the limit, so the process that also
-answers access checks never holds a large one. The key is read, used and dropped here: no answer, error or log has it.
+It asks Google's Docs service, which opens documents and nothing else, and for which the right to read documents is
+enough: a person needn't open their whole Drive. Only the parts that hold text are asked for (``google_document_text``).
+What comes is refused as soon as it passes the limit, so the process that also answers access checks never holds a large
+one. The key is read, used and dropped here: no answer, error or log has it.
 """
 
 from __future__ import annotations
@@ -13,11 +15,12 @@ from typing import Any
 
 import httpx
 
+from .google_document_text import FIELDS, text_of
 from .project_account_tools import ToolRefused
 from .project_account_use import ProjectAccountDoor, ProjectAccountRefused
 
-EXPORT = "https://www.googleapis.com/drive/v3/files/{document_id}/export"
-MAX_BYTES = 1_000_000          # what is taken in from Google
+DOCUMENT = "https://docs.googleapis.com/v1/documents/{document_id}"
+MAX_BYTES = 4_000_000          # what is taken in from Google: the text with the names of its parts around it
 MAX_ANSWER_BYTES = 800_000     # as JSON; the gateway takes one megabyte for a whole answer
 MAX_ERROR_BYTES = 20_000
 
@@ -59,19 +62,21 @@ class GoogleDocumentTool:
             key = str((opened.credential.credential if opened.ok and opened.credential else {}).get("access_token") or "")
             if not key:
                 raise ProjectAccountRefused("lender_must_sign_in_again")
-            text = await self._read(document_id, key)
-            if text is not None:
+            found = await self._read(document_id, key)
+            if found is not None:
+                title, text = found
                 shown = _within_answer(text)
-                return {"document_id": document_id, "text": shown, "text_cut": len(shown) < len(text),
+                return {"document_id": document_id, "title": title, "text": shown, "text_cut": len(shown) < len(text),
                         "web_url": f"https://docs.google.com/document/d/{document_id}/edit"}
         # The person sees at their own account that it needs a new sign-in. No link goes to the agent.
         await client.mark_account_auth_failure(used.account_id)
         raise ProjectAccountRefused("lender_must_sign_in_again")
 
-    async def _read(self, document_id: str, key: str) -> str | None:
-        """The text, or None when Google doesn't take the key."""
+    async def _read(self, document_id: str, key: str) -> tuple[str, str] | None:
+        """The title and the text, or None when Google doesn't take the key."""
         async with (httpx.AsyncClient(timeout=20.0, transport=self._transport, follow_redirects=False) as http,
-                    http.stream("GET", EXPORT.format(document_id=document_id), params={"mimeType": "text/plain"},
+                    http.stream("GET", DOCUMENT.format(document_id=document_id), params={
+                        "includeTabsContent": "true", "suggestionsViewMode": "PREVIEW_WITHOUT_SUGGESTIONS", "fields": FIELDS},
                                 headers={"Authorization": f"Bearer {key}"}) as response):
             if response.status_code == 401:
                 return None
@@ -80,7 +85,10 @@ class GoogleDocumentTool:
             body = await _up_to(response, MAX_BYTES)
             if body is None:
                 raise ToolRefused("document_too_large", "The document is too large to be read here.")
-        return body.decode("utf-8-sig", "replace")
+        try:
+            return text_of(json.loads(body))
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+            raise ToolRefused("document_not_readable_now", "Google's answer could not be read.", retryable=True) from None
 
 
 async def _up_to(response: httpx.Response, limit: int) -> bytes | None:
@@ -106,15 +114,16 @@ def _document_id(document: str) -> str:
 def _no(status: int, body: bytes | None) -> Exception:
     """Our own word for Google's no. Its message isn't passed on."""
     try:
-        reasons = {str(row.get("reason") or "") for row in json.loads(body or b"{}")["error"]["errors"]}
+        error = json.loads(body or b"{}")["error"]
+        reasons = {str(row.get("reason") or "") for row in [*(error.get("errors") or []), *(error.get("details") or [])]}
     except (ValueError, KeyError, TypeError, AttributeError):
         reasons = set()
     if status == 403 and reasons & _SCOPE:
         return ProjectAccountRefused("lender_must_allow_at_the_provider")
-    if "exportSizeLimitExceeded" in reasons:
-        return ToolRefused("document_too_large", "The document is too large to be read here.")
     if status == 404:
         return ToolRefused("document_not_found", "This account doesn't find the document. It may not be shared with it.")
+    if status == 400:   # it answers so for a file that is no Google document
+        return ToolRefused("document_not_allowed", "This is no Google document, or it can't be read as one.")
     if status == 403 and not any("limit" in reason.lower() for reason in reasons):
         return ToolRefused("document_not_allowed", "This account may not read this document, or it is no Google document.")
     return ToolRefused("document_not_readable_now", "Google didn't give the document now.",
