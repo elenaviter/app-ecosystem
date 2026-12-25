@@ -10012,7 +10012,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             )
             left_out = [str(item) for item in result.get("left_out") or ()]
             return _delegated_to_kdcube_html_done(
-                title="Connection complete",
+                title="Connected, but not everything was allowed" if left_out else "Connection complete",
                 body=(f"Connected {label}, without: {', '.join(left_out)}. To add it, start the connection once more and "
                       f"allow it at {result.get('provider_label')}." if left_out
                       else f"Connected {label}. You can close this tab and return to KDCube."),
