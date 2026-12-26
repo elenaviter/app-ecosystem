@@ -17,7 +17,7 @@ import { subscribeConnectionHubEvents } from '../../api/dataBus';
 import { DelegatedResourceCatalog, operationRows } from './DelegatedResourceCatalog';
 import { AgentCardConsentReview } from './AgentCardConsentReview';
 import { agentJoin, agentMay } from './agentJoin';
-import { decisionProblem } from './consentProblem';
+import { decideThroughDrop, decisionProblem } from './consentProblem';
 import {
   agentCardConsentRequest,
   agentCardResolutionMessage,
@@ -2076,7 +2076,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
         setOAuthDraftAttempt((n) => n + 1);
       };
       try {
-        const result = await approveOAuthConsent({
+        const result = await decideThroughDrop(() => approveOAuthConsent({
           draftId: oauthDraft.draft_id,
           label: label.trim() || oauthDraft.selection.label || 'Connected client',
           resourceGrants: effectiveResourceGrants,
@@ -2087,7 +2087,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
           properties: applicationOperationProperties,
           expectedCardRevision: oauthDraft.card_revision,
           expectedCatalogVersion: oauthDraft.catalog_version,
-        });
+        }));
         if (consentCatalogChanged(result)) {
           showCurrentChoices();
           return;
@@ -2140,7 +2140,7 @@ export function DelegatedAccessPanel({ openParams, onFocusDone }: {
     setOAuthDecisionBusy(true);
     setOAuthDraftError('');
     try {
-      const result = await denyOAuthConsent(oauthDraft.draft_id);
+      const result = await decideThroughDrop(() => denyOAuthConsent(oauthDraft.draft_id));
       if (!result?.ok || !result.redirect_url) {
         setOAuthDraftError(result?.error_description || result?.message || result?.error || 'Authorization was not cancelled.');
         return;

@@ -136,6 +136,19 @@ test('the server is away while the page is open: it says so, and the same page a
   assert.equal((await view.sent()).decision, 'approve')
 })
 
+for (const name of ['Approve', 'Deny']) test(`the answer to ${name} is lost on the way: the page sends the same once more and goes on by itself`, async (t) => {
+  const view = await open(t, 'worker')
+  if (!view) return
+  await view.short()
+  await view.page.evaluate(() => { window.__loseAnswer = true })
+  await view.button(name).click()
+  await view.page.waitForFunction(() => window.location.hash === '#decided', null, { timeout: 10000 })
+  const sent = await view.page.evaluate(() => window.__decisions)
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent[0], sent[1])
+  assert.equal(await view.page.getByRole('alert').count(), 0)
+})
+
 // The page is shown in a frame of another page, lower than any window: at a laptop of 680 px it has about 410, on a
 // small phone 340, less the page's own margins.
 for (const [frame, viewport] of [['laptop frame', { width: 522, height: 380 }], ['phone frame', { width: 322, height: 484 }], ['small phone frame', { width: 307, height: 307 }], ['laptop frame, large text', { width: 348, height: 253 }]]) {

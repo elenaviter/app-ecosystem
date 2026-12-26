@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { LOST_CHANGE } from '../src/api/lostRead.ts'
-import { CONSENT_SERVER_AWAY, decisionProblem } from '../src/features/delegatedAccess/consentProblem.ts'
+import { CONSENT_SERVER_AWAY, DECISION_UNKNOWN, decideThroughDrop, decisionProblem } from '../src/features/delegatedAccess/consentProblem.ts'
 import { agentJoin, agentMay } from '../src/features/delegatedAccess/agentJoin.ts'
 
 // The form a server answered a real agent's sign-in with: the key is the declared pattern, the entry is empty, a client of
@@ -74,4 +74,34 @@ test('a server that is away is said plainly; a refusal keeps its own sentence', 
   const failed = (more) => Object.assign(new Error('said by the server'), more)
   for (const error of [new TypeError('Failed to fetch'), new Error(LOST_CHANGE), failed({ status: 502, code: '' }), failed({ status: 503 })]) assert.equal(decisionProblem(error), CONSENT_SERVER_AWAY)
   for (const error of [failed({ status: 503, code: 'delegated_cards_unavailable' }), failed({ status: 400 })]) assert.equal(decisionProblem(error), 'said by the server')
+})
+
+test('a decision whose answer was lost is sent once more, unchanged; a refusal never', async () => {
+  const failed = (more) => Object.assign(new Error('said by the server'), more)
+  const run = async (...answers) => {
+    let sent = 0
+    const send = async () => {
+      const answer = answers[sent]
+      sent += 1
+      if (answer instanceof Error) throw answer
+      return answer
+    }
+    const outcome = await decideThroughDrop(send, 0).catch((error) => error)
+    return [sent, outcome]
+  }
+  const ok = { ok: true, redirect_url: '#done' }
+  assert.deepEqual(await run(ok), [1, ok])
+  assert.deepEqual(await run(new Error(LOST_CHANGE), ok), [2, ok])
+  assert.deepEqual(await run(failed({ status: 502, code: '' }), ok), [2, ok])
+  const refused = failed({ status: 409, code: 'consent_catalog_changed' })
+  assert.deepEqual(await run(refused, ok), [1, refused])
+  // never a third time, and then the button is the person's again
+  const [sent, away] = await run(new Error(LOST_CHANGE), new Error(LOST_CHANGE), ok)
+  assert.deepEqual([sent, decisionProblem(away)], [2, CONSENT_SERVER_AWAY])
+  // a server that keeps no answer says the request is gone: the first press may have counted
+  const [, gone] = await run(new Error(LOST_CHANGE), failed({ status: 410, code: 'oauth_consent_draft_unavailable' }))
+  assert.equal(decisionProblem(gone), DECISION_UNKNOWN)
+  // without a lost answer before it, the same refusal keeps its own sentence
+  const [, expired] = await run(failed({ status: 410, code: 'oauth_consent_draft_unavailable' }))
+  assert.equal(decisionProblem(expired), 'said by the server')
 })
