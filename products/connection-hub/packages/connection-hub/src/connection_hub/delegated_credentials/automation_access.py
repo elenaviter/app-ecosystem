@@ -2504,13 +2504,9 @@ class AutomationAccessService:
         which stay listed for renewal until revoked. Guards and pickers keep
         reading the active list."""
         authorities = await self._cards().list_current(
-            subject_hash=_subject_key(grantor_subject)
+            subject_hash=_subject_key(grantor_subject), credentialless=False
         )
-        return [
-            record_from_card(authority)
-            for authority in authorities
-            if not authority_is_credentialless(authority)
-        ]
+        return [record_from_card(authority) for authority in authorities]
 
     async def _list_all_owner_records(
         self,

@@ -30,6 +30,7 @@ from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
     CardCurrentPointer,
     CardRecordError,
+    authority_is_credentialless,
     card_authority_payload_hash,
     card_revision_name,
 )
@@ -243,13 +244,56 @@ class BundleStorageDelegatedCardStore:
         if self.card_rows is not None:
             from .pointer_authority import ABSENT_POINTER
 
+            credentialless = await self._credentialless_revisions(
+                subject_hash=subject_hash, access_id=access_id, document=document)
             await _guard_row(self.card_rows, path)
             await self.card_rows.write_pointer(subject_hash=subject_hash, access_id=access_id,
-                                               document=ABSENT_POINTER if document is None else dict(document))
+                                               document=ABSENT_POINTER if document is None else dict(document),
+                                               credentialless=credentialless)
         if document is None:
             await unlink_guarded_async(path)
         else:
             await write_json_atomic(path, dict(document))
+
+    async def _credentialless_revisions(self, *, subject_hash: str, access_id: str,
+                                        document: dict | None) -> list[str] | None:
+        """Of the stored versions a pointer document names, those that carry no credential.
+
+        Read from the versions themselves, here, where every pointer is written, so no writer can forget it or say
+        something else. A version never changes, so this stays true for good. ``None`` when one of them cannot be
+        read as the document names it: then the Card is opened by every listing, which says what is wrong with it.
+        """
+        found: list[str] = []
+        sides = [document, *((document or {}).get(name) for name in ("before", "after"))]
+        for side in sides:
+            if not isinstance(side, dict) or not side.get("revision_name") or side["revision_name"] in found:
+                continue
+            try:
+                payload = self._card_value(await self._read_revision_document(
+                    subject_hash=subject_hash, access_id=access_id, revision_name=side["revision_name"]))
+                if payload is None or card_authority_payload_hash(payload) != side.get("content_hash"):
+                    return None
+                if authority_is_credentialless(CardAuthority.from_mapping(payload)):
+                    found.append(side["revision_name"])
+            except (CardRecordError, CardStorageError, OSError, TypeError, ValueError):
+                return None
+        return found
+
+    async def fill_credentialless(self, *, subject_hash: str) -> int:
+        """Look once at one owner's Cards whose rows are from before the column; how many rows were filled."""
+        from ...concurrency import bounded_gather
+
+        if self.card_rows is None:
+            return 0
+
+        async def one(access_id: str, document: dict) -> bool:
+            names = await self._credentialless_revisions(
+                subject_hash=subject_hash, access_id=access_id, document=document)
+            return names is not None and await self.card_rows.fill_credentialless(
+                subject_hash=subject_hash, access_id=access_id, document=document, credentialless=names)
+
+        rows = await self.card_rows.owner_pointers_not_looked_at(subject_hash=subject_hash)
+        return sum(await bounded_gather([one(access_id, document) for access_id, document in rows.items()]))
 
     def card_version_marker_path(self, txn: str) -> pathlib.Path:
         return self._root / "card-versions" / f"{txn}.json"
@@ -319,31 +363,40 @@ class BundleStorageDelegatedCardStore:
             payload, subject_hash=subject_hash, access_id=access_id, consult_decision=consult_decision)
 
     async def read_listed_pointers(
-        self, *, subject_hash: str, access_ids: list[str]
+        self, *, subject_hash: str, access_ids: list[str], credentialless: bool = True
     ) -> dict[str, CardCurrentPointer | None]:
         """The committed pointer of each of one owner's Cards, for a listing (``consult_decision=False``).
 
         Where the pointers are database rows, one query reads them all; a Card without a row still reads its
         file. An operation that holds Card locks reads Card by Card, because each such read is recorded or
         claims its row.
+
+        ``credentialless=False`` leaves out (``None``) a Card whose current version is known to carry no
+        credential. One nobody has looked at stays in, and its reader decides from the Card itself.
         """
         from ...concurrency import bounded_gather
         from .locks import current_lock_session
         from .pointer_authority import ABSENT_POINTER
 
         documents: dict[str, dict] = {}
+        left_out: dict[str, frozenset[str]] = {}
         read_all = getattr(self.card_rows, "read_owner_pointers", None)
         if read_all is not None and current_lock_session() is None:
             documents = await read_all(subject_hash=subject_hash)
+            if not credentialless:
+                left_out = await self.card_rows.read_owner_credentialless(subject_hash=subject_hash)
 
         async def one(access_id: str) -> CardCurrentPointer | None:
             document = documents.get(access_id)
             if document is None:
                 return await self.read_current(subject_hash=subject_hash, access_id=access_id,
                                                consult_decision=False)
-            return await self._resolve_pointer_document(
+            pointer = await self._resolve_pointer_document(
                 None if document == ABSENT_POINTER else document,
                 subject_hash=subject_hash, access_id=access_id, consult_decision=False)
+            if pointer is not None and pointer.revision_name in left_out.get(access_id, ()):
+                return None
+            return pointer
 
         return dict(zip(access_ids, await bounded_gather([one(access_id) for access_id in access_ids])))
 

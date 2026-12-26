@@ -40,6 +40,7 @@ from connection_hub.delegated_credentials.cards.model import (
     CardCredentialHandles,
     ControlCardBinding,
     NamedServiceSelection,
+    authority_is_credentialless,
     authority_is_usable,
 )
 from connection_hub.delegated_credentials.cards.service import CardConflict, replace_state
@@ -284,11 +285,12 @@ class _Persistence:
             return None
         return entry
 
-    async def list_current(self, *, subject_hash):
+    async def list_current(self, *, subject_hash, credentialless=True):
         return [
             authority
             for authority, _ in self.cards.values()
             if self._owned(authority, subject_hash) and authority.state == CARD_STATE_ACTIVE
+            and (credentialless or not authority_is_credentialless(authority))
         ]
 
     def seed(self, authority: CardAuthority, *, access_token: str = "") -> None:
