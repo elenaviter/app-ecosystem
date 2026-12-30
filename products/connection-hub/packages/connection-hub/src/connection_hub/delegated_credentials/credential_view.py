@@ -213,7 +213,7 @@ class DelegatedCredentialView:
         # resource_grants: the map (agent clients), or synthesized from a single
         # `resource` + scopes (OAuth single-resource clients). The map is taken
         # WHOLE from the first source that carries one, never unioned across
-        # sources (W652): the live guard re-derives the credential's attrs from
+        # sources: the live guard re-derives the credential's attrs from
         # the live Card, while the stored access grant keeps its issuance map at
         # the top level, so a union would re-add a resource the live Card dropped.
         resource_grants: dict[str, tuple[str, ...]] = {}

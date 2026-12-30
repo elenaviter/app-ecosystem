@@ -345,7 +345,7 @@ async def test_request_reports_ingress_rejection_without_waiting_for_outcome() -
 
 @pytest.mark.asyncio
 async def test_ingress_rejection_keeps_the_wait_the_server_named() -> None:
-    """W1341: a refusal that says when to come back (the gateway's breaker, a publish limit) keeps that wait, so the
+    """A refusal that says when to come back (the gateway's breaker, a publish limit) keeps that wait, so the
     caller retries when the server says instead of doubling a backoff past it."""
 
     socket = _Socket()
@@ -662,7 +662,7 @@ async def test_socketio_ack_timeout_without_result_is_outcome_unknown() -> None:
     await client.close()
 
 
-# W448 (2026-10-01): one host's relay logs showed 99 of 147 ingress.ack
+# One host's relay logs showed 99 of 147 ingress.ack
 # timeouts against a 15 s deadline firing more than 3 s late, and the error
 # described the socket only as it was when the request began
 # (connection_active=true). These fields describe the wait as it ended.
@@ -994,7 +994,7 @@ class _RestartingPlatformSocket(_Socket):
 
 @pytest.mark.asyncio
 async def test_a_refused_upgrade_during_a_platform_restart_is_a_transport_failure() -> None:
-    # dev-main 2026-09-26 03:55Z: socketio fired connect_error("Connection
+    # Seen once: socketio fired connect_error("Connection
     # error") for a 404 upgrade, the client raised DataBusIngressRejected, and
     # the relay exited instead of retrying.
     from socketio.exceptions import ConnectionError as SocketIOConnectionError
@@ -1312,7 +1312,7 @@ class _DnsFailingSocket(_Socket):
 
 @pytest.mark.asyncio
 async def test_a_transport_failure_logs_its_exception_chain_without_urls(caplog) -> None:
-    # W461: "reason=Connection error" alone could not tell DNS, TCP, TLS,
+    # "reason=Connection error" alone could not tell DNS, TCP, TLS,
     # a timeout or an ingress status apart.
     import logging
 

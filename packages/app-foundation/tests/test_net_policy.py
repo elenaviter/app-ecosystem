@@ -21,6 +21,7 @@ from app_foundation.net import (
     OutboundEndpointDenied,
     OutboundEndpointPolicy,
     guarded_async_transport,
+    is_public_address,
 )
 
 
@@ -292,3 +293,25 @@ async def test_unix_sockets_are_refused() -> None:
     backend = GuardedNetworkBackend(inner=_RecordingBackend(), endpoint_policy=OutboundEndpointPolicy(resolver=_resolver))
     with pytest.raises(RuntimeError, match="endpoint_unix_socket_forbidden"):
         await backend.connect_unix_socket("/var/run/docker.sock")
+
+
+@pytest.mark.parametrize(
+    "address",
+    [
+        "10.0.0.5", "127.0.0.1", "169.254.169.254", "100.64.0.1", "224.0.0.1", "0.0.0.0",
+        "::", "::1", "fd00::1", "fe80::1", "fec0::1", "ff02::1", "ff0e::1",
+        "::ffff:10.0.0.5", "::ffff:0:10.0.0.5", "::10.0.0.5", "::127.0.0.1",
+        "64:ff9b::10.0.0.5", "64:ff9b::169.254.169.254", "64:ff9b:1::10.0.0.5",
+        "2002:a00:5::1", "2001:0:a00:5::1", "not-an-address", "",
+    ],
+)
+def test_an_address_that_is_not_public_is_refused_in_every_form(address):
+    assert is_public_address(address) is False
+
+
+@pytest.mark.parametrize(
+    "address",
+    ["8.8.8.8", "2606:4700:4700::1111", "::ffff:8.8.8.8", "64:ff9b::8.8.8.8"],
+)
+def test_a_public_address_is_allowed_in_every_form(address):
+    assert is_public_address(address) is True

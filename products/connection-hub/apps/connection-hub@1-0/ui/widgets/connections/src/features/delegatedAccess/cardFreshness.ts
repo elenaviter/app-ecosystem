@@ -1,4 +1,4 @@
-// W587, the operator's rule (2026-10-06 13:43): the Hub editor loads a Card
+// The rule: the Hub editor loads a Card
 // when it is opened and again on Edit; an edit made on a version the server
 // has since replaced cannot be saved until the person reloads the Card. The
 // decisions live here, as pure functions, so they are tested by behaviour.
@@ -35,7 +35,7 @@ export function pinAfterRefusal(pin: number | null): number | null {
   return pin;
 }
 
-/** W755 (operator diagram, 2026-10-11): "identical ──► ok "nothing to save" (no new revision)". */
+/** "identical ──► ok "nothing to save" (no new revision)". */
 export const NOTHING_TO_SAVE_MESSAGE = 'Nothing to save: this Card already holds these choices.';
 
 export function isNothingToSave(result: { ok?: boolean; unchanged?: boolean } | null | undefined): boolean {
@@ -47,7 +47,7 @@ export function pinAfterSave(pin: number | null, saved: { card_revision?: number
   return saved?.card_revision ?? pin;
 }
 
-/** W727: a committed write's answer moves the pin to the revision it wrote:
+/** A committed write's answer moves the pin to the revision it wrote:
  *  for a project-managed Card, the project transaction's committed revision
  *  (a Card read back may still be behind it), otherwise the Card it returned.
  *  Each focused grant after a Save is made against the revision the previous
@@ -72,7 +72,7 @@ export function withNewerCard<T extends { access_id: string; card_revision?: num
   record: T | null | undefined,
 ): T[] {
   // The SAME array when nothing is newer: a read must never change the list's
-  // identity for nothing, or anything keyed on the list fires again (W587 loop).
+  // identity for nothing, or anything keyed on the list fires again.
   if (!record) return items;
   const index = items.findIndex((item) => item.access_id === record.access_id);
   if (index < 0 || (record.card_revision ?? 0) <= (items[index].card_revision ?? 0)) return items;
@@ -100,7 +100,7 @@ export function withLinkedOperation(
   return { ...operations, [resource]: Array.from(new Set([...(operations[resource] || []), operation])) };
 }
 
-/** W587 follow-up (EMain 15:13): the refusals that mean the Card or its catalog
+/** The refusals that mean the Card or its catalog
  *  moved since the editor read it. Only these make an edit stale; every other
  *  409 is a plain refusal shown with the server's own reason, Save still open. */
 export const STALE_EDIT_REFUSALS: ReadonlySet<string> = new Set([
@@ -116,12 +116,12 @@ export function isStaleEditRefusal(result: { status?: number; error?: string } |
   return Number(result?.status) === 409 && STALE_EDIT_REFUSALS.has(String(result?.error || ''));
 }
 
-/** Live 2026-10-09 21:23Z: a Control link spun on "Opening the requested Card..." because its one read
+/** Seen live: a Control link spun on "Opening the requested Card..." because its one read
  *  never answered (no timeout). The open read waits this long, then offers "Try again"; an answer that
- *  arrives later still opens the Card. 45 s, not less: the same read took 14 s live while Problem Board
- *  authorized each catalog operation one by one (Main, 21:37Z), and a slow answer must still open. */
+ *  arrives later still opens the Card. 45 s, not less: the same read took 14 s live while the project host
+ *  authorized each catalog operation one by one, and a slow answer must still open. */
 export const CONTROL_OPEN_READ_SECONDS = 45;
-export const CONTROL_OPEN_TIMEOUT_MESSAGE = 'Connection Hub did not answer in time. Try again.';
+export const CONTROL_OPEN_TIMEOUT_MESSAGE = 'The answer took too long. Try again.';
 
 /** Runs ``onTimeout`` once if ``promise`` has not settled within ``ms``; returns the cancel. */
 export function onPendingTooLong(promise: Promise<unknown>, ms: number, onTimeout: () => void): () => void {

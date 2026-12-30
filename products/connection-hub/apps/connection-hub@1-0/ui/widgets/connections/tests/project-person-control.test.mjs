@@ -94,17 +94,17 @@ test('an ordinary Card has no project person route', () => {
   }), null)
 })
 
-test('W260 scope: only a project-held person Control Card is read only; any other Control Card is not', async () => {
+test('only a project-held person Control Card is read only; any other Control Card is not', async () => {
   const { projectPersonControlCoordinates } = await import('../src/features/delegatedAccess/projectPersonControl.ts')
   assert.equal(projectPersonControlCoordinates({ properties: {} }), null)
   assert.equal(projectPersonControlCoordinates({ properties: { 'connection_hub.agent_capability_control': {} } }), null)
 })
 
-// W424: "Open <Control Card>" on a person's My Card failed with
+// "Open <Control Card>" on a person's My Card failed with
 // control_card_not_found while the Team route opened the same Card: the
 // button read the project-held Card as the signed-in person's own.
 test('a My Card link opens the person project Control Card through the project and the person', () => {
-  // claude-main's regression: an own My Card with a project-held binding
+  // An own My Card with a project-held binding
   // dispatches project_person_control_get {project_ref, target_subject: the viewer}.
   const myCard = {
     source: 'project-person', issuer_kind: 'project-person', issuer_ref: 'work:project:p',
@@ -138,7 +138,7 @@ test('a My Card fails closed without a project ref or person; a non-project bind
   assert.equal(linkedControlOpenTarget(plain, { control_id: '  ', issuer_ref: 'x' }), null)
 })
 
-test('an agent Card under a project Control Card opens it through the project, not as its creator (W920)', () => {
+test('an agent Card under a project Control Card opens it through the project, not as its creator', () => {
   // Live 2026-10-21: an admin who did not create KDCube Maintenance's Control Card pressed
   // "Open KDCube Maintenance" on an agent Card and control_card_get answered control_card_not_found.
   const agentCard = { source: 'grant', issuer_kind: 'kdcube_agent_descriptor', issuer_ref: 'agent:x', grantor_subject: 'person-2' }
@@ -162,7 +162,7 @@ test('the panel opens the linked Card through the helper and refuses a mismatch'
   const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
   assert.match(panel, /onClick=\{\(\) => void openLinkedControlCard\(item, binding\)\}/)
   assert.match(panel, /const target = linkedControlOpenTarget\(item, binding\);/)
-  // #871: the bound-Card check is the outcome helper's; the panel opens only what it verified.
+  // The bound-Card check is the outcome helper's; the panel opens only what it verified.
   assert.match(panel, /const outcome = linkedControlOpenOutcome\(item\.access_id, target, answer\);/)
   assert.match(panel, /if \(outcome\.open\) switchEdit\(outcome\.open\)/)
   const focus = readFileSync(new URL('../src/features/delegatedAccess/accessCardFocus.ts', import.meta.url), 'utf8')
@@ -177,7 +177,7 @@ test('a My Card names its project Control Card "Control Card", never an account 
   assert.match(panel, /`Card composed with \$\{label\} \(\$\{mode\}\)`/)
 })
 
-test('only a project-held binding routes an agent Card through the project; operator and foreign refs keep control_card_get (W920)', () => {
+test('only a project-held binding routes an agent Card through the project; operator and foreign refs keep control_card_get', () => {
   const agentCard = { source: 'grant', issuer_kind: 'kdcube_agent_descriptor', issuer_ref: 'agent:x', grantor_subject: 'person-2' }
   const cases = [
     [{ issuer_kind: 'application', issuer_ref: 'work:project:q' }, 'project_control_card_get'],

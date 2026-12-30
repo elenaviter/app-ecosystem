@@ -166,6 +166,18 @@ class BundleStorageRemoteMCPOAuthStateStore:
             expires_at=expires_at,
         )
 
+    async def owner_of(self, state: str) -> str:
+        """The person who started, or "" for an unknown state. Consumes nothing."""
+
+        raw_state = _clean(state)
+        if len(raw_state) < 43 or len(raw_state) > 512:
+            return ""
+        digest = _state_digest(raw_state)
+        pointer = await read_json_or_none(self._path(digest))
+        if pointer is None:
+            return ""
+        return self._validate_pointer(pointer, digest)[0]
+
     async def consume(
         self,
         *,

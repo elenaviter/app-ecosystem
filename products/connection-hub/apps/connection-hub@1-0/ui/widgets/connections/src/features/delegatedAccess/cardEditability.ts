@@ -1,4 +1,4 @@
-// W260 (operator ruling, 2026-09-26): Connection Hub is the only Card editor.
+// Connection Hub is the only Card editor.
 // A Card reached through a project is edited here by whoever the project
 // allows, and read by everyone else. The editor says so up front, before any
 // change is made, the same way on all three project paths: a person's Control
@@ -17,7 +17,7 @@ export function cardReadOnlyReason(
 ): string {
   if (!item) return '';
   if (projectPersonControlCoordinates(item)) {
-    // W587 follow-up C: an unanswered permission check is not a refusal.
+    // An unanswered permission check is not a refusal.
     if (personControlViewer?.can_edit === null) return '';
     return personControlViewer?.can_edit ? '' : projectPersonControlNotice(personControlViewer);
   }
@@ -26,7 +26,7 @@ export function cardReadOnlyReason(
   return '';
 }
 
-/** W587 follow-up C (EMain 15:54): the project's permission check did not answer
+/** The project's permission check did not answer
  *  (for example while the board reloaded). It is not a refusal, so the viewer is
  *  not told "a project admin decides this", and it is not a yes either: Save
  *  stays disabled (fail closed) while Edit stays, because pressing Edit reads
@@ -34,7 +34,7 @@ export function cardReadOnlyReason(
 export const PERMISSION_UNKNOWN_MESSAGE =
   'Your permission to edit this Card could not be checked just now. Press Edit to check again; saving waits until the check answers.';
 
-/** The same unknown permission, because the board is restarting (W587 C). */
+/** The same unknown permission, because the board is restarting. */
 export const PROJECT_RESTARTING_EDIT_MESSAGE =
   `${PROJECT_RESTARTING_MESSAGE} Press Edit to check again; saving waits until the check answers.`;
 

@@ -4,7 +4,7 @@ import test from 'node:test'
 
 import { MANAGED_GRANT_NOTE, managedGrantsOf, withManagedGrantsAsHeld } from '../src/features/delegatedAccess/managedGrants.ts'
 
-// W661 S5 (operator, 2026-10-09): a permission that only the application's own operation sets is
+// A permission that only the application's own operation sets is
 // disabled in the Card editor and never sent as a change; generic, with a synthetic application here.
 const R = 'https://synthetic.example/api/app*'
 const managedFor = (resource) => managedGrantsOf(resource === R ? { managed_grants: ['app:steward'] } : {})
@@ -42,9 +42,9 @@ test('the editor disables managed grants with the generic note and keeps them ou
   assert.doesNotMatch(readFileSync(new URL('../src/features/delegatedAccess/managedGrants.ts', import.meta.url), 'utf8'), /work:|problem.board/i)
 })
 
-test('W560: an operation the application decides for a person is shown as held, disabled, and kept as held on Save', () => {
+test('an operation the application decides for a person is shown as held, disabled, and kept as held on Save', () => {
   const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
-  // W748: an undecided row with a declared membership mark shows that; otherwise what the Card holds.
+  // An undecided row with a declared membership mark shows that; otherwise what the Card holds.
   assert.match(panel, /checked=\{operation\.managed[\s\S]{0,400}?\? operation\.in_effect\s*: \(\(item\.resource_operations \|\| \{\}\)\[resource\] \|\| \[\]\)\.includes\(operation\.name\)\)\s*: selected\}/)
   assert.match(panel, /disabled=\{operation\.managed === true\}/)
   assert.match(panel, /\{operation\.managed \? <small className="grant-chip-managed">\{MANAGED_OPERATION_NOTE\}<\/small> : null\}/)

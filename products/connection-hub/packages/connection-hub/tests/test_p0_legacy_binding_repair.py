@@ -1,8 +1,8 @@
-"""P0, 10 Oct 2026: a legacy person Control (issued before W502 bound C under P) and a My Card with an older
+"""A legacy person Control (issued before C was bound under P) and a My Card with an older
 holder are bound at bundle load exactly as new Cards are; the Card-edit PLAN check then passes; a second
 load changes nothing.
 
-Live 11:07Z every Control Card save was refused card_plan_update_scope_invalid by
+Seen live: every Control Card save was refused card_plan_update_scope_invalid by
 ``existing_card_selection_plan._target_identity`` (kept strict). Live probe 11:2xZ: all 7 person Controls
 unbound, 4 My Cards with an older holder, one P per project.
 """
@@ -28,10 +28,10 @@ from connection_hub.delegated_credentials.legacy_binding_repair import repair_le
 from connection_hub.delegated_credentials.project_identity_lifecycle import ProjectPersonCardIdentity
 
 from test_project_person_access import PROJECT_REF, TARGET
-from test_w502_my_card_fence_real_path import ADMIN, GRANT, OPERATION, _control
-from test_w580_bound_card_writers import _memories
-from test_w502_person_control_binding import CREATOR, OTHER_CREATOR, _create, _locator, _project_control, _service
-from test_w580_bound_card_writers import redis_client  # noqa: F401 - fixture
+from test_my_card_fence_real_path import ADMIN, GRANT, OPERATION, _control
+from test_bound_card_writers import _memories
+from test_person_control_binding import CREATOR, OTHER_CREATOR, _create, _locator, _project_control, _service
+from test_bound_card_writers import redis_client  # noqa: F401 - fixture
 
 
 async def _my(h):
@@ -142,7 +142,7 @@ class _Grants:
 
 async def _live_card_transactions(h):
     """As live (entrypoint._bind_card_transactions): the REAL coordinator on a PostgreSQL decision store,
-    with the project scope managed (W578). Returns the pool to close."""
+    with the project scope managed. Returns the pool to close."""
     import asyncpg
     from connection_hub.delegated_credentials.cards import composition
 
@@ -157,7 +157,7 @@ async def _live_card_transactions(h):
 
 @pytest.mark.asyncio
 async def test_with_card_transactions_on_as_live_the_legacy_cards_are_still_bound(tmp_path, redis_client):  # noqa: F811
-    # Review of f5d4d453 (claude-app@spark1, B1): live, attach refused the managed P and the repair bound nothing.
+    # Seen live: attach refused the managed P and the repair bound nothing.
     if not _dsn():
         pytest.skip("needs CONNECTION_HUB_TEST_POSTGRES_DSN(_FILE): a disposable PostgreSQL")
     h = await _service(tmp_path, redis_client)
@@ -209,7 +209,7 @@ async def _plan_save(h, card, selection, request_id):
 
 @pytest.mark.asyncio
 async def test_after_the_repair_a_legacy_c_save_plans_and_commits_with_card_transactions_on(tmp_path, redis_client):  # noqa: F811
-    """Main (#725): the operator's own save, end to end on the Hub, with Card transactions on as live."""
+    """The operator's own save, end to end on the Hub, with Card transactions on as live."""
     from datetime import datetime, timezone
     from connection_hub.delegated_credentials.cards import transaction_store as tx
     from connection_hub.delegated_credentials.cards.model import CardAuthority
@@ -241,7 +241,7 @@ async def test_after_the_repair_a_legacy_c_save_plans_and_commits_with_card_tran
         assert [(m[2].access_id, m[3]) for m in members] == [(bound.access_id, "update")]
 
         decisions = Decisions()
-        tx.bind_transaction_decisions(h.store, decisions)  # the coordinator's recorded decision, as PB records it
+        tx.bind_transaction_decisions(h.store, decisions)  # the coordinator's recorded decision, as the project host records it
 
         class _Reservations:  # live: the Hub's catalog store (entrypoint passes catalog_store)
             def __init__(self):
@@ -301,7 +301,7 @@ async def _older_my(h):
 
 @pytest.mark.asyncio
 async def test_a_my_card_is_not_touched_without_exactly_one_root_p(tmp_path, redis_client):  # noqa: F811
-    """codex-infra review: the My repair has C's eligibility. Zero roots, then two roots: nothing changes."""
+    """The My repair has C's eligibility. Zero roots, then two roots: nothing changes."""
     h = await _service(tmp_path, redis_client)
     h.port.locator = None
     assert (await _create(h))["project_control_binding"] == "no_project_control"
@@ -333,7 +333,7 @@ async def test_a_my_card_whose_c_is_bound_to_a_foreign_p_is_not_touched(tmp_path
 
 @pytest.mark.asyncio
 async def test_a_legacy_c_with_extra_property_keys_saves_and_keeps_them(tmp_path, redis_client):  # noqa: F811
-    """Live probe 11:3xZ: C_with_other_property_keys=3. PB's save sends only its SELECTION_FIELDS (grants,
+    """Live probe 11:3xZ: C_with_other_property_keys=3. The project host's save sends only its SELECTION_FIELDS (grants,
     operations, named-service operations, accounts; never properties), so the PLAN keeps the Card's own
     properties and card_plan_undisplayed_change does not fire."""
     if not _dsn():

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W606: a committed Card edit moves its handle binding, never the credential.
+"""A committed Card edit moves its handle binding, never the credential.
 
 A credential-bearing Card's PostgreSQL handle row names the Card revision and
 expiry it serves, and the strict reader refuses any other. A coordinated edit
@@ -10,7 +10,7 @@ of the ACTIVE row to the committed AFTER, by compare-and-set on the row's
 whole identity as the edit's intent pinned it. The bearer, session id,
 resident secret reference and fingerprint stay byte-identical: the token is a
 pointer, and what it may do is resolved from the live Card when it is
-presented (operator, 7 October 2026). A row that is gone, ended or no longer
+presented. A row that is gone, ended or no longer
 that identity is ``superseded``: nothing is written, nothing is revived.
 """
 

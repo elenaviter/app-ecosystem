@@ -4,6 +4,7 @@ from app_foundation.net.policy import (
     AddressResolver,
     OutboundEndpointDenied,
     OutboundEndpointPolicy,
+    is_public_address,
     resolve_endpoint_addresses,
 )
 from app_foundation.net.transport import GuardedNetworkBackend, guarded_async_transport
@@ -14,5 +15,6 @@ __all__ = [
     "OutboundEndpointDenied",
     "OutboundEndpointPolicy",
     "guarded_async_transport",
+    "is_public_address",
     "resolve_endpoint_addresses",
 ]

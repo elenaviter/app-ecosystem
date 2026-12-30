@@ -1,4 +1,4 @@
-"""W2585: the project host reads the launch consents in force for the people it names; nobody else can."""
+"""The project host reads the launch consents in force for the people it names; nobody else can."""
 
 from __future__ import annotations
 

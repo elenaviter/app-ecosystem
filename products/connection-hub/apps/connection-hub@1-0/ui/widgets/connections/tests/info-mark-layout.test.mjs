@@ -4,7 +4,7 @@ import test from 'node:test'
 import { bubblePlacement } from '../src/components/bubblePlacement.ts'
 import { launchBrowser, startFixtureServer } from './browser-fixture.mjs'
 
-// Operator, 2026-09-26 (W360): on the Card screen an operation's info bubble
+// On the Card screen an operation's info bubble
 // (`review.assign`) opened partly past the right edge of the viewport. Every
 // bubble stays inside the viewport at any width.
 

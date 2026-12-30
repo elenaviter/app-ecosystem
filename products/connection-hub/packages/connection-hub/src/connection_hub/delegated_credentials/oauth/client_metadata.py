@@ -24,6 +24,8 @@ from urllib.parse import unquote, urlsplit
 
 import aiohttp
 
+from app_foundation.net import is_public_address
+
 from connection_hub.delegated_credentials.oauth.clients import (
     CLIENT_REGISTRATION_METADATA_DOCUMENT,
     PublicClient,
@@ -153,14 +155,6 @@ def validate_client_metadata_url(
     return host, port
 
 
-def _public_address(value: str) -> bool:
-    try:
-        address = ipaddress.ip_address(value)
-    except ValueError:
-        return False
-    return address.is_global
-
-
 async def resolve_public_addresses(host: str, port: int) -> tuple[str, ...]:
     loop = asyncio.get_running_loop()
     try:
@@ -178,7 +172,7 @@ async def resolve_public_addresses(host: str, port: int) -> tuple[str, ...]:
             status_code=503,
         ) from exc
     addresses = tuple(dict.fromkeys(str(row[4][0]) for row in rows))
-    if not addresses or not all(_public_address(address) for address in addresses):
+    if not addresses or not all(is_public_address(address) for address in addresses):
         raise ClientMetadataError(
             "invalid_client",
             "client metadata host resolves to a non-public address",
@@ -254,7 +248,7 @@ async def fetch_client_metadata_document(
             "client metadata host resolution timed out",
             status_code=503,
         ) from exc
-    if not addresses or not all(_public_address(address) for address in addresses):
+    if not addresses or not all(is_public_address(address) for address in addresses):
         raise ClientMetadataError(
             "invalid_client",
             "client metadata host resolves to a non-public address",

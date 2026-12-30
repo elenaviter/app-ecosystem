@@ -1,9 +1,9 @@
 import type { Registry } from './anonymize'
 
 /**
- * W1347: the screen half. One MutationObserver on the app root shows stand-ins in what a person sees: text, the
+ * The screen half. One MutationObserver on the app root shows stand-ins in what a person sees: text, the
  * attributes a person or a film sees (title, placeholder, aria-label, alt, a link's href) and the value of a text
- * field. The review (10 Dec), point 3: only what React owns is changed, and only in place:
+ * field. The review, point 3: only what React owns is changed, and only in place:
  * a text node's nodeValue, an attribute's value, an input's value property. No node is ever replaced, split or wrapped,
  * so React's next update finds the nodes it made. A field whose value was replaced is made read-only, so a stand-in is
  * never typed over or saved; the form keeps its own state. Point 2: every original is kept, and detach writes each one
@@ -111,7 +111,7 @@ export function attachAnonymizer(root: Element, registry: Registry): Anonymizer 
   observer.observe(root, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: [...ATTRIBUTES] })
   const onFocus = (event: Event) => { if (event.target && isField(event.target as Node)) field(event.target as HTMLInputElement) }
   root.addEventListener('focusin', onFocus)
-  // The review (10 Dec): React writes a controlled field's value property on every update whose
+  // The review: React writes a controlled field's value property on every update whose
   // DOM value differs from its prop (ours always does while on), and a property write makes no mutation record. A
   // frame loop reads the fields again before each paint, so the real value is never painted. While on only; detach stops it.
   const raf = typeof requestAnimationFrame === 'function' ? requestAnimationFrame : undefined

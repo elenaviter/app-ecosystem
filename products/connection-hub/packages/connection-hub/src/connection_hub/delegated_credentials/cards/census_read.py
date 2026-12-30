@@ -1,10 +1,10 @@
-"""W502: a signed, optimistic read of one project's person Cards and the active catalog.
+"""A signed, optimistic read of one project's person Cards and the active catalog.
 
-An initiator such as Problem Board computes its business check (the last
+An initiator such as the project host computes its business check (the last
 usable administrator) over the exact Control and My Card revisions and the
 active catalog, then names them as read reservations in its intent
 (``card:``, ``card-absent:``, ``catalog-active:``). This operation gives it
-those inputs, server to server (CodeApp 20:17):
+those inputs, server to server:
 
 - authenticated exactly like ``card_transaction_participant``: the caller is
   the admission proof's service id from the same caller descriptor, with a
@@ -17,7 +17,7 @@ those inputs, server to server (CodeApp 20:17):
   Cards are readable, then follows the QUALIFIED identity path: the My Card's
   edge identity from its raw provenance (``ProjectPersonCardIdentity``), edge
   validation against the current Control, and the complete upstream Control
-  chain through ``compose_control_hierarchy`` (W579: upstream P op_P (C op_C
+  chain through ``compose_control_hierarchy`` (upstream P op_P (C op_C
   My)). Every ancestor comes from stored bindings, never a caller-named id;
 - the answer is signed (``card-census-answer.v1``) with the same construction
   as the shared participant answers, over every echoed request field.
@@ -27,7 +27,7 @@ named revision and the catalog version, and a change in between is refused by
 name (``card_dependency_moved``, ``catalog_version_moved``,
 ``catalog_publication_pending``) for the caller to reread and retry.
 
-COMPLETENESS IS THE CALLER'S (EMain 20:19). The Hub answers only for the
+COMPLETENESS IS THE CALLER'S. The Hub answers only for the
 persons the caller names; it cannot know who belongs to the project. An
 answer is never a census by itself: the initiator must take the person list
 from its own fenced membership census inside the same witnessed transaction,
@@ -74,7 +74,7 @@ from .store import CardStorageError, subject_hash_for
 OPERATION = "card_census_read"
 REQUEST_SCHEMA = "card-census-read.v1"
 ANSWER_SCHEMA = "card-census-answer.v1"
-# W1137 (operator, 4 Dec 2026: "the descriptions of the opertations belong to the version of catalog which was saved
+# "the descriptions of the opertations belong to the version of catalog which was saved
 # along with the card when it was saved last time"): v2 also returns the stored catalog versions the answered Cards
 # name, so the caller names each Card's operations from its own version. v1 is unchanged.
 REQUEST_SCHEMA_V2 = "card-census-read.v2"
@@ -85,10 +85,10 @@ REQUEST_FIELDS = ("schema", "request_echo", "scope", "persons", "include_catalog
 REQUEST_FIELDS_V2 = REQUEST_FIELDS + ("catalog_versions",)
 PROOF_FIELDS = frozenset({"service_id", "timestamp", "nonce", "signature"})
 MAX_PERSONS = 500
-# Problem Board's consumer refuses an answer over 512 KiB (EMain 20:19); keep
+# the project host's consumer refuses an answer over 512 KiB; keep
 # headroom for the proof and transport wrapper.
 MAX_ANSWER_BYTES = 512 * 1024 - 4096
-# Persons read at once, in request order (W502 census linearization). A constant, never scaled by the
+# Persons read at once, in request order. A constant, never scaled by the
 # request: each person is still read and re-validated in full, exactly as serially.
 PERSON_READ_CONCURRENCY = 16
 CAPABILITY_FIELDS = (
@@ -100,7 +100,7 @@ CAPABILITY_FIELDS = (
 # Chain failures a reread may cure; every other ControlCardMismatch is persistent.
 TRANSIENT_CHAIN_REASONS = frozenset({"control_card_lookup_unavailable", "control_card_dependency_changed"})
 
-# Every CLASSIFIED authorization property travels (CodeApp 20:38, EMain #618):
+# Every CLASSIFIED authorization property travels:
 # card_property_classes decides each key; personal settings and any key not
 # yet classified are withheld (fail closed). The size refusal bounds the answer.
 PERSONAL_PROPERTIES = tuple(sorted(PERSONAL))
@@ -126,8 +126,8 @@ def answer_frame_signature(unsigned: Mapping[str, Any], *, schema: str, secret: 
                            timestamp: str) -> str:
     """The shared participant-answer construction (AE #608): HMAC-SHA256 over the newline join.
 
-    #608's helper fixes the participant's field sets, so this answer signs with
-    the same construction here; a test pins it to the helper's bytes (EMain #616).
+    A shared helper fixes the participant's field sets, so this answer signs with
+    the same construction here; a test pins it to the helper's bytes.
     """
     key = secret.encode("utf-8") if isinstance(secret, str) else bytes(secret)
     frame = "\n".join((schema, signer_id, timestamp, unsigned["request_echo"],
@@ -185,7 +185,7 @@ class CardCensusReadOperation:
                  nonce_prefix: str = "connection-hub:card-census:nonce:",
                  project_families: Any = None) -> None:
         self._callers = dict(callers)
-        # W918: this deployment's own External MCP family policy (None closes the gate).
+        # This deployment's own External MCP family policy (None closes the gate).
         self._project_families = project_families
         self._cards = card_store
         self._catalog = catalog_store
@@ -194,7 +194,7 @@ class CardCensusReadOperation:
         self._nonce_prefix = nonce_prefix
 
     async def answer(self, data: Any) -> dict[str, Any]:
-        try:  # frozen before any await (CodeApp 19:35)
+        try:  # frozen before any await
             data = json.loads(json.dumps(dict(data), allow_nan=False)) if isinstance(data, Mapping) else None
         except (TypeError, ValueError):
             data = None
@@ -224,7 +224,7 @@ class CardCensusReadOperation:
         try:
             prefix = caller.census_scope_prefix
             if not prefix or not data["scope"].startswith(prefix):
-                # Only scopes the caller's descriptor entitles it to read (EMain #616).
+                # Only scopes the caller's descriptor entitles it to read.
                 raise _Refused("card_census_scope_forbidden", 403)
             result = await self._census(caller, data, digest)
         except _Refused as exc:
@@ -302,7 +302,7 @@ class CardCensusReadOperation:
             return result
         reason = identity.edge(control_card=control, my_card=my).validation_reason()
         if not reason and control_entry["state"] == "absent":
-            reason = "control_card_missing"  # never "valid" around an absent Control (EMain F1)
+            reason = "control_card_missing"  # never "valid" around an absent Control
         if not reason and my.control_card is None:
             reason = "my_card_control_binding_missing"
         if reason:
@@ -335,7 +335,7 @@ class CardCensusReadOperation:
                 return {"state": "unavailable", "reason": exc.reason, "cards": []}  # reread may succeed
             # A persistently broken chain (cycle, too deep, foreign, unresolvable, an
             # invalid edge): this person is not usable, and the rest of the project's
-            # census stays readable (EMain O1).
+            # census stays readable.
             return {"state": "invalid", "reason": exc.reason, "cards": []}
         return {"state": "complete", "cards": [_present(authority) for authority in hierarchy.dependencies]}
 
@@ -353,10 +353,9 @@ class CardCensusReadOperation:
 
     async def _named_catalogs(self, versions: list[str], entries: list[Mapping[str, Any]], *,
                               active: Mapping[str, Any] | None = None) -> dict[str, Any]:
-        """W1137: each requested stored catalog version, only when a Card in this same answer was saved with it.
+        """Each requested stored catalog version, only when a Card in this same answer was saved with it.
 
-        The caller may read only what its own readable Cards name. Each version answers on its own (#1105 review,
-        P2-1: a Card re-saved between the caller's read and this one must not refuse the whole census):
+        The caller may read only what its own readable Cards name. Each version answers on its own (a Card re-saved between the caller's read and this one must not refuse the whole census):
 
         - the stored document, when an answered My Card, Control Card or chain Card names it;
         - ``{"state": "unnamed"}`` when no answered Card names it (its document is never returned);
@@ -519,7 +518,7 @@ def _non_wire_path(value: Any, path: str = "answer") -> str:
 
 def _present(authority: Any, *, my_card: bool = False) -> dict[str, Any]:
     """The fields a qualified identity and capability evaluation reads, so the caller can rebuild the Card
-    with ``CardAuthority.from_mapping`` and run it (CodeApp 20:34/20:38); person-owned settings stay out."""
+    with ``CardAuthority.from_mapping`` and run it; person-owned settings stay out."""
     raw = authority.to_dict()
     fields = {name: raw[name] for name in CAPABILITY_FIELDS if name in raw}
     properties = dict(authority.properties or {})

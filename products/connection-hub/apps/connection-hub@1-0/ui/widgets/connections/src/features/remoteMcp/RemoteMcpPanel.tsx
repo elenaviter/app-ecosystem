@@ -1,7 +1,7 @@
 import { type FormEvent, useMemo, useState } from 'react';
 import { FoldedChipRow } from '../../components/ChipFold';
 import type { RemoteMcpConnector, RemoteMcpTool } from '../../api/types';
-import { publicMcpUrl, publicOperationUrl } from '../../api/client';
+import { publicMcpUrl } from '../../api/client';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { DoorRef } from '../../components/CopyControls';
 import { PaneGroup } from '../../components/Pane';
@@ -14,6 +14,7 @@ import {
   requestRemoteMcpOAuth,
   setRemoteMcpConnectorEnabled,
   startRemoteMcpOAuth,
+  SecretHostsUnconfirmed,
   updateRemoteMcpCredential,
 } from './remoteMcpSlice';
 import { formatSchema, summarizeSchema } from './toolSchema';
@@ -65,15 +66,17 @@ function OAuthClientFields({
       </label>
       {mode === 'provisioned' ? (
         <>
-          <label>
-            <span className="form-title">Redirect URI</span>
-            <input
-              className="input remote-mcp-readonly"
-              value={callbackUrl}
-              readOnly
-              onFocus={(event) => event.currentTarget.select()}
-            />
-          </label>
+          {callbackUrl ? (
+            <label>
+              <span className="form-title">Redirect URI</span>
+              <input
+                className="input remote-mcp-readonly"
+                value={callbackUrl}
+                readOnly
+                onFocus={(event) => event.currentTarget.select()}
+              />
+            </label>
+          ) : null}
           <label>
             <span className="form-title">Client ID</span>
             <input
@@ -117,6 +120,22 @@ function OAuthClientFields({
       ) : null}
     </>
   );
+}
+
+// On a phone the question opens below the edge of the screen.
+function showWhole(element: HTMLElement | null) {
+  element?.scrollIntoView({ block: 'nearest' });
+}
+
+interface SecretQuestion {
+  hosts: string[];
+  connector?: RemoteMcpConnector;
+  clientMode?: OAuthClientMode;
+  client: {
+    clientId: string;
+    clientSecret?: string;
+    tokenEndpointAuthMethod: OAuthTokenAuthMethod;
+  };
 }
 
 function oauthClientReady(
@@ -308,7 +327,7 @@ function ToolDisclosure({ tool, stateKey, open, onToggle, pending }: ToolDisclos
 
 export function RemoteMcpPanel() {
   const dispatch = useAppDispatch();
-  const { items, busy } = useAppSelector((state) => state.remoteMcp);
+  const { items, busy, callbackUrl } = useAppSelector((state) => state.remoteMcp);
   const [connectOpen, setConnectOpen] = useState(false);
   const [label, setLabel] = useState('');
   const [endpoint, setEndpoint] = useState('');
@@ -321,6 +340,8 @@ export function RemoteMcpPanel() {
   const [oauthAuthMethod, setOAuthAuthMethod] = useState<OAuthTokenAuthMethod>('client_secret_basic');
   const [oauthBusy, setOAuthBusy] = useState(false);
   const [localError, setLocalError] = useState('');
+  // Asked once before a typed-in secret leaves for a host the MCP server named.
+  const [secretQuestion, setSecretQuestion] = useState<SecretQuestion | null>(null);
   const [credentialEditor, setCredentialEditor] = useState('');
   const [replacementMode, setReplacementMode] = useState<DirectCredentialMode>('none');
   const [replacementHeader, setReplacementHeader] = useState('X-API-Key');
@@ -335,7 +356,6 @@ export function RemoteMcpPanel() {
   // Open tool disclosures, keyed by connector id + tool name (+ pending marker).
   const [openTools, setOpenTools] = useState<Record<string, boolean>>({});
   const controlsBusy = busy || oauthBusy;
-  const oauthCallbackUrl = publicOperationUrl('remote_mcp_oauth_callback');
   // The address an external MCP client registers. It is derived from the
   // widget's active settings (origin, tenant, project, bundle), so the page
   // opened through an HTTPS tunnel yields that tunnel's origin here.
@@ -365,6 +385,7 @@ export function RemoteMcpPanel() {
     setOAuthClientSecret('');
     setOAuthAuthMethod('client_secret_basic');
     setLocalError('');
+    setSecretQuestion(null);
   };
 
   const closeConnectForm = () => {
@@ -381,9 +402,11 @@ export function RemoteMcpPanel() {
       clientId: string;
       clientSecret?: string;
       tokenEndpointAuthMethod: OAuthTokenAuthMethod;
+      confirmedSecretHosts?: string[];
     },
     clearSecret?: () => void,
-  ) => {
+  ): Promise<boolean> => {
+    setSecretQuestion(null);
     const authorizationWindow = window.open('about:blank', '_blank');
     if (authorizationWindow) authorizationWindow.opener = null;
     try {
@@ -414,13 +437,55 @@ export function RemoteMcpPanel() {
       if (authorizationWindow && !authorizationWindow.closed) {
         authorizationWindow.location.replace(authorizeUrl);
       }
+      return true;
     } catch (error) {
       authorizationWindow?.close();
+      if (client && error instanceof SecretHostsUnconfirmed) {
+        setSecretQuestion({ hosts: error.hosts, connector, clientMode, client });
+        return false;
+      }
       throw error;
     } finally {
       setOAuthBusy(false);
     }
   };
+
+  const sendSecret = async (question: SecretQuestion) => {
+    setLocalError('');
+    try {
+      const started = await launchOAuth(question.connector, question.clientMode, {
+        ...question.client,
+        confirmedSecretHosts: question.hosts,
+      });
+      if (started && question.connector) setOAuthClientEditor('');
+    } catch (error) {
+      setLocalError(error instanceof Error ? error.message : String(error));
+    }
+  };
+
+  const renderSecretQuestion = (connectorId: string) => (
+    secretQuestion && (secretQuestion.connector?.connector_id || '') === connectorId ? (
+      <div
+        className="notice"
+        role="alert"
+        key={secretQuestion.hosts.join(' ')}
+        ref={showWhole}
+      >
+        <p>
+          The client secret goes to <strong>{secretQuestion.hosts.join(' and ')}</strong>.
+          {' '}Did you create the client there?
+        </p>
+        <div className="button-row">
+          <button className="btn" type="button" disabled={controlsBusy} onClick={() => void sendSecret(secretQuestion)}>
+            Yes, send it
+          </button>
+          <button className="btn btn-ghost" type="button" onClick={() => setSecretQuestion(null)}>
+            No
+          </button>
+        </div>
+      </div>
+    ) : null
+  );
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
@@ -500,7 +565,7 @@ export function RemoteMcpPanel() {
           placeholder="https://mcp.example.com/mcp"
         />
         <span className="muted form-hint">
-          The upstream server Connection Hub calls for you. Clients connect to the Client MCP endpoint above, never to this address.
+          The upstream server that is called for you. Clients connect to the Client MCP endpoint above, never to this address.
         </span>
       </label>
       <label>
@@ -550,7 +615,7 @@ export function RemoteMcpPanel() {
           setClientSecret={setOAuthClientSecret}
           authMethod={oauthAuthMethod}
           setAuthMethod={setOAuthAuthMethod}
-          callbackUrl={oauthCallbackUrl}
+          callbackUrl={callbackUrl}
         />
       ) : null}
       <div className="form-actions">
@@ -575,6 +640,7 @@ export function RemoteMcpPanel() {
           Cancel
         </button>
       </div>
+      {renderSecretQuestion('')}
     </form>
   );
 
@@ -625,7 +691,7 @@ export function RemoteMcpPanel() {
               <div className="card-fields">
                 <span className="card-field-label">Upstream</span>
                 <span className="card-field-value">
-                  <span className="muted">Streamable HTTP endpoint Connection Hub calls</span>
+                  <span className="muted">Streamable HTTP endpoint that is called</span>
                   <DoorRef value={connector.endpoint} copyLabel="Copy upstream endpoint" />
                 </span>
                 <span className="card-field-label">Server</span>
@@ -735,7 +801,7 @@ export function RemoteMcpPanel() {
                     setClientSecret={setReplacementOAuthSecret}
                     authMethod={replacementOAuthAuthMethod}
                     setAuthMethod={setReplacementOAuthAuthMethod}
-                    callbackUrl={oauthCallbackUrl}
+                    callbackUrl={connector.oauth_callback_url || ''}
                   />
                   <div className="button-row">
                     <button
@@ -761,16 +827,24 @@ export function RemoteMcpPanel() {
                             }
                           : undefined,
                         () => setReplacementOAuthSecret(''),
-                      ).then(() => setOAuthClientEditor('')).catch((error) => {
+                      ).then((started) => { if (started) setOAuthClientEditor(''); }).catch((error) => {
                         setLocalError(error instanceof Error ? error.message : String(error));
                       })}
                     >
                       Authorize with this client
                     </button>
-                    <button className="btn btn-ghost" type="button" onClick={() => setOAuthClientEditor('')}>
+                    <button
+                      className="btn btn-ghost"
+                      type="button"
+                      onClick={() => {
+                        setSecretQuestion(null);
+                        setOAuthClientEditor('');
+                      }}
+                    >
                       Cancel
                     </button>
                   </div>
+                  {renderSecretQuestion(connector.connector_id)}
                 </div>
               ) : null}
             </div>
@@ -902,7 +976,7 @@ export function RemoteMcpPanel() {
           <span className="card-field-label">Client MCP endpoint</span>
           <DoorRef value={clientEndpoint} copyLabel="Copy client MCP endpoint" />
           <span className="muted remote-mcp-client-endpoint__hint">
-            Register this address in Claude or another MCP client. It is one door for every connector below. Each connector's own upstream endpoint is what Connection Hub calls for you.
+            Register this address in Claude or another MCP client. It is one door for every connector below. Each connector's own upstream endpoint is what is called for you.
           </span>
         </div>
         {!connectOpen ? (

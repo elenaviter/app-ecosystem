@@ -38,14 +38,36 @@ async def resolve_endpoint_addresses(host: str, port: int) -> tuple[str, ...]:
         raise OutboundEndpointDenied("endpoint_dns_unresolved") from exc
 
 
-def _address_denied(value: str) -> bool:
+# IPv6 ranges whose last 32 bits are an IPv4 address the connection may end at.
+_IPV4_IN_LAST_BITS = tuple(
+    ipaddress.ip_network(item)
+    for item in ("::ffff:0:0/96", "::ffff:0:0:0/96", "64:ff9b::/96", "::/96")
+)
+# Ranges that carry an IPv4 address elsewhere, or are translated only locally.
+_NEVER_PUBLIC = tuple(
+    ipaddress.ip_network(item)
+    for item in ("2002::/16", "2001::/32", "64:ff9b:1::/48")
+)
+
+
+def is_public_address(value: str) -> bool:
+    """Whether ``value`` is one single public address.
+
+    An IPv6 address that stands for an IPv4 address is judged by that one, so
+    writing an address differently never changes the answer. Multicast and the
+    former site-local range are not public.
+    """
+
     try:
         address = ipaddress.ip_address(value)
     except ValueError:
-        return True
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
-    return not address.is_global
+        return False
+    if isinstance(address, ipaddress.IPv6Address):
+        if any(address in network for network in _NEVER_PUBLIC) or address.is_site_local:
+            return False
+        if any(address in network for network in _IPV4_IN_LAST_BITS):
+            address = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+    return address.is_global and not address.is_multicast
 
 
 @dataclass(frozen=True)
@@ -84,7 +106,7 @@ class OutboundEndpointPolicy:
         if not addresses:
             raise OutboundEndpointDenied("endpoint_dns_unresolved")
         if not (allowlisted or self.allow_private_networks):
-            if any(_address_denied(address) for address in addresses):
+            if not all(is_public_address(address) for address in addresses):
                 raise OutboundEndpointDenied("endpoint_private_network_forbidden")
         return addresses
 
@@ -124,5 +146,6 @@ __all__ = [
     "AddressResolver",
     "OutboundEndpointDenied",
     "OutboundEndpointPolicy",
+    "is_public_address",
     "resolve_endpoint_addresses",
 ]

@@ -4,7 +4,7 @@
  * activation, Escape, or a click elsewhere; hover shows the same text as a
  * native tooltip on a pointer device. Help lives here, never as a paragraph
  * above a form: the form stays bare and the explanation is one gesture away.
- * The bubble stays inside the viewport at any width (W360): it is measured
+ * The bubble stays inside the viewport at any width: it is measured
  * where it opens and moved left, or above the mark, when it would cross an edge.
  */
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';

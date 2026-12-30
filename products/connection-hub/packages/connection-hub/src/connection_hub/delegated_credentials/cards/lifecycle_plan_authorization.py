@@ -1,4 +1,4 @@
-"""W578: the Hub's call to a project host's ``project_lifecycle_plan_authorize``.
+"""The Hub's call to a project host's ``project_lifecycle_plan_authorize``.
 
 ``card_lifecycle_plan`` asks the project host that called it for ONE
 authorization envelope covering every step of the plan. This module is that
@@ -19,7 +19,7 @@ call, for a host configured as a Card transaction caller
   extra, repeated or mismatched step and any step decision for another plan
   digest (N1). Anything else is a ``ProjectAuthorizationError``.
 
-Agreed with the project host's author (CodeApp, 2026-10-07 00:49 UTC).
+Agreed with the project host's author.
 """
 
 from __future__ import annotations
@@ -83,7 +83,7 @@ class PeerLifecyclePlanAuthorization:
 
     async def authorize_lifecycle_plan(
             self, request: LifecyclePlanAuthorizationRequest) -> LifecyclePlanAuthorization:
-        # Operator, 10 Oct: trace the PLAN callback into the project host (its refusal reached the
+        # Trace the PLAN callback into the project host (its refusal reached the
         # project only as card_plan_authorization_refused). The plan's request id is the trace.
         from ...card_save_trace import hop, trace_scope
         started = time.monotonic()

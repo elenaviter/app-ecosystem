@@ -93,9 +93,6 @@ type AuthorizeOptions struct {
 	Timeout time.Duration
 	// BrowserOpener shows the authorization page; nil means DefaultBrowserOpener.
 	BrowserOpener BrowserOpener
-	// OnServerAway hears, before each wait, that the server is away for a
-	// moment: its HTTP status and the seconds until it is asked again.
-	OnServerAway func(status int, seconds float64)
 }
 
 // Succession asks for a Card with which this caller takes over from another
@@ -113,7 +110,6 @@ type ReconnectOptions struct {
 	DevicePresenter DevicePresenter
 	Timeout         time.Duration // 0 means 300 seconds
 	BrowserOpener   BrowserOpener
-	OnServerAway    func(status int, seconds float64) // as in AuthorizeOptions
 }
 
 // timeoutSeconds is the wait for the person: 0 means the default, and a
@@ -150,10 +146,7 @@ func (s *OAuthProfileSessions) Authorize(ctx context.Context, options AuthorizeO
 	if err := s.VerifyCredentialStore(ctx); err != nil {
 		return none, err
 	}
-	wait := newSignInWait(s.deviceClock, options.OnServerAway)
-	located, err := askPatiently(ctx, wait, func() (mcpOAuthDiscoveryResult, error) {
-		return s.endpointDiscovery.discover(ctx, target, options.DefaultScope)
-	})
+	located, err := s.endpointDiscovery.discover(ctx, target, options.DefaultScope)
 	if err != nil {
 		return none, err
 	}
@@ -193,7 +186,7 @@ func (s *OAuthProfileSessions) Authorize(ctx context.Context, options AuthorizeO
 		grant, err = s.oauth.authorizeDevice(ctx, s.deviceClock, deviceAuthorization{
 			protectedResourceMetadataURL: located.ProtectedResourceMetadataURL, resource: located.ProtectedResource,
 			server: located.AuthorizationServer, authorizationResource: authorizationResource, scope: selectedScope,
-			registration: registration, succession: succession, presenter: options.DevicePresenter, timeoutSeconds: seconds, wait: wait,
+			registration: registration, succession: succession, presenter: options.DevicePresenter, timeoutSeconds: seconds,
 		})
 		if err != nil {
 			return none, err
@@ -205,7 +198,7 @@ func (s *OAuthProfileSessions) Authorize(ctx context.Context, options AuthorizeO
 		grant, err = s.oauth.authorizeBrowser(ctx, browserAuthorization{
 			protectedResourceMetadataURL: located.ProtectedResourceMetadataURL, resource: located.ProtectedResource,
 			server: located.AuthorizationServer, authorizationResource: authorizationResource, scope: selectedScope,
-			registration: registration, callbackPort: options.CallbackPort, timeout: timeout, opener: options.BrowserOpener, wait: wait,
+			registration: registration, callbackPort: options.CallbackPort, timeout: timeout, opener: options.BrowserOpener,
 		})
 	}
 	if err != nil {
@@ -517,10 +510,7 @@ func (s *OAuthProfileSessions) Reconnect(ctx context.Context, profileName string
 		return none, authorizationError("oauth_reconnect_client_id_missing",
 			"The OAuth profile needs its recorded client identifier before it can reconnect.")
 	}
-	wait := newSignInWait(s.deviceClock, options.OnServerAway)
-	located, err := askPatiently(ctx, wait, func() (mcpOAuthDiscoveryResult, error) {
-		return s.endpointDiscovery.discover(ctx, profile.Endpoint, metadata.Scope)
-	})
+	located, err := s.endpointDiscovery.discover(ctx, profile.Endpoint, metadata.Scope)
 	if err != nil {
 		return none, err
 	}
@@ -558,7 +548,7 @@ func (s *OAuthProfileSessions) Reconnect(ctx context.Context, profileName string
 			protectedResourceMetadataURL: located.ProtectedResourceMetadataURL, resource: located.ProtectedResource,
 			server: located.AuthorizationServer, authorizationResource: authorizationResource, scope: metadata.Scope,
 			registration: registration, requestedAccessID: profile.AccessIDValue(), continuityRefreshToken: continuity,
-			presenter: options.DevicePresenter, timeoutSeconds: seconds, wait: wait,
+			presenter: options.DevicePresenter, timeoutSeconds: seconds,
 		})
 		if err != nil {
 			deviceEndpoint := located.AuthorizationServer.DeviceAuthorizationEndpoint
@@ -582,7 +572,7 @@ func (s *OAuthProfileSessions) Reconnect(ctx context.Context, profileName string
 		grant, err = s.oauth.authorizeBrowser(ctx, browserAuthorization{
 			protectedResourceMetadataURL: located.ProtectedResourceMetadataURL, resource: located.ProtectedResource,
 			server: located.AuthorizationServer, authorizationResource: authorizationResource, scope: metadata.Scope,
-			registration: registration, callbackPort: options.CallbackPort, timeout: timeout, opener: options.BrowserOpener, wait: wait,
+			registration: registration, callbackPort: options.CallbackPort, timeout: timeout, opener: options.BrowserOpener,
 		})
 		if err != nil {
 			return none, err

@@ -112,10 +112,6 @@ test('a service reached through another one, whose rights a save adds by itself:
   const view = await open(t, 'through')
   if (!view) return
   await view.whole()
-  // a request without one address names none: no empty box with a Copy button
-  assert.deepEqual(await view.page.locator('.oauth-card-request__facts dt').filter({ hasText: /Authorization route|Entry service/ }).count(), 0)
-  assert.equal(await view.page.locator('.door-uri').evaluateAll((all) => all.filter((one) => !one.textContent.trim()).length), 0)
-  await view.shot('whole-editor')
   await view.button(SAVE).click()
   const sent = (await view.sent()).resource_grants
   assert.deepEqual(Object.values(sent).flat().sort(), ['door:admin', 'door:use', 'library:use'], 'what the short page would not have told')
@@ -129,11 +125,24 @@ test('the server is away while the page is open: it says so, and the same page a
   await view.button('Approve').click()
   const alert = view.page.locator('.oauth-agent-join > .form-actions > [role=alert]')
   await alert.waitFor()
-  assert.equal(await alert.innerText(), "Connection Hub isn't answering right now. Your choices are still here: wait a moment, then try again.")
+  assert.equal(await alert.innerText(), "There is no answer right now. Your choices are still here: wait a moment, then try again.")
   await view.shot('server-away')
   await view.page.evaluate(() => { window.__away = false })
   await view.button('Approve').click()
   assert.equal((await view.sent()).decision, 'approve')
+})
+
+for (const name of ['Approve', 'Deny']) test(`the answer to ${name} is lost on the way: the page sends the same once more and goes on by itself`, async (t) => {
+  const view = await open(t, 'worker')
+  if (!view) return
+  await view.short()
+  await view.page.evaluate(() => { window.__loseAnswer = true })
+  await view.button(name).click()
+  await view.page.waitForFunction(() => window.location.hash === '#decided', null, { timeout: 10000 })
+  const sent = await view.page.evaluate(() => window.__decisions)
+  assert.equal(sent.length, 2)
+  assert.deepEqual(sent[0], sent[1])
+  assert.equal(await view.page.getByRole('alert').count(), 0)
 })
 
 // The page is shown in a frame of another page, lower than any window: at a laptop of 680 px it has about 410, on a

@@ -13,7 +13,7 @@ import pytest
 from connection_hub.delegated_credentials.automation_access import AutomationAccessService, record_from_card
 from connection_hub.delegated_credentials.cards.identity import CARD_KIND_AGENT, CARD_KIND_AUTOMATION, CARD_KIND_CONNECTOR
 from test_credentialless_card_persistence import OWNER, _Handles, _agent, _persistence
-from test_w676_card_identity_without_handles import _ListingStore, _oauth_card
+from test_card_identity_without_handles import _ListingStore, _oauth_card
 
 
 class _CountingStore(_ListingStore):

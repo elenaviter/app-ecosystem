@@ -29,7 +29,7 @@ PROFILE = {"resource_grants": {DOOR: ["app:use", "app:write"]},
            "resource_operations": {DOOR: ["plan.read", "plan.write", "mail.send"]}, "named_service_operations": {}}
 
 
-# What pb says of an agent at its sign-in, and the kind of Card this registration gets: never written here by hand.
+# What the client says of an agent at its sign-in, and the kind of Card this registration gets: never written here by hand.
 SIGN_IN = {"kdcube_credential_use": "multi_resource", "kdcube_authorization_profile": "worker"}
 AGENT_KIND = oauth_card_kind({"client_metadata": SIGN_IN}, DOOR)
 

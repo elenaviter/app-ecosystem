@@ -528,7 +528,7 @@ def authorize_project_operation(
 ) -> ProjectOperationAuthorizationDecision:
     """Evaluate one operation against current authoritative inputs.
 
-    ``project_families`` is the caller's own External MCP family policy (W918).
+    ``project_families`` is the caller's own External MCP family policy.
     """
 
     issue: _Issue | None = None

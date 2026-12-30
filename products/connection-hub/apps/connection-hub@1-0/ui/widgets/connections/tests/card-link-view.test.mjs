@@ -7,7 +7,7 @@ import {
   accessCardFocusRequestsEdit,
 } from '../src/features/delegatedAccess/accessCardFocus.ts'
 
-// W304 finding 21: a link to a Card opened it straight in the editor, and
+// A link to a Card opened it straight in the editor, and
 // Cancel or Save left the person on the full list with the Card gone. A link
 // now opens the Card to read, on its own; only a link that asks for a change
 // opens the editor; Save and Cancel come back to the same Card.
@@ -45,7 +45,7 @@ test('Save and Cancel return to the linked Card; All cards leaves it', () => {
   assert.match(panel, /onClick=\{leaveFocusedCard\}[^>]*>\s+‹ All cards/)
 })
 
-// W1150 (the operator, 5 Dec 2026, with the panel opened from a project: "it remembers something and there's no any
+// The rule (with the panel opened from a project: "it remembers something and there's no any
 // way to get to the list of entities on this screen").
 test('the linked card view leads with the way back, and leaving drops the request everywhere', () => {
   const view = panel.slice(panel.indexOf('aria-label="Linked card"'), panel.indexOf('{!editingRecord && !viewRecord && compactList'))

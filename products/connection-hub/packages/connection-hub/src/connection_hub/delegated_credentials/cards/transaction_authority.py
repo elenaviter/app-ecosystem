@@ -1,17 +1,17 @@
-"""W578: verify a Card transaction record pulled from its external decision authority.
+"""Verify a Card transaction record pulled from its external decision authority.
 
 The Hub never trusts what an inbound stage or decision call asserts: it pulls
 the transaction's durable intent and recorded decision from the authority that
 the Card's own trusted binding names, and stages or materializes only what a
-response signed by that authority proves (Ops and Root, 11:29 to 11:32).
+response signed by that authority proves.
 
 Pure functions only. The authority's endpoint and secret are resolved from the
 Card's binding by the hosting composition, never from the caller or the record.
 The response is bound to this Hub's fresh request echo, so an old response
 cannot be replayed and no nonce store is needed.
 
-The envelope name is generic (no PB-aware branch); the record fields are the
-ones CodeApp named for problem-board.card-business-transaction.v1. CodeApp
+The envelope name is generic (no host-aware branch); the record fields are the
+ones of the business transaction's own schema. The project host
 owns the authority's operation and may replace the envelope; this module is
 the Hub side of whatever is agreed.
 """

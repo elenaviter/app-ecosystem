@@ -1179,7 +1179,7 @@ async def test_live_resolution_reads_a_missing_caller_projection_as_unavailable(
     assert missing.value.reason == "card_projection_missing"
 
 
-# -- a Control Card the project holds for the person (W260, 2026-09-26) ------------
+# -- a Control Card the project holds for the person ------------
 
 
 def _project_held_pair() -> tuple[CardAuthority, CardAuthority]:
@@ -1233,7 +1233,7 @@ def test_a_project_held_control_is_named_by_the_binding_and_composes_by_intersec
 
 @pytest.mark.asyncio
 async def test_the_my_card_view_resolves_its_project_held_control() -> None:
-    """Operator, 2026-09-26 01:32Z: 'Control Card unavailable ... Control card unresolvable'."""
+    """A person once read: 'Control Card unavailable ... Control card unresolvable'."""
 
     control, card = _project_held_pair()
     service = AutomationAccessService(
@@ -1352,7 +1352,7 @@ async def test_a_control_migration_with_an_actor_names_its_action_and_actor() ->
 
 @pytest.mark.asyncio
 async def test_a_governed_control_read_without_an_actor_migrates_in_memory_only() -> None:
-    # W580/B: an actor-less read path never writes a governed Card; it reads the fail-closed snapshot.
+    # An actor-less read path never writes a governed Card; it reads the fail-closed snapshot.
     legacy, persistence, service, writes = _legacy_control_with_recorded_writes(refuse_unnamed=True)
     migrated = await service._ensure_control_snapshot(record_from_card(legacy))
     assert writes == [None] and persistence.persist_calls == 0 and persistence.authority == legacy
@@ -1391,7 +1391,7 @@ class _GuardedPersistence(_Persistence):
 
 
 def _governed_person_control():
-    # A person Control bound to its project Control (W577 hierarchy) is a governed Card.
+    # A person Control bound to its project Control is a governed Card.
     from connection_hub.delegated_credentials.cards.model import ControlCardBinding
     from test_caller_writer_gate import Policy, _registry
     legacy = dataclasses.replace(

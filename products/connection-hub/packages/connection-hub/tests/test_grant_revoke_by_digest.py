@@ -1,4 +1,4 @@
-"""W582 grant_unbind: revoke exactly one pinned binding by its token digest, never by a raw bearer."""
+"""Revoke exactly one pinned binding by its token digest, never by a raw bearer."""
 
 from __future__ import annotations
 

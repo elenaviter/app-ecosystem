@@ -126,7 +126,7 @@ class AuthenticatorStore:
         self.schema = schema_for_scope(tenant=self.tenant, project=self.project)
 
     async def ensure_schema(self) -> None:
-        # W880: every Hub load runs this; one transaction under pg_advisory_xact_lock (critical-section-README).
+        # Every Hub load runs this; one transaction under pg_advisory_xact_lock (critical-section-README).
         async with self._pool.acquire() as con, con.transaction():
             await con.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                               f"{self.schema}:connection-hub-authenticators-schema")

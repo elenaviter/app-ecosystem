@@ -1,6 +1,6 @@
-"""The "All platform and application APIs" row, bounded by the approver (operator, 2026-09-26).
+"""The "All platform and application APIs" row, bounded by the approver.
 
-The operator: "that must be for all, with the choice of roles from those that
+The rule: "that must be for all, with the choice of roles from those that
 are available for that account." An admin-only row is offered to every
 approver who may delegate at least one of its grants, with only those grants;
 it stays closed when none is theirs. A Card still never exceeds what its

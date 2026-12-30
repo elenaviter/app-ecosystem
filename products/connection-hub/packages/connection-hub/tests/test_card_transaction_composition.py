@@ -1,4 +1,4 @@
-"""W502: the Hub composition binds Card writes to the ONE protocol only when enabled, and fails closed."""
+"""The Hub composition binds Card writes to the ONE protocol only when enabled, and fails closed."""
 
 from __future__ import annotations
 
@@ -85,7 +85,7 @@ async def test_a_composed_service_commits_an_edit_through_the_real_postgres_deci
 
 @pytest.mark.asyncio
 async def test_concurrent_first_creation_of_the_decision_store_succeeds(tmp_path, monkeypatch):
-    # EMain #599 N1: concurrent CREATE ... IF NOT EXISTS can fail; creation is serialized.
+    # Concurrent CREATE ... IF NOT EXISTS can fail; creation is serialized.
     dsn = os.environ.get("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("CONNECTION_HUB_TEST_POSTGRES_DSN is not set")
@@ -257,7 +257,7 @@ async def test_a_failing_participant_is_reported_and_retried_not_hidden(tmp_path
 
 @pytest.mark.asyncio
 async def test_first_creation_works_with_a_pool_of_one_connection(monkeypatch):
-    # EMain #599 edge: ensure_schema must not wait for a second connection while the lock is held.
+    # Ensure_schema must not wait for a second connection while the lock is held.
     dsn = os.environ.get("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("CONNECTION_HUB_TEST_POSTGRES_DSN is not set")
@@ -282,7 +282,7 @@ async def test_first_creation_works_with_a_pool_of_one_connection(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_a_backlog_larger_than_one_pass_drains_over_passes_each_row_once(tmp_path):
-    # EMain 18:42: limit 2, 2 pages per pass, 5 expired rows: two passes abort every row once.
+    # Limit 2, 2 pages per pass, 5 expired rows: two passes abort every row once.
     composition, decisions, persistence, store, before, after, drop = await _recovery_setup(tmp_path)
     try:
         ids = sorted([(await _begin(decisions, before, after, request_id=f"backlog-{index}",
@@ -362,7 +362,7 @@ async def test_each_failed_transaction_is_logged_by_id_and_reason(tmp_path, capl
 
 @pytest.mark.asyncio
 async def test_binding_names_the_configured_plan_scopes_as_managed_control_scopes(tmp_path):
-    """W578: a project's Control Card in a scope a configured caller plans takes no direct write."""
+    """A project's Control Card in a scope a configured caller plans takes no direct write."""
     store, card_service, _, _ = await _setup(tmp_path)
     host = object.__new__(AutomationAccessService)
     host._persistence = _Persistence(store)

@@ -4,23 +4,23 @@ import test from 'node:test'
 
 import { cardOwnerView, readableCardLabel } from '../src/features/delegatedAccess/cardLabels.ts'
 
-// W304 finding 22 (Connection Hub half): a worker Card's title led with the
+// A worker Card's title led with the
 // tool that registered it, the owner showed as a raw subject id, and a long
 // field label ran into its value.
 
 test('an old worker Card title leads with the alias, keeping the exact session', () => {
   assert.equal(
     readableCardLabel('Connection Hub CLI · Problem Board worker · codex:codex-ui:11111111-1111-4111-8111-111111111111'),
-    'codex-ui · Problem Board worker · codex:11111111-1111-4111-8111-111111111111',
+    'codex-ui · Project worker · codex:11111111-1111-4111-8111-111111111111',
   )
   assert.equal(
-    readableCardLabel('Connection Hub CLI · Problem Board coordinator · claude-code:claude-app@elena:398cdfe7'),
-    'claude-app@elena · Problem Board coordinator · claude-code:398cdfe7',
+    readableCardLabel('Connection Hub CLI · Problem Board coordinator · claude-code:sample-agent@test-host:398cdfe7'),
+    'sample-agent@test-host · Project coordinator · claude-code:398cdfe7',
   )
   // Without an alias, only the tool name goes.
   assert.equal(
     readableCardLabel('Connection Hub CLI · Problem Board worker · codex:11111111'),
-    'Problem Board worker · codex:11111111',
+    'Project worker · codex:11111111',
   )
   // Any other title is shown as it is.
   assert.equal(readableCardLabel('My laptop CLI'), 'My laptop CLI')
@@ -48,7 +48,7 @@ test('the panel uses them, and the field label wraps', () => {
   assert.match(label, /overflow-wrap: anywhere;/)
 })
 
-// W681 (operator, 2026-10-09: "the section with github dissappeared from this card"; after Cancel + Edit
+// "the section with github dissappeared from this card"; after Cancel + Edit
 // "for a momemnt i saw section with github"). Opening the editor changes nothing, and Edit never hides
 // the My Card's GitHub link or calls an existing account "no accounts yet".
 test('opening the editor is not a pending change; a change is', async () => {

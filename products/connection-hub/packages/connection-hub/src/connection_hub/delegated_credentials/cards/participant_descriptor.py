@@ -1,4 +1,4 @@
-"""W502: the trusted descriptor of each application allowed to drive the Hub's Card participant.
+"""The trusted descriptor of each application allowed to drive the Hub's Card participant.
 
 ``connections.card_transactions.callers.<service_id>`` (bundle props, never a
 request) names, for one peer:
@@ -10,12 +10,12 @@ request) names, for one peer:
 - ``hub_resource``: the Hub bundle the peer's ``AdmissionRequest`` names;
 - ``scope_field``: the verified intent payload key a request's scope must
   equal, and the request field the scope is sent as (``project_ref`` for
-  Problem Board);
+  the project host);
 - ``census_scope_prefix``: the scopes this caller may read with
-  ``card_census_read`` (``work:project:`` for Problem Board); absent, the
+``card_census_read`` (the project reference supplied by the host); absent, the
   caller gets no census;
 - ``plan_scope_prefix``: the scopes this caller may plan in with
-  ``card_lifecycle_plan`` (W578); absent, the caller gets no planning;
+``card_lifecycle_plan``; absent, the caller gets no planning;
 - ``authority``: the peer's transaction authority, which the Hub reads back
   through: ``service_id``, ``audience`` and ``secret_ref`` verify its signed
   responses; ``request_signer_id`` and ``request_secret_ref`` sign the Hub's

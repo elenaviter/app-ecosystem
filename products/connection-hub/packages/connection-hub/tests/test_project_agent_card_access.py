@@ -1,7 +1,7 @@
-"""The project path to an agent's Card (W319, slice 1).
+"""The project path to an agent's Card.
 
 Connection Hub stores and changes a Card under its owner. The project host
-(Problem Board) answers whether a person may open or change an agent's Card:
+(the project host) answers whether a person may open or change an agent's Card:
 the owner and an admin of a project the agent attends now may do both, a
 platform admin may only open it. This service then acts under the owner's
 storage key and records the acting person.
@@ -136,7 +136,7 @@ def test_apply_profile_goes_through_the_same_path_with_the_actor_named():
 
 
 def test_apply_profile_passes_the_resource_scope_through_unchanged():
-    """W420: the board's lever names its own resource; the project path carries it to the host."""
+    """The board's lever names its own resource; the project path carries it to the host."""
 
     host, port = Host(), Port({(PROJECT, "write"): _allow("project_admin", "write")})
     asyncio.run(ProjectAgentCardAccess(host, port).apply_profile(
@@ -159,7 +159,7 @@ def test_refusals_unavailability_and_bad_requests():
     none = asyncio.run(ProjectAgentCardAccess(host, None).get(ADA, access_id=ACCESS, project_ref=PROJECT))
     assert none["status"] == 503 and none["reason"] == "authorization_port_not_configured"
     closed = asyncio.run(ProjectAgentCardAccess(host, RefusingAgentCardAuthorizationPort("not_configured")).get(ADA, access_id=ACCESS, project_ref=PROJECT))
-    # Review on app-ecosystem#187: a deployment gap is unavailable, not a denial.
+    # A deployment gap is unavailable, not a denial.
     assert closed["status"] == 503 and closed["reason"] == "not_configured" and closed["retryable"] is True
 
     delegate = asyncio.run(ProjectAgentCardAccess(host, Port()).get({"user_id": "integration:c:owner-one"}, access_id=ACCESS, project_ref=PROJECT))
@@ -185,7 +185,7 @@ def test_an_allowed_decision_must_name_the_owner():
 
 
 def test_a_decision_must_name_this_card_and_this_action_and_a_write_must_come_from_an_editor():
-    # Review on app-ecosystem#161: fail closed on a missing or different access_id,
+    # Fail closed on a missing or different access_id,
     # a different action, and a write allowed by a via that cannot edit.
     host = Host()
     missing = AgentCardDecision(allowed=True, via="project_admin", grantor_subject="owner-one", access_id="",

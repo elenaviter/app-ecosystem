@@ -6,7 +6,7 @@
  * person's Control Card for one project (issuer kind `operator`) caps what that
  * person may do there. The operator named them so on 2026-09-24 ("control card
  * per person are per project, this is similar to project card"), and a second
- * name read as a third kind of Card (W300).
+ * name read as a third kind of Card.
  */
 
 interface CardKindFields {

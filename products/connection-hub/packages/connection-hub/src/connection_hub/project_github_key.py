@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""A person's GitHub key and commit email on their project My Card (W371).
+"""A person's GitHub key and commit email on their project My Card.
 
 The "GitHub key" is the person's GitHub connected account (the `github.app`
 provider, delegated_to_kdcube) linked to their My Card for one project. The
@@ -196,7 +196,7 @@ class ProjectGitHubKey:
         """Set (or, with an empty email, clear) the commit email on a My Card.
 
         The person sets their own; a project admin may set another person's
-        (the W368 migration seeds the project owner's this way).
+        (the migration seeds the project owner's this way).
         """
 
         text = as_str(email)
@@ -284,7 +284,7 @@ class ProjectGitHubKey:
 
 
 class AgentGitHubTokenIssuer:
-    """Give an attending agent its owner's GitHub token for one repository (W371).
+    """Give an attending agent its owner's GitHub token for one repository.
 
     The caller has already authenticated the agent's Card bearer: the
     grantor (the agent's owner) and the Card's access id come from verified

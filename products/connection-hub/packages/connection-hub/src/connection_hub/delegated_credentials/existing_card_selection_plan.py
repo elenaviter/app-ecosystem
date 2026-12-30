@@ -89,7 +89,7 @@ def _target_identity(original: CardAuthority, project_ref: str, target_subject: 
 
 
 def _accepted(value: Any) -> dict[str, list[str]] | None:
-    """W723: ``{resource: [operation, ...]}`` exactly, or nothing; anything else refuses by name."""
+    """``{resource: [operation, ...]}`` exactly, or nothing; anything else refuses by name."""
     if value is None:
         return None
     if (not isinstance(value, Mapping) or any(
@@ -119,9 +119,9 @@ async def build_existing_card_selection_update(
 ) -> dict[str, Any]:
     """Build one exact C/My update from a host-authorized selection, without a write.
 
-    W723: ``accepted_operations`` names the changed catalog rows the person ticked "Accept update"
+    ``accepted_operations`` names the changed catalog rows the person ticked "Accept update"
     for; the same ``next_resource_acceptance`` the direct path uses records them.
-    W735: ``label`` is the Card's new display name; it changes only that field, never authority.
+    ``label`` is the Card's new display name; it changes only that field, never authority.
     """
     scope = _required(project_ref, "card_plan_update_scope_invalid")
     target = _required(target_subject, "card_plan_update_scope_invalid")
@@ -137,7 +137,7 @@ async def build_existing_card_selection_update(
             or decision.request_id != request_id or decision.operation != PROJECT_PERSON_CONTROL_UPDATE):
         raise _refuse("card_plan_authorization_invalid")
     kind, identity = _target_identity(original, scope, target)
-    # W941: a person's Control takes its account policy only from the managing application's transaction.
+    # A person's Control takes its account policy only from the managing application's transaction.
     if account_scope_policy is not None and (kind != "person_control" or account_scope_policy != "caller"):
         raise _refuse("card_plan_selection_invalid")
     for field in ("resource_grants", "resource_operations", "account_scope", "properties"):
@@ -212,11 +212,18 @@ async def build_existing_card_selection_update(
     if account_scope_policy is not None:
         candidate = dataclasses.replace(candidate, properties={
             **dict(candidate.properties or {}), "account_scope_policy": account_scope_policy})
+    if kind == "my_card":
+        # A person's connected accounts on their Card are added only by that person.
+        from .owner_only_accounts import account_owner_only_refusal
+        owner_only = account_owner_only_refusal(original=original, account_scope=candidate.account_scope,
+                                                actor_subject=actor)
+        if owner_only is not None:
+            raise _refuse(owner_only)
     before = original.to_dict()
     after = candidate.to_dict()
     after["card_revision"] = before["card_revision"]
     if after == before and not allow_unchanged:
-        # W872: allow_unchanged when the update carries a mode for a held operation; the Card keeps its
+        # Allow_unchanged when the update carries a mode for a held operation; the Card keeps its
         # content and the save's policy effect is the change.
         raise _refuse("card_plan_selection_unchanged")
     if kind == "person_control":
@@ -256,7 +263,7 @@ async def build_existing_card_selection_update(
 # the Hub itself writes for a person Control. Anything else in the Card
 # (personal settings, client metadata, timestamps, labels, other provenance)
 # must come through unchanged, so the signed plan's display is the complete
-# change the person confirms (W571 condition 2, W600 Option A).
+# change the person confirms.
 _RESELECT_CHANGEABLE = frozenset({
     "resource_grants", "resource_operations", "named_service_operations", "account_scope",
     "operations", "named_services", "identity_scope", "resource_acceptance",

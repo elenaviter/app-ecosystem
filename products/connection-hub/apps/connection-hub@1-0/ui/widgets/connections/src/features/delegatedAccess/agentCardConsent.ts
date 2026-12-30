@@ -4,9 +4,9 @@ import { controlAllowsNamedOperation } from './objectActionCeiling.ts';
 import { focusedGrantArgs, type InvocationMode } from './invocationChoice.ts';
 
 /**
- * W1018 A: a hosted agent's consent opens its own Agent Card.
+ * A hosted agent's consent opens its own Agent Card.
  *
- * Operator, 2026-11-07 (relayed by the coordinator): "W1018 - A". The design B
+ * The design B
  * alternative (an account section in the pending pane) was deferred: "this
  * woyld be cleaner but this is one extra hop and can wait".
  *
@@ -48,7 +48,7 @@ export interface AgentCardConsentRequest {
   conversationEpoch?: number;
 }
 
-/** A hosted KDCube agent's client id. Operator, 2026-11-07: "W1018 i am sure
+/** A hosted KDCube agent's client id. The rule: "i am sure
  *  all must go via card": every hosted agent's consent opens its Card review. */
 export const HOSTED_AGENT_CLIENT_PREFIX = 'kdcube-agent:';
 

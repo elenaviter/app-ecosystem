@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""The External MCP switch as a Card field (W918).
+"""The External MCP switch as a Card field.
 
 This module owns the switch itself: its property name, its two values, the
 codec check, and the refusal of any write that does not come through the
@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 EXTERNAL_MCP_FAMILY_PROPERTY = "external_mcp_family"
-# W937: the project's A2A switch, the same shape for the caller's own remote
+# The project's A2A switch, the same shape for the caller's own remote
 # A2A connectors. Absent is off.
 A2A_FAMILY_PROPERTY = "a2a_family"
 FAMILY_ON = "on"

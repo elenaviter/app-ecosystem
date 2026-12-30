@@ -6,6 +6,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Mapping
 
+from connection_hub.delegated_credentials.named_service_policy import without_asked_only
 from connection_hub.operation_groups import offered_on_person_card, parse_operation_groups
 
 
@@ -222,7 +223,7 @@ class NamedServiceBoundaryCatalog:
     """Descriptor-backed namespace/tool boundary catalog."""
 
     def __init__(self, config: Mapping[str, Any]):
-        self._config = dict(config or {})
+        self._config = without_asked_only(config)   # nobody is asked on this road
         self._namespaces = self._load_namespaces()
 
     def _load_namespaces(self) -> dict[str, NamespaceBoundaryPolicy]:

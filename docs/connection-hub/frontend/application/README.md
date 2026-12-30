@@ -175,17 +175,14 @@ provider claims a tool needs.
 When a hosted agent is refused because its Card does not allow a provider
 account permission (`agent_account_binding_required`) or a named-service
 operation, the consent opens on **that agent's Card**, not on a separate
-pending page. Operator, 2026-11-07 (W1018): "W1018 - A". The alternative of an
-account section in the pending page was deferred: "this woyld be cleaner but
-this is one extra hop and can wait".
+pending page.
 
 Both entrances carry the same request: the chat's one-click Grant (as
 `connections.hub.open` params) and the SDK's account-binding link (as URL
 params). The marker `agent_card_consent=1` selects Card consent review. A
 hosted agent's pending request (`agent_client_id` starting `kdcube-agent:`)
 opens Card review even from an older link without the marker, and the pending
-page never renders or commits for a hosted caller. Operator, 2026-11-07: "W1018
-i am sure all must go via card". An external client's pending request keeps
+page never renders or commits for a hosted caller. An external client still uses
 the pending page and its grant contract.
 
 | Field | Meaning |
@@ -358,15 +355,16 @@ account at call time.
 
 ## Project agent launch consent
 
-A Project Board administrator selects their own account in Project Settings
-and opens Manage launch consent in Connection Hub. The form grants the
-project's current coordinator permission for the machines, runtime accounts,
-and actions the person chooses. Set the maximum number of concurrent agents
-and, optionally, when the consent expires.
+The app that runs the project has its own screen for this consent; Connection
+Hub has none. It keeps the consent, checks it, and answers the app through
+`project_agent_launch_consent`. A consent gives the project's current
+coordinator permission for the machines, runtime accounts and actions the
+person chose, with a maximum number of concurrent agents and, optionally, an
+end.
 
 **Hand over the coordinator role** lets the coordinator make another of the
 person's agents coordinator. It is off until the person ticks it, and a consent
-saved before this option existed does not include it. The form shows it only
+saved before this option existed does not include it. The app offers it only
 when the project host answers `may_hand_over: true` for this person, and
 Connection Hub refuses to save it otherwise
 (`agent_launch_consent_hand_over_not_allowed`).
@@ -402,7 +400,7 @@ consent again approves the profile as it is then.
 ## Surfaces
 
 - `named_service` (operations) — the whole `connections` contract.
-- `connection_edges_list`, `connection_edge_upsert`, `connection_edge_remove`,
+- `connection_edges_list`, `connection_edge_remove`,
   `connection_edge_challenge_create`, `connection_edge_challenge_status`,
   `identity_resolve`, `identity_family_resolve`,
   `delegated_identity_scope_resolve` (operations) — connection-edge management,
@@ -453,12 +451,12 @@ consent again approves the profile as it is then.
   explicit exemption inventory. Explicit token and authenticated internal
   calls keep their existing request proof. Manual named-service access accepts the exact
   `named_service_operations[resource][namespace][]` selector.
-- **A request the platform's limit refuses (W435).** The platform limits a
-  person's requests per minute and per hour, Connection Hub and the board
+- **A request the platform's limit refuses.** The platform limits a
+  person's requests per minute and per hour, Connection Hub and the project app
   together, and answers 429 with `Burst limit exceeded (n/limit)` or
   `Hourly limit exceeded (n/limit)`. In the browser each CSRF-protected
   operation costs two requests: the one-time token, then the POST. When a
-  Card link opened beside the board (a person's Control Card, from Team) is
+  Card link opened beside the project app (a person's Control Card, from Team) is
   refused this way, the panel heads the notice **Too many requests.** and
   says the Card was not loaded because this account reached its request
   limit for one minute (or the hour), with the platform's reason, and to wait
@@ -466,9 +464,9 @@ consent again approves the profile as it is then.
   shows neither that the Card is missing nor that it exists. Every other
   failure keeps "does not exist or is not visible to this account" with
   Connection Hub's reason. The widget does not retry on its own. What the
-  board side costs is in the Project Board client's own architecture
+  project app's side costs is in its client's own architecture
   documentation.
-- **A provider sign-in tab opens inside the click (W435).** Every Connect asks
+- **A provider sign-in tab opens inside the click.** Every Connect asks
   Connection Hub to start the sign-in (a one-time token, then the start call)
   before it knows the provider's address. Safari blocks a window opened after
   those awaits, silently, so the tab is reserved first:
@@ -483,7 +481,7 @@ consent again approves the profile as it is then.
   delegated-account panel and provider connections use it; the remote MCP
   panel reserves its tab the same way.
 - `project_agent_card_get`, `project_agent_card_update`,
-  `project_agent_card_apply_profile` (operations, W319) — open and change an
+  `project_agent_card_apply_profile` (operations) — open and change an
   agent's Card as someone other than its owner. The project host
   (`project_agent_card_authorize`) answers for the owner, a project admin, and
   a platform admin (read only); an owner's share is decided here. Every
@@ -491,8 +489,8 @@ consent again approves the profile as it is then.
   `project_agent_card_audit` provenance entry. A deployment without a project
   host answers 503 `project_agent_card_authorization_unavailable` (reason
   `project_agent_card_provider_not_configured`), not a denial.
-- `project_control_card_get`, `project_control_card_update` (operations,
-  W260) — read and change a project's Control Card as someone other than the
+- `project_control_card_get`, `project_control_card_update` (operations)
+  — read and change a project's Control Card as someone other than the
   person who created it (the creator's own `control_card_get` and
   `control_card_update` find only the creator's Cards). The project host
   (`project_control_card_authorize`) answers under the person's session with
@@ -500,9 +498,9 @@ consent again approves the profile as it is then.
   `project.control.update`) or `project_member` (read only), and names the
   Card's creator. Every change is written under the creator's storage key
   with the acting person in a `project_control_card_audit` provenance entry.
-  - **The creator changes it here too** (W562 F3). On the creator's own path
+  - **The creator changes it here too.** On the creator's own path
     (`control_card_update`, `delegated_access_update`, applying a profile or
-    adding operations) a W260 project Control Card (`issuer_kind` `project`,
+    adding operations) a project Control Card (`issuer_kind` `project`,
     stored under its creator) is refused with 409
     `card_transactions_direct_write_refused` ("This Control Card belongs to
     a project. Open the project and change it there.")
@@ -512,7 +510,7 @@ consent again approves the profile as it is then.
     Card is still at its creation revision) is written on the creator's path; the project's own writers (a person's Control, a
     Reset to the Control, an issuer-decided write) are unchanged. A managed project Control (`issuer_kind`
     `application`) is unchanged: its save goes through the project's own
-    transaction (W578, W638).
+    transaction.
   - **A save is refused only for what it adds.** On every project-held Card
     (the project Control Card, a person's Control Card, their My Card seed),
     the save keeps the grants the stored Card already carries and is refused
@@ -535,16 +533,15 @@ consent again approves the profile as it is then.
   - A deployment without a project host answers 503
     `project_control_card_authorization_unavailable` (reason
     `project_control_card_provider_not_configured`), not a denial.
-- **Who edits which Card in a project.** Cards held by a Project Board project
+- **Who edits which Card in a project.** Cards held by a project
   (the project Control Card, each person's Control Card, each agent's project
-  Card) are changed by that Project Board project's admins (the project's own
+  Card) are changed by that project's admins (the project's own
   admin role, not a KDCube user role), here in Connection Hub, which is the
-  only Card editor: the board links to each Card and builds no editor of its
+  only Card editor: the project app links to each Card and builds no editor of its
   own. A member changes only their own My Card, within their Control Card.
-  Every other Control Card keeps its normal editing here. The full Project Board
-  page comes with the public Project Board documentation (W340). The mechanics
+  Every other Control Card keeps its normal editing here. The mechanics
   on this side:
-  - `project_person_control_get` (W260) answers `viewer: {can_edit, reason}`
+  - `project_person_control_get` answers `viewer: {can_edit, reason}`
     from the same policy question an edit asks. A project admin gets
     `can_edit: true` and edits the Card here; the save goes through
     `project_person_control_update`. Anyone else reads it
@@ -552,15 +549,14 @@ consent again approves the profile as it is then.
     front: no Edit, Save disabled, the reason shown. The same up-front
     read-only view applies to another person's agent Card and to a project's
     Control Card reached through a project.
-  - `project_control_card_attach`, `project_control_card_detach` (operations,
-    W260) attach or detach a project's Control Card on an agent's Card that
-    another person owns. Two host answers are needed: the project host's
-    `project_control_card_authorize` with action `attach` (it names the
-    Card's creator) and W319's agent answer (it names the owner; a project
-    admin linking an agent that does not attend yet is accepted here and for
-    no other agent-Card change).
+  - `project_control_card_attach`, `project_control_card_detach` (operations)
+    attach or detach a project's Control Card on an agent's Card that
+    another person owns. The project host's `project_control_card_authorize` with
+    action `attach` names the Card's creator. The agent Card authorization names
+    the agent's owner. A project admin may link an agent that does not attend
+    yet, but that permission applies only to this change.
     The Control Card side is the project host's `attach` answer: the owner or
-    a project admin, or (W260) the agent's owner while linking their own agent
+    a project admin, or the agent's owner while linking their own agent
     (`owner_linking`, accepted by attach only; attaching only narrows) or
     while unlinking it (`owner_unlinking`, accepted by detach only, as part of
     leaving the project). Any other pairing is refused
@@ -574,13 +570,13 @@ consent again approves the profile as it is then.
     narrows), and the agent's owner cannot detach or replace it on the plain
     path (`control_card_held_by_project`). Bindings without a holder keep the
     rule that the Control Card is the Card grantor's own.
-- `agent_card_share`, `agent_card_unshare`, `agent_card_shares` (operations,
-  W319) — the owner shares an agent's Card with a named person at `view`
+- `agent_card_share`, `agent_card_unshare`, `agent_card_shares` (operations)
+  — the owner shares an agent's Card with a named person at `view`
   (open read-only) or `edit` (also change it, and apply a profile such as
   coordinator), stops sharing, and lists the shares. The share is stored next
   to the Card (`cards/<access_id>/shares/`); an unshare leaves a `revoked`
   record, so it takes effect at once and the person is told why.
-- `agent_card_shared_with_me` (operation, CSRF-exempt read, W319) — the
+- `agent_card_shared_with_me` (operation, CSRF-exempt read) — the
   agents shared with the signed-in person, and the shares revoked since;
   the project host reads it under the person's session for their pool. A
   widget link with `shared=1` opens a shared Card without a project.
@@ -627,7 +623,7 @@ What the shell owns, and what it does not:
 - Sign out posts the platform logout, then follows the `upstreamLogoutUrl` it
   answers (only an `http`/`https` address) to the identity provider's
   sign-out, which returns through the platform's signed-out route to the site.
-  This is the same order as the platform chat, the board, and **Switch
+  This is the same order as the platform chat, the project app, and **Switch
   account**: without the provider sign-out, the provider's live session signs
   the next sign-in straight back in as the same account. With no provider
   sign-out the shell shows its signed-out state at once. Either way the
@@ -645,7 +641,7 @@ What the shell owns, and what it does not:
   - `control_card_id` alone: the creator's own Control Card
     (`control_card_get`, `control_card_update`). For a project's Control Card
     that save answers `card_transactions_direct_write_refused`; it is opened and
-    saved from the project's link below (W562 F3).
+    saved from the project's link below.
   - `control_card_id` + `project_ref`: a project's Control Card, through the
     project (`project_control_card_get`, `project_control_card_update`), so
     any project admin can open and change it, not only its creator; a project
@@ -660,7 +656,7 @@ What the shell owns, and what it does not:
   longer holds the editor busy, and its late answer or refusal changes nothing
   (it can never replace a newer Card the retry opened). A late refusal of the
   current read shows its own reason, not the timeout text.
-- The **Open Control Card** button on a composed Card (W424) is keyed by the
+- The **Open Control Card** button on a composed Card is keyed by the
   binding's `control_id`:
   - On a person's My Card (`source` `project-person`), the binding is
     project-held when its `issuer_kind` is `project` and its `issuer_ref` is

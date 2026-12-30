@@ -1,4 +1,4 @@
-"""Each credential custody call records its queue, run and resume time (W464, measurement only).
+"""Each credential custody call records its queue, run and resume time.
 
 The custody calls themselves are fakes on the real custody thread: a call
 held on a test-owned gate, a call queued behind it, a loop kept busy while a
@@ -167,7 +167,7 @@ def test_a_quick_call_adds_no_line_at_the_default_level(caplog):
     assert _records(caplog) == []
 
 
-# Infra's review controls (W464, PR 444): diagnostics never replace an outcome,
+# Diagnostics never replace an outcome,
 # never log caller text, and the operation's count is exact at the default level.
 
 
@@ -320,7 +320,7 @@ def test_lock_span_outcomes_are_bounded_too():
     assert lock_spans.outcome_of(None) == "ok"
 
 
-# Infra's second re-gate controls (W464, PR 444 at 5ba67ba9).
+# Further controls.
 
 
 def test_an_identifier_shaped_code_on_a_foreign_error_is_never_logged(caplog):
@@ -364,7 +364,7 @@ def test_a_connection_hub_error_keeps_its_own_code():
     assert lock_spans.outcome_of(untrusted) == type(untrusted).__name__
 
 
-# Infra's third re-gate (9ff0515b): our own error types accept any code text,
+# Our own error types accept any code text,
 # so trust is a closed list of codes, not a type.
 
 

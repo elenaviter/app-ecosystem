@@ -222,7 +222,7 @@ class ProfileStore:
     def remove_matching(self, name: str, expected: CallerProfile) -> CallerProfile:
         """Remove the record only while it is exactly ``expected``, in one state-lock section.
 
-        W1012: a caller that checked a record under another lock removes that
+        A caller that checked a record under another lock removes that
         record and never a replacement written meanwhile.
         """
 

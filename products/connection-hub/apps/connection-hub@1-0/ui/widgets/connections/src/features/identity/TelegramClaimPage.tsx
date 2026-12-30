@@ -165,7 +165,6 @@ export function TelegramClaimPage({ challengeId }: TelegramClaimPageProps) {
   return (
     <div className="page claim-page">
       <section className="card claim-card">
-        <span className="badge badge-ok">Connection Hub</span>
         <h1>Link Telegram to KDCube</h1>
 
         {status === 'checking' ? (

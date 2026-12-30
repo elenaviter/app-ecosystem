@@ -274,7 +274,7 @@ export interface ResourceDriftState {
 
 /** Whether a changed selected operation is actually held back until accepted.
  *
- *  Operator, 2026-09-27: the Card screen said "suspended" for Problem Board
+ *  The Card screen said "suspended" for the project host
  *  operations that agents were still running. Only a call that checks the
  *  accepted descriptor suspends: a remote MCP connector's. A catalog row's
  *  operation stays in effect, so its change is shown for review. The server
@@ -367,7 +367,7 @@ export interface SaveProblem {
  *  resource's own `resource_operations` entry, or none. `resource_operations`
  *  is the Card's operation authority; `operations` is only the union derived
  *  from it (Connection Hub delegated-cards.md), so a resource without its own
- *  entry selects nothing. W920/W921: Quickstart's project Control Card grants
+ *  entry selects nothing. A project Control Card grants
  *  `*` with no `*` entry, and seeding it from the union put the 94 board MCP
  *  operations on `*`, where Save then listed them as missing application
  *  operations. */

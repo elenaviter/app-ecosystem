@@ -1,10 +1,10 @@
 /**
- * W1347 (the operator, 10 Dec 2026 about 10:10Z: "in our ui we must make the hidden control "anonymize" (toggle) which
+ * The rule: ("in our ui we must make the hidden control "anonymize" (toggle) which
  * the agents will 'press' before make video (or me before showing someone the UI). it will then turn the emails shown
  * anywhere to some fake emails (but consistently). same for github acc name and repo name").
  *
  * The contract, shared with Connection Hub by configuration only (each app carries its own copy; neither imports the
- * other, the 9 Dec direction): one browser-storage key on the KDCube frame origin, ANONYMIZE_KEY, holding
+ * other): one browser-storage key on the KDCube frame origin, ANONYMIZE_KEY, holding
  * {"on": boolean, "salt": "<hex>"}; stand-ins are a salted FNV-1a hash of the kind and the real value, so the same
  * value is the same stand-in on every screen, in both apps and after a reload, and a viewer can't confirm a guess
  * without the salt. ANONYMIZE_VECTOR pins it in both apps' tests. Only what is shown changes; nothing stored does.

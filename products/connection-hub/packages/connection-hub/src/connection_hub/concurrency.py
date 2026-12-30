@@ -1,4 +1,4 @@
-"""Run independent reads together, a few at a time (W419).
+"""Run independent reads together, a few at a time.
 
 A listing that awaits one read per Card in turn takes the sum of their
 latencies; gathered with a small bound it takes about the longest of them,

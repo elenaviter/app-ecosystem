@@ -187,7 +187,7 @@ def test_request_has_no_role_or_creator_authority_input() -> None:
         "target_subject",
         "operation",
         "request_id",
-        # W578 N1: binds a plan step's decision to its plan; it grants nothing.
+        # Binds a plan step's decision to its plan; it grants nothing.
         "request_digest",
     }
 
@@ -385,7 +385,7 @@ async def test_mismatched_membership_evidence_is_a_named_denial() -> None:
     assert decision.reason == "project_membership_project_ref_mismatch"
 
 
-# -- the operator's rule for a person's own Control Card (W260, 2026-09-26) --
+# -- the operator's rule for a person's own Control Card --
 
 
 def _own(subject: str, operation: str) -> ProjectAuthorizationRequest:

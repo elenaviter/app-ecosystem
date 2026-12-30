@@ -13,13 +13,15 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from dataclasses import dataclass, field, fields
+from dataclasses import dataclass, field, fields, replace
 from datetime import datetime
 from typing import Any, Mapping
 
 from connection_hub.delegated_credentials.catalog.descriptors import (
     ResourceAcceptance,
     ResourceAcceptanceError,
+    accepted_server_access,
+    with_server_access,
     parse_resource_acceptance,
 )
 from connection_hub.delegated_credentials.catalog.models import (
@@ -308,7 +310,7 @@ class ControlCardBinding:
     issuer_label: str = ""
     manage_url: str = ""
     control_revision: int = 0
-    # W260: the subject the Control Card is stored under, when it is not the
+    # The subject the Control Card is stored under, when it is not the
     # Card's own grantor (a project Control Card created by another person,
     # attached through the project path after the project host decided and
     # named its creator). Empty means the Card's own grantor, as before.
@@ -415,7 +417,7 @@ class CardFacts:
     composition_mode: str = ""
     # Non-secret, operator-reviewed policy applied with this Card revision.
     properties: Mapping[str, Any] = field(default_factory=dict)
-    # W1060: the one project a further project's agent Card exists for. It is
+    # The one project a further project's agent Card exists for. It is
     # opaque (never parsed here), stamped once when the owner links the Card,
     # and binds the Card only under the Control it names. Empty on every other
     # Card and not written then, so existing records are unchanged.
@@ -669,19 +671,19 @@ class CardFacts:
         ):
             raise CardRecordError("control_card_service_composition_modes_invalid")
         if "external_mcp_family" in self.properties:
-            # W918: a project Control's External MCP switch; only a credentialless Control carries it.
+            # A project Control's External MCP switch; only a credentialless Control carries it.
             if self.properties["external_mcp_family"] not in {"on", "off"}:
                 raise CardRecordError("control_card_external_mcp_family_invalid")
             if self.source != CREDENTIALLESS_CARD_SOURCE:
                 raise CardRecordError("external_mcp_family_requires_control_card")
         if "a2a_family" in self.properties:
-            # W937: the project's A2A switch; the same rule as external_mcp_family.
+            # The project's A2A switch; the same rule as external_mcp_family.
             if self.properties["a2a_family"] not in {"on", "off"}:
                 raise CardRecordError("control_card_a2a_family_invalid")
             if self.source != CREDENTIALLESS_CARD_SOURCE:
                 raise CardRecordError("a2a_family_requires_control_card")
         if "account_scope_policy" in self.properties:
-            # W941: a Control's account-scope policy (controls.account_scope_policy); only "caller", and
+            # A Control's account-scope policy (controls.account_scope_policy); only "caller", and
             # only a Control carries it.
             if self.properties["account_scope_policy"] != "caller":
                 raise CardRecordError("control_card_account_scope_policy_invalid")
@@ -761,6 +763,22 @@ class CardAuthority(CardFacts):
         """This Card as an access check gets it."""
         return CheckedCard(**{item.name: getattr(self, item.name) for item in fields(CheckedCard)})
 
+    @property
+    def accepted_access(self) -> dict[str, dict[str, str]]:
+        """The one part of the acceptance that decides a call; see ``accepted_server_access``."""
+        return accepted_server_access(self.resource_acceptance, self.resource_operations)
+
+    def with_accepted_access(self, accepted: Mapping[str, Mapping[str, str]]) -> "CardAuthority":
+        """This joined Card with another answer to what was accepted; only for a view, never saved."""
+        now = self.accepted_access
+        return replace(self, resource_acceptance={**self.resource_acceptance, **{
+            resource: with_server_access(self.resource_acceptance.get(resource), tools)
+            for resource, tools in accepted.items() if tools and tools != now.get(resource)}})
+
+
+# The part of a cached Card that a check reads was written before it carried the accepted access.
+CHECKED_CARD_WITHOUT_ACCESS = "checked_card_without_accepted_access"
+
 
 class CheckedCardIncomplete(RuntimeError):
     """A Card from an access check was used as a whole one.
@@ -776,13 +794,28 @@ class CheckedCard(CardFacts):
     What was accepted per tool is four fifths of a Card and gives no right in such a check. This is therefore
     not a Card with an empty acceptance: it cannot be stored, hashed or shown as the whole one, so that nothing
     can save it back and lose what the owner accepted.
+
+    One part of it does decide a call: a tool the server names itself works only with the access the owner said
+    yes to. ``accepted_access`` has that for the ticked tools, and nothing for any other resource.
     """
+
+    accepted_access: Mapping[str, Mapping[str, str]] = field(default_factory=dict)
+
+    def with_accepted_access(self, accepted: Mapping[str, Mapping[str, str]]) -> "CheckedCard":
+        return replace(self, accepted_access={name: dict(tools) for name, tools in accepted.items() if tools})
 
     @classmethod
     def from_mapping(cls, value: Any) -> "CheckedCard":
         if isinstance(value, Mapping) and "resource_acceptance" in value:
             raise CardRecordError("checked_card_has_acceptance")
-        return cls._from_facts(value)
+        accepted = value.get("accepted_access") if isinstance(value, Mapping) else None
+        # Never read as "nothing to compare": that would open a tool whose access changed.
+        if not isinstance(accepted, Mapping) or not all(
+            isinstance(tools, Mapping) and all(isinstance(digest, str) for digest in tools.values())
+            for tools in accepted.values()
+        ):
+            raise CardRecordError(CHECKED_CARD_WITHOUT_ACCESS)
+        return cls._from_facts(value, accepted_access={name: dict(tools) for name, tools in accepted.items()})
 
     @property
     def resource_acceptance(self) -> Any:
@@ -849,7 +882,7 @@ def connector_entry_resource_refusal(
     A connector Card's identity is (owner, client, kind, entry_resource), and
     a refresh of a family issued by the original exchange (which records only
     ``resources``) takes its resource from the Card. A write never removes
-    the door (W35): a candidate without one is refused when the revision it
+    the door: a candidate without one is refused when the revision it
     replaces held one. A Card that is already without its door (older
     connector Cards, Cards an editor Save emptied before this rule) stays
     writable, so refresh, re-consent and disconnect can repair or remove it.
@@ -923,7 +956,7 @@ def only_renews(held: "CardAuthority", saved: "CardAuthority", *, now: int) -> b
 def card_revision_name(*, card_revision: int, content_hash: str, updated_at: datetime, txn: str = "") -> str:
     """Timestamp-first, ordered, verifiable immutable revision object name.
 
-    W661 (B1, EMain 17:30Z): a card-version save also names its txn, ``_<sha256(txn)[:12]>``, so one version
+    A card-version save also names its txn, ``_<sha256(txn)[:12]>``, so one version
     file belongs to exactly one txn and two saves with the same version, content and time never share it.
     """
     suffix = f"_{hashlib.sha256(txn.encode()).hexdigest()[:_REVISION_HASH_CHARS]}" if txn else ""

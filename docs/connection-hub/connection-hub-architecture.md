@@ -40,7 +40,7 @@ Connection Hub maintains several related contracts. They are not one generic
 | Delegated card, delegated BY a user | Which caller may use which resource, operation, grants, and optional connected-account scope? | The card's current immutable revision. |
 | Active capability catalog | What may this deployment delegate now? | The current operator-published catalog version. It is the ceiling over every card. |
 | User-owned external MCP connector | Which remote MCP endpoint and accepted tools may Connection Hub present as a guarded resource for this user? | The connector's current immutable revision plus a separately stored upstream credential. |
-| Invocation policy | May this already-granted operation be invoked repeatedly or one time? | A live policy record keyed to the exact card, resource, operation, and optional connected account. In the card editor, switching Every time / Once on an operation the card already grants changes only the draft (no request); Save sends the switched modes with the rest of the Card and writes each as that save's own policy effect, beside the choice of every added operation (W872, operator: no calls until Save). |
+| Invocation policy | May this already-granted operation be invoked repeatedly or one time? | A live policy record keyed to the exact card, resource, operation, and optional connected account. In the card editor, switching Every time / Once on an already granted operation changes only the draft. Save sends the chosen modes with the rest of the Card and records them as effects of that save, along with choices for added operations. |
 | Protected-service registration | Which authenticated backend may ask about which catalog resources? | Descriptor-owned workload registration with resource selectors only. |
 
 The effective delegated authority for one operation is the intersection of
@@ -240,7 +240,10 @@ Document, dynamically register a client, or use a client the owner created in
 the provider console. The provider-console path supplies the exact callback URI,
 client id, optional client secret, and token-endpoint authentication method; it
 is the path for providers that support neither Client ID Metadata Documents nor
-dynamic registration. The browser authorization uses PKCE and a random
+dynamic registration. The MCP server names the authorization server, so the
+owner sees which host gets a client secret and agrees before it is sent. A
+stored secret is used again only while the authorization server and its token
+address are the same; otherwise the owner enters the client again. The browser authorization uses PKCE and a random
 single-use state whose transaction body remains in the owner's secret store.
 The callback exchanges the code server-side, then connector discovery begins
 with the resulting access token. Access-token refresh is serialized by a

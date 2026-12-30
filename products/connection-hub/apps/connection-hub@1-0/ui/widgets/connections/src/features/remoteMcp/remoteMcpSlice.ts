@@ -9,6 +9,7 @@ import type {
 
 export interface RemoteMcpState {
   items: RemoteMcpConnector[];
+  callbackUrl: string;
   loading: boolean;
   busy: boolean;
   error: string;
@@ -16,6 +17,7 @@ export interface RemoteMcpState {
 
 const initialState: RemoteMcpState = {
   items: [],
+  callbackUrl: '',
   loading: true,
   busy: false,
   error: '',
@@ -33,14 +35,14 @@ function resultError(
 }
 
 export const loadRemoteMcpConnectors = createAsyncThunk<
-  RemoteMcpConnector[],
+  { items: RemoteMcpConnector[]; callbackUrl: string },
   void,
   { rejectValue: string }
 >('remoteMcp/load', async (_arg, { rejectWithValue }) => {
   try {
     const result = await getOp<RemoteMcpConnectorsResult>('remote_mcp_connectors_list');
     if (result?.ok === false) return rejectWithValue(resultError(result, 'Failed to load MCP connectors'));
-    return Array.isArray(result?.items) ? result.items : [];
+    return { items: Array.isArray(result?.items) ? result.items : [], callbackUrl: result?.oauth_callback_url || '' };
   } catch (error) {
     return rejectWithValue(message(error));
   }
@@ -65,7 +67,19 @@ export interface StartRemoteMcpOAuthArgs {
     clientId: string;
     clientSecret?: string;
     tokenEndpointAuthMethod: 'none' | 'client_secret_basic' | 'client_secret_post';
+    /** The hosts the person agreed to send the secret to. */
+    confirmedSecretHosts?: string[];
   };
+}
+
+/** The secret was not sent: the person first sees which hosts would get it. */
+export class SecretHostsUnconfirmed extends Error {
+  hosts: string[];
+
+  constructor(text: string, hosts: string[]) {
+    super(text);
+    this.hosts = hosts;
+  }
 }
 
 /** Start upstream OAuth without retaining provider client credentials in Redux. */
@@ -89,6 +103,9 @@ export async function requestRemoteMcpOAuth(
       client_id: args.oauthClient.clientId,
       client_secret: args.oauthClient.clientSecret || '',
       token_endpoint_auth_method: args.oauthClient.tokenEndpointAuthMethod,
+      ...(args.oauthClient.confirmedSecretHosts
+        ? { confirmed_secret_hosts: args.oauthClient.confirmedSecretHosts }
+        : {}),
     };
   }
   const result = await postOp<RemoteMcpOAuthStartResult>(
@@ -96,6 +113,10 @@ export async function requestRemoteMcpOAuth(
     payload,
   );
   if (result?.ok === false || !result?.authorize_url) {
+    const hosts = result?.details?.secret_hosts;
+    if (result?.error === 'oauth_client_secret_host_unconfirmed' && Array.isArray(hosts) && hosts.length) {
+      throw new SecretHostsUnconfirmed(resultError(result, ''), hosts.map(String));
+    }
     throw new Error(resultError(result, 'Failed to start MCP authorization'));
   }
   return result;
@@ -226,9 +247,10 @@ const remoteMcpSlice = createSlice({
   },
   extraReducers: (builder) => {
     builder
-      .addCase(loadRemoteMcpConnectors.fulfilled, (state, action: PayloadAction<RemoteMcpConnector[]>) => {
+      .addCase(loadRemoteMcpConnectors.fulfilled, (state, action: PayloadAction<{ items: RemoteMcpConnector[]; callbackUrl: string }>) => {
         state.loading = false;
-        state.items = action.payload;
+        state.items = action.payload.items;
+        state.callbackUrl = action.payload.callbackUrl;
       })
       .addCase(loadRemoteMcpConnectors.rejected, (state, action) => {
         state.loading = false;

@@ -7,8 +7,8 @@ A project person's Control Card is stored under the project's authority
 subject, not under the person who owns the My Card bound to it. Ordinary
 Control Card composition requires one grantor, so a My Card bound to a
 project-held Control Card was resolved under the person's own subject, found
-nothing, and failed closed as ``control_card_unresolvable`` (W260, 2026-09-26,
-right after the project moved its people to Cards).
+nothing, and failed closed as ``control_card_unresolvable`` (right
+after the project moved its people to Cards).
 
 This module names where such a Control Card lives and validates the exact
 cross-owner edge before upstream-owned selection composition. It applies only when
@@ -37,10 +37,10 @@ from connection_hub.delegated_credentials.controls.project_person import (
     ProjectPersonControlIdentity,
 )
 
-# W502 C -> P: the project's Control Card is an application-issued Control for
+# The project's Control Card is an application-issued Control for
 # the project, held by the person who created it (the project host records
 # that creator). A person's project Control C is bound under it so the
-# project's operation applies to everything below (W579).
+# project's operation applies to everything below.
 PROJECT_CONTROL_ISSUER_KIND = "application"
 
 
@@ -139,7 +139,7 @@ def compose_with_project_control(card: CardAuthority, control: CardAuthority) ->
     if control.state != CARD_STATE_ACTIVE:
         raise ControlCardMismatch("control_card_not_active")
     if control.control_card is not None:
-        # Root option (a), 2026-10-06: the exact PB-linked P is the project's
+        # Root option (a), 2026-10-06: the exact host-linked P is the project's
         # top authority boundary. Only this qualified edge's P; other
         # application Controls keep their parents.
         raise ControlCardMismatch("project_control_not_root")

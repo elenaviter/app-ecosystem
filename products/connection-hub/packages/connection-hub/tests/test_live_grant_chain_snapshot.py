@@ -17,6 +17,7 @@ import uuid
 
 import pytest
 
+from connection_hub.delegated_credentials.card_succession import asserted_session
 from connection_hub.delegated_credentials.cards import cache as cache_module
 from connection_hub.delegated_credentials.cards.cache import (
     CARD_CACHE_KIND_REVOKED,
@@ -196,6 +197,15 @@ async def test_the_result_is_the_step_by_step_result(world, monkeypatch, stored)
     monkeypatch.setattr(DelegatedCardRuntimeCache, "read_chain_in_current_run", unavailable)
     assert await world.check(store) == together  # the same kind of Card too: every one a CheckedCard
     assert together.effective_card.resource_grants
+
+
+@pytest.mark.parametrize("stored", [False, True])
+@pytest.mark.parametrize("nested", [False, True])
+async def test_a_call_learns_which_session_the_card_was_given_to(world, stored, nested):
+    """No decision about the Card reads it. What an agent has read is kept by it: only an app that asks can tell."""
+    said = {"kdcube_machine_id": "m1", "kdcube_agent_session_id": "s1"}
+    await world.put(dataclasses.replace(world.person, client_metadata={"client_metadata": said} if nested else said))
+    assert asserted_session((await world.check(_Store() if stored else None)).caller_card) == ("m1", "s1")
 
 
 async def test_a_revoked_control_is_refused_by_the_next_check(world):

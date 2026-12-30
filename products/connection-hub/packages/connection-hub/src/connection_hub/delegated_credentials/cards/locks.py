@@ -1,21 +1,20 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W661 K1: where the Card mutation lock lives.
+"""Where the Card mutation lock lives.
 
-K1 (EMain, 10 Oct 18:31Z, operator's "K1 permit"): flock on the live /bundle-storage share (Docker Desktop
+flock on the live /bundle-storage share (Docker Desktop
 file sharing) let 1 overlap through in 600 acquisitions. The Card files stay on the share; the LOCK must not.
 
 ``container_local_lock`` (option a) keeps the existing flock but puts each lock file on a container-local
 path (a tmpfs such as /run/kdcube-card-locks), where flock is the kernel's own and excludes every process of
-that container. It does NOT exclude a writer in another container or host on the same share: Ops found one
+that container. It does NOT exclude a writer in another container or host on the same share: a review found one
 (chat-ingress loads the Hub bundle and its on_bundle_load repairs legacy Cards), so (a) is only the local
-layer. EMain 18:40Z: phase 1 pairs it with ``proc_only_lock``: a Card mutation lock is granted only in the
+layer. Phase 1 pairs it with ``proc_only_lock``: a Card mutation lock is granted only in the
 platform's "proc" process role, so a Card writer anywhere else (chat-ingress) fails loudly instead of racing.
-PostgreSQL advisory locks (option b) follow before W661 Done.
+PostgreSQL advisory locks (option b) follow later.
 
-10 Oct, live defect and operator binding (verbatim: "read kdcube docs on bundle storage", "pb is a bundle"): the
-/run root was an invented host path that the app user (uid 1000) could not create, so every Card write failed.
+The /run root was an invented host path that the app user (uid 1000) could not create, so every Card write failed.
 The lock root is now the bundle's own storage root from the platform plus ``_card_locks``
 (sdk/bundle/bundle-storage-and-cache-README.md: "use self.bundle_storage_root() and create a subdirectory below
 it"). With option R the per-Card Redis lock (redis_lock.py) is the cross-container guard and this file lock the
@@ -23,7 +22,7 @@ second layer, the critical-section doc's git-bundle order.
 
 The role signal is the platform's GATEWAY_COMPONENT: the SDK sets "proc" in apps/chat/proc/web_app.py and
 "ingress" in apps/chat/ingress/web_app.py (os.environ.setdefault, before the workers spawn). It is not unique
-to chat-proc (apps/metrics/web_app.py also defaults to "proc"; Infra 18:57Z), so the guard is correct only
+to chat-proc (apps/metrics/web_app.py also defaults to "proc"), so the guard is correct only
 while exactly one proc-labelled container can reach the Card share (live: chat-proc; metrics has no
 /bundle-storage mount).
 """
@@ -125,7 +124,7 @@ def guard_card_store_writes(store: Any, *, role: Any = current_process_role) -> 
 
 
 class CardRowOperation:
-    """W661 option P under R (operator 21:50Z "R now, with P"): one Card operation's view of its fenced rows.
+    """One Card operation's view of its fenced rows.
 
     The storage-level optimistic check (kdcube docs service/comm/data-bus-README.md, "Ordering And Concurrency":
     "still require storage-level idempotency and optimistic concurrency checks"; "the storage layer must reject
@@ -138,7 +137,7 @@ class CardRowOperation:
     """
 
     def __init__(self) -> None:
-        # The ORDERED row fence (Infra's post-owner-guard HOLD; Ops' late-claim liveness review of b1693251): a
+        # The ORDERED row fence: a
         # locked read claims the row with this operation's fence token unless a NEWER token already claimed it,
         # and every CAS requires the token its row was claimed with. The token comes from one PostgreSQL sequence
         # and is drawn BEFORE the owner guard that precedes every claim and write, and drawn again after every new
@@ -227,7 +226,7 @@ async def _row_fenced(base_lock: CardMutationLock, *, lock_path: pathlib.Path, r
 
 def hub_card_mutation_lock(base_lock: CardMutationLock, root: os.PathLike[str] | str,
                            *, role: Any = current_process_role) -> CardMutationLock:
-    """Phase 1 (EMain 18:40Z): proc-only, on a container-local lock file; with option P's row context, so pointer
+    """Phase 1: proc-only, on a container-local lock file; with option P's row context, so pointer
     and marker rows are fenced whenever they are configured (inert without rows)."""
     return row_fenced_lock(proc_only_lock(container_local_lock(base_lock, root), role=role))
 
@@ -236,7 +235,7 @@ def hub_redis_card_mutation_lock(redis: Any, base_lock: CardMutationLock,
                                  root: os.PathLike[str] | str, *, tenant: str, project: str,
                                  observed_lock: Any, make_metadata: Any, role: Any = current_process_role,
                                  **settings: Any) -> CardMutationLock:
-    """Option R (operator 10 Oct, "R now, with P"): proc-only, then the per-Card KDCube Redis lock, then the
+    """proc-only, then the per-Card KDCube Redis lock, then the
     container-local observed file lock (the critical-section doc's git-bundle order: Redis, then the file lock).
     Option P's row context wraps the stack: a stall past the Redis TTL is refused by the row CAS."""
     from .redis_lock import redis_card_mutation_lock

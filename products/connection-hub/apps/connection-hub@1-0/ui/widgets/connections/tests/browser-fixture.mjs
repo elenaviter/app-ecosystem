@@ -34,8 +34,8 @@ export async function launchBrowser() {
 
 // ``alias`` replaces a module the checkout alone doesn't hold (the shared session helper), so the whole page can be opened.
 export async function startFixtureServer(alias = {}) {
-  // W605: an OS-allocated loopback port no live service uses (Vite reads port
-  // 0 as 5173, which shadowed dev-main's live UI on 2026-10-06), given to Vite
+  // An OS-allocated loopback port no live service uses (Vite reads port
+  // 0 as 5173, which shadowed a live server's live UI on 2026-10-06), given to Vite
   // with strictPort so a lost race fails instead of moving (see safe-port.mjs).
   const serverConfig = await safeViteServer()
   const root = new URL('..', import.meta.url).pathname

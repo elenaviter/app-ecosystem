@@ -1,9 +1,8 @@
-"""W502: the Hub's Card participant, called by another application's coordinator.
+"""The Hub's Card participant, called by another application's coordinator.
 
-When Problem Board (or any configured application) initiates a Card
+When the project host (or any configured application) initiates a Card
 transaction, its kernel ``Coordinator`` drives the Hub participant through
-this one operation, ``card_transaction_participant``. The contract is
-CodeApp's (18:53) with EMain's review requirements (18:46):
+this one operation, ``card_transaction_participant``. The contract:
 
 - Request ``card-transaction-participant.v1``: exactly ``schema, action,
   request_echo, scope, transaction_id, decision, limit, cursor`` plus
@@ -23,7 +22,7 @@ CodeApp's (18:53) with EMain's review requirements (18:46):
 The Hub never trusts the caller's claims: the scope must equal the configured
 scope field of the intent the AUTHORITY verified, and ``finish`` applies only
 the decision the authority verified. The Hub stays generic: the scope field
-name (``project_ref`` for Problem Board) comes from the caller's descriptor.
+name (``project_ref`` for the project host) comes from the caller's descriptor.
 """
 
 from __future__ import annotations
@@ -75,7 +74,7 @@ def _raised_at(exc: BaseException) -> str:
     return innermost if own is None or own is frames[-1] else f"{innermost} via {where(own)}"
 # The Hub reasons an answer may carry; anything else is card_participant_refused.
 HUB_REFUSALS = frozenset({
-    # W661 S5: card_version's fixed refusal for a manual edit that would change a protected grant.
+    # Card_version's fixed refusal for a manual edit that would change a protected grant.
     "card_edit_admin_grant_role_only",
     "transaction_unknown", "card_intent_unknown", "card_intent_not_bound", "card_intent_base_moved",
     "card_intent_invalid", "card_decision_mismatch", "card_dependency_moved", "card_dependency_reserved",
@@ -111,18 +110,18 @@ class ParticipantCaller:
     audience: str                   # the caller's bundle, bound into every answer
     hub_resource: str               # the Hub bundle the caller's AdmissionRequest names
     # bind(scope) -> ScopeBinding: the reader and participant whose authority fetch
-    # carries this scope (for Problem Board, its project_ref request field), so one
-    # caller serves every scope it owns (EMain #605). The scope is a request value,
+    # carries this scope (for the project host, its project_ref request field), so one
+    # caller serves every scope it owns. The scope is a request value,
     # never a credential selector: keys, audience and authority stay the caller's.
     bind: Callable[[str], ScopeBinding]
     scope_field: str = ""           # the verified intent payload key the request scope must equal
-    # card_census_read entitlement (EMain #616): the scopes this caller may read,
+    # card_census_read entitlement: the scopes this caller may read,
     # by prefix ("" = no census at all). Never inferred from the request.
     census_scope_prefix: str = ""
-    # card_lifecycle_plan entitlement (W578): the scopes this caller may plan in,
+    # card_lifecycle_plan entitlement: the scopes this caller may plan in,
     # by prefix ("" = no planning at all). Never inferred from the request.
     plan_scope_prefix: str = ""
-    # W578: this caller's own project host, asked for the plan's authorization
+    # This caller's own project host, asked for the plan's authorization
     # envelope (a LifecyclePlanAuthorizationPort; None = no planning).
     plan_authorization: Any = field(default=None, repr=False, compare=False)
 
@@ -199,13 +198,13 @@ class CardTransactionParticipantOperation:
         self._clock = clock
         self._budget = budget_seconds
         self._nonce_prefix = nonce_prefix
-        # Work only an authenticated request may cause (EMain #607 N1): the
+        # Work only an authenticated request may cause: the
         # composition root binds the decision store and Card composition here,
         # so an unauthenticated call never reaches first-creation DDL.
         self._after_authentication = after_authentication
 
     async def answer(self, data: Any) -> dict[str, Any]:
-        # Frozen once, before any await (CodeApp 19:35): what is authenticated is
+        # Frozen once, before any await: what is authenticated is
         # exactly what is dispatched and signed, whatever the caller's object does.
         try:
             data = json.loads(json.dumps(dict(data), allow_nan=False)) if isinstance(data, Mapping) else None
@@ -359,7 +358,7 @@ class CardTransactionParticipantOperation:
             return {"kind": "pending", "receipt": asdict(pending) if pending is not None else None}
         record = await self._bound(caller, binding, txid, scope)
         if not record.terminal or record.state != data["decision"]:
-            # Only the decision the authority verified is ever applied (EMain 18:46 #3).
+            # Only the decision the authority verified is ever applied.
             raise _Refused("card_decision_mismatch")
         if record.state == "aborted":
             from .intent_links import finish_unrecorded_abort

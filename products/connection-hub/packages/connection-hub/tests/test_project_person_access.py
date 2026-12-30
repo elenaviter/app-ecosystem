@@ -491,7 +491,7 @@ async def test_create_accepts_upstream_union_composition() -> None:
 
 @pytest.mark.asyncio
 async def test_an_admin_edits_its_own_project_card_and_it_saves() -> None:
-    """The operator's rule (W260): a project admin changes any Card, their own
+    """The operator's rule: a project admin changes any Card, their own
     included. The board's Team > People writes it under that admin's session,
     so the actor is the target and the policy port decides."""
 
@@ -1091,7 +1091,7 @@ async def test_a_member_is_refused_revoking_its_own_project_card() -> None:
 
 @pytest.mark.asyncio
 async def test_a_project_admin_edits_a_person_control_card_here_and_others_read_it() -> None:
-    """W260 (operator ruling 2026-09-26): Connection Hub is the only Card
+    """Connection Hub is the only Card
     editor. A project admin edits a person's Control Card here; anyone else
     reads it and is told an admin decides it."""
 
@@ -1123,7 +1123,7 @@ async def test_a_project_admin_edits_a_person_control_card_here_and_others_read_
     assert host.update_calls == []
 
 
-# -- composing the person's Card with the Control Card its project holds (W260) --
+# -- composing the person's Card with the Control Card its project holds --
 
 
 async def _real_pair():
@@ -1199,7 +1199,7 @@ async def test_human_lifecycle_reads_current_ancestor_without_my_rewrite() -> No
     ],
 )
 async def test_the_project_held_composition_keeps_the_control_card_guards(change, reason) -> None:
-    """Review on app-ecosystem#162: every caller gets the guards ordinary composition has."""
+    """Every caller gets the guards ordinary composition has."""
 
     from connection_hub.delegated_credentials.controls.effective import ControlCardMismatch
     from connection_hub.delegated_credentials.controls.project_person_composition import (
@@ -1213,7 +1213,7 @@ async def test_the_project_held_composition_keeps_the_control_card_guards(change
         assert refused.value.reason == reason
 
 
-# --- W371: person-owned settings on My Card (GitHub link, commit email) ---
+# --- Person-owned settings on My Card (GitHub link, commit email) ---
 
 from connection_hub.delegated_credentials.project_identity_lifecycle import (  # noqa: E402
     MY_CARD_COMMIT_EMAIL_PROPERTY,
@@ -1463,7 +1463,7 @@ async def test_a_stale_revision_and_a_missing_my_card_are_named() -> None:
 
 @pytest.mark.asyncio
 async def test_an_unanswered_permission_check_is_not_shown_as_a_refusal() -> None:
-    """W587 follow-up C (EMain 15:54): while the board reloaded, the policy port
+    """While the board reloaded, the policy port
     could not answer the edit question and an admin was shown "a project admin
     decides this". An unavailable port is an unknown permission, not a refusal."""
 
@@ -1488,7 +1488,7 @@ async def test_an_unanswered_permission_check_is_not_shown_as_a_refusal() -> Non
 
 
 class _BoardRestartingResolver:
-    """The live path at 15:48 (W587 follow-up C): the project host's application
+    """The live path at 15:48: the project host's application
     was still starting, so the membership call failed and the resolver named it."""
 
     def __init__(self, reason: str = "project_membership_provider_not_ready") -> None:
@@ -1508,7 +1508,7 @@ def _restarting_port(reason: str = "project_membership_provider_not_ready") -> R
 async def test_a_restarting_board_is_said_so_on_the_view_and_never_as_a_refusal() -> None:
     """Operator, 2026-10-06 15:58: "It's clear that uh, something was restarted."
     The real port turns the resolver's failure into a DENY decision (status 403
-    before this), which #590's raising-port test did not cover."""
+    before this), which the raising-port test did not cover."""
 
     class _EditQuestionRestarting(_Port):
         async def authorize_project_person_control(self, request):
@@ -1661,7 +1661,7 @@ async def test_a_batch_reads_the_rows_of_every_request_at_once(monkeypatch) -> N
 
 @pytest.mark.asyncio
 async def test_a_batch_logs_where_its_decision_waited_with_fixed_fields_only(caplog) -> None:
-    # W389: after the lean service, the decide half is what remains; one line names its Card-chain and catalog reads.
+    # After the lean service, the decide half is what remains; one line names its Card-chain and catalog reads.
     import logging
 
     service, _ = await _authorized_service()
@@ -1732,7 +1732,7 @@ async def test_a_refused_read_still_refuses_with_the_edit_question_asked_alongsi
 
 @pytest.mark.asyncio
 async def test_a_decided_read_refusal_returns_without_waiting_for_the_edit_question() -> None:
-    # CodeApp return on #719: a refused read must not wait for the optional edit question, which is cancelled.
+    # A refused read must not wait for the optional edit question, which is cancelled.
     import asyncio
 
     class SplitPort(_Port):
@@ -1764,7 +1764,7 @@ async def test_a_decided_read_refusal_returns_without_waiting_for_the_edit_quest
 
 @pytest.mark.asyncio
 async def test_a_missing_card_returns_its_not_found_without_waiting_for_the_edit_question() -> None:
-    # CodeApp return on #719 (second): after READ allows, an unsuccessful view returns at once too.
+    # After READ allows, an unsuccessful view returns at once too.
     import asyncio
 
     class SilentEditPort(_Port):

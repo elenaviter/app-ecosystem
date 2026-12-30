@@ -6,7 +6,7 @@ class ConnectionHubClientError(RuntimeError):
 
     It carries a stable ``code``, a message safe to show, and the process
     ``exit_code`` a command line should use. It does not derive from any KDCube
-    type: the caller layer runs without KDCube packages (W322).
+    type: the caller layer runs without KDCube packages.
     """
 
     def __init__(self, code: str, message: str, *, exit_code: int = 2) -> None:

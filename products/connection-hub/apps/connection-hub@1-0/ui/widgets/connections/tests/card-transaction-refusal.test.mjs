@@ -191,7 +191,7 @@ test('the existing save catch retains the draft before any success follow-up', (
   assert.ok(save.indexOf('clearEditState();') > save.indexOf('if (!updated || updated.ok === false)'))
 })
 
-// W502: under Card transactions, removing a person is the project's own removal (one decision for
+// Under Card transactions, removing a person is the project's own removal (one decision for
 // their Control and My). The panel says where to do it; the invitation revoke keeps its message.
 test('a refused person removal says where to remove the person and keeps the Card', async () => {
   const h = harness({ ...refusal, message: 'This project Card change is made through the project\'s own transaction.' })

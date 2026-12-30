@@ -1,4 +1,4 @@
-"""The Card lever: re-apply a descriptor authorization profile in place (W313 step 2).
+"""The Card lever: re-apply a descriptor authorization profile in place.
 
 Operator, 2026-09-24: "simply some agent can be assigned with coordinator
 role. and have some quick lever to make its card suitable", and "likewise the
@@ -161,7 +161,7 @@ async def test_only_the_grantor_moves_its_card():
 
 @pytest.mark.asyncio
 async def test_a_project_admin_raises_another_persons_agent_card_through_the_project_path():
-    """W319 (and the W313 limit it closes): the project host authorizes, the
+    """The project host authorizes, the
     Card changes under its owner's key, and both audits name the admin."""
 
     from connection_hub.delegated_credentials.project_agent_card_access import (
@@ -195,9 +195,9 @@ async def test_a_project_admin_raises_another_persons_agent_card_through_the_pro
     assert raised["access"]["grantor_subject"] == GRANTOR, "still the owner's Card"
 
 
-# W420 (claude-main's finding, 2026-09-30): an unscoped profile apply resets
+# An unscoped profile apply resets
 # every Card resource that declares the profile, so a second service that also
-# declares "worker" lost other.write on a Problem Board worker refresh. The
+# declares "worker" lost other.write on a project host worker refresh. The
 # board's levers now scope the apply to their own resource.
 OTHER_RESOURCE = "https://other.example.test/mcp"
 TWO_SERVICES = {

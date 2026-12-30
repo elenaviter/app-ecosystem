@@ -23,8 +23,9 @@ def host(monkeypatch, *, account=SimpleNamespace(provider_id="slack"), prune=Non
     factory = MagicMock(return_value=operations)
     service = MagicMock()
     service.prune_account_from_grants = AsyncMock(return_value=prune)
-    # W578: with Card transactions off the transactional disconnect declines (None): the ordered path runs.
+    # With Card transactions off the transactional disconnect declines (None): the ordered path runs.
     service.disconnect_account_in_transaction = AsyncMock(return_value=None)
+    service.account_disconnect_refusal = AsyncMock(return_value=None)
     service_factory = AsyncMock(return_value=service)
     monkeypatch.setattr(m, "_delegated_to_kdcube_operations", factory)
     monkeypatch.setattr(m, "_automation_access_service", service_factory)
@@ -188,6 +189,7 @@ async def test_w578_with_card_transactions_the_group_transaction_answers_and_the
         monkeypatch, answer):
     m, operations, _, service, _ = host(monkeypatch)
     service.disconnect_account_in_transaction = AsyncMock(return_value=answer)
+    service.account_disconnect_refusal = AsyncMock(return_value=None)
     result = await m.ConnectionHubEntrypoint.delegated_to_kdcube_disconnect(
         authenticated_entry(m), account_id="account-1",
     )
@@ -202,6 +204,7 @@ async def test_w578_with_card_transactions_the_group_transaction_answers_and_the
 async def test_w578_a_failing_group_transaction_refuses_without_the_ordered_path(monkeypatch):
     m, operations, _, service, _ = host(monkeypatch)
     service.disconnect_account_in_transaction = AsyncMock(side_effect=RuntimeError("down"))
+    service.account_disconnect_refusal = AsyncMock(return_value=None)
     result = await m.ConnectionHubEntrypoint.delegated_to_kdcube_disconnect(
         authenticated_entry(m), account_id="account-1",
     )
@@ -242,3 +245,109 @@ async def test_a_provider_that_ends_access_is_told_after_the_same_verified_remov
     operations.disconnect.assert_awaited_once_with(account_id="account-1")
     assert result["removed"] is True and result["provider_access"] == "ended"
     assert result["bindings_cleared_grants"] == ["grant-1"]
+
+
+def linked(monkeypatch, m, page, *, broken=()):
+    """Two projects use the account, one by each kind of link; ``broken``: how often ending them fails first."""
+    page.pg_pool, fails, ended = object(), list(broken), []
+    lent = [{"loan_id": "doc", "provider_id": "slack", "account_id": "account-1"}, {"loan_id": "no", "provider_id": "slack", "account_id": "b"}]
+    served = [{"loan_id": "post", "connector_id": "platform:mail:slack:account-1"}, {"loan_id": "own", "connector_id": "a-server"}]
+
+    class Lent:
+        async def open_of_lender(self, owner):
+            return [one for one in lent if one["loan_id"] not in ended]
+
+        async def end_account(self, **whose):
+            if fails:
+                raise fails.pop()
+            ended.append("doc")
+
+    class Served:
+        async def open_of_lender(self, owner):
+            return [one for one in served if one["loan_id"] not in ended]
+
+    async def end(_entry, *whose):
+        assert whose == ("actual-human", "slack", "account-1")
+        ended.append("post")
+    monkeypatch.setattr(m, "_project_account_stores", lambda _entry: (Lent(),))
+    monkeypatch.setattr(m, "_project_server_loans", lambda _entry: Served())
+    monkeypatch.setattr(m, "is_platform", lambda name: name.startswith("platform:"))
+    monkeypatch.setattr(m, "account_of", lambda name: tuple(name.split(":")[2:]) if name.startswith("platform:") else ("", ""))
+    monkeypatch.setattr(m, "_end_platform_loans", end)
+    monkeypatch.setattr(m.asyncio, "sleep", AsyncMock())
+    return ended
+
+
+LINKS = ("connection-hub-loan:doc", "connection-hub-loan:post")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusing, answer", [
+    ("account_disconnect_refusal", {"ok": False, "removed": False, "error": "card_transactions_direct_write_refused", "held_by": ["CLI"], "status": 409}),
+    ("disconnect_account_in_transaction", {"ok": False, "removed": False, "error": "account_uses_changed", "status": 409}),
+    ("disconnect_account_in_transaction", {"ok": False, "removed": False, "error": "account_binding_not_pruned", "status": 409})])
+async def test_a_remove_that_is_refused_leaves_every_link_as_it_was(monkeypatch, refusing, answer):
+    m, operations, _, service, _ = host(monkeypatch)
+    getattr(service, refusing).return_value = answer
+    page = authenticated_entry(m)
+    ended = linked(monkeypatch, m, page)
+    assert await m.ConnectionHubEntrypoint.delegated_to_kdcube_disconnect(page, account_id="account-1") == {**answer, "account_id": "account-1"}
+    assert ended == [] and getattr(service, refusing).await_args.kwargs["links"] == LINKS
+    operations.disconnect.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer, broken, left", [
+    ({"ok": True, "removed": True}, [], False), ({"ok": True, "removed": True}, [OSError(), OSError()], False),
+    ({"ok": True, "removed": True}, [OSError(), OSError(), OSError()], True),
+    ({"ok": False, "removed": False, "error": "card_transaction_pending", "status": 503}, [], False)])
+async def test_the_links_end_after_the_account_is_gone_or_may_be(monkeypatch, answer, broken, left):
+    m, _, _, service, _ = host(monkeypatch)
+    page = authenticated_entry(m)
+    ended = linked(monkeypatch, m, page, broken=broken)
+
+    async def gone(**_):
+        assert ended == [], "the account first"
+        return answer
+    service.disconnect_account_in_transaction = gone
+    result = await m.ConnectionHubEntrypoint.delegated_to_kdcube_disconnect(page, data={"account_id": "account-1", "uses": "u" * 64})
+    assert result == {**answer, "account_id": "account-1", **({"links_left": True} if left else {})}
+    assert ended == ([] if left else ["doc", "post"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stands, ends", [(None, True), (SimpleNamespace(), False), (OSError(), False)])
+async def test_a_link_left_behind_ends_at_the_next_look_and_only_when_its_account_is_surely_gone(monkeypatch, stands, ends):
+    m, operations, _, _, _ = host(monkeypatch)
+    page = authenticated_entry(m)
+    ended = linked(monkeypatch, m, page)
+
+    async def account(account_id, *, for_write):
+        assert for_write, "the strict read"
+        if isinstance(stands, Exception):
+            raise stands
+        return stands if account_id == "account-1" else SimpleNamespace()
+    operations.store.get_account = account
+    await m._end_links_left_behind(page, "actual-human")
+    assert ended == (["doc", "post"] if ends else [])
+
+
+@pytest.mark.asyncio
+async def test_looking_removes_nothing_and_the_confirmed_list_goes_along(monkeypatch):
+    m, operations, _, service, _ = host(monkeypatch)
+    service.account_uses = AsyncMock(return_value={"used_by": ["CLI"], "uses": "u" * 64})
+    page = authenticated_entry(m)
+    remove = lambda **more: m.ConnectionHubEntrypoint.delegated_to_kdcube_disconnect(page, data={"account_id": "account-1", **more})
+    look = lambda name: m.ConnectionHubEntrypoint.delegated_to_kdcube_disconnect(page, data={"look": name})
+    assert await look("account-1") == {"ok": True, "look": True, "account_id": "account-1", "used_by": ["CLI"], "uses": "u" * 64}
+    assert (await remove(look=True))["look"] is True, "whatever stands there"
+    assert (await look(""))["error"] == "account_id_required"
+    service.disconnect_account_in_transaction.assert_not_awaited()
+    operations.disconnect.assert_not_awaited()
+    await remove(uses="u" * 64)
+    assert service.account_disconnect_refusal.await_args.kwargs["uses"] == "u" * 64
+    assert service.disconnect_account_in_transaction.await_args.kwargs["uses"] == "u" * 64
+    await remove(uses=["u"])
+    assert "uses" not in service.disconnect_account_in_transaction.await_args.kwargs, "no list was confirmed"
+    service.account_uses = AsyncMock(side_effect=RuntimeError("down"))
+    assert (await look("account-1"))["reason"] == "account_transaction_unavailable"

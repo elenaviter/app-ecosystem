@@ -1,6 +1,6 @@
-"""The project path to an agent's Card, at the app boundary (W319).
+"""The project path to an agent's Card, at the app boundary.
 
-Connection Hub asks the project host (Problem Board) "may this person open or
+Connection Hub asks the project host (the project host) "may this person open or
 change this agent's Card" under the person's session, and serves three
 operations that act through that answer.
 """
@@ -91,7 +91,7 @@ def test_the_descriptor_names_the_operation_and_fails_closed_without_a_provider(
     assert isinstance(port, module.BundleOperationAgentCardAuthorizer)
     assert isinstance(module.descriptor_agent_card_port(SimpleNamespace(bundle_props={})), RefusingAgentCardAuthorizationPort)
 
-    # W374: the template configures this port through its named agent_card authority.
+    # The template configures this port through its named agent_card authority.
     template = yaml.safe_load((BUNDLE_ROOT / "config" / "bundles.template.yaml").read_text())
     from_template = module.descriptor_agent_card_port(SimpleNamespace(bundle_props=template["bundles"]["items"][0]["config"]))
     assert isinstance(from_template, module.BundleOperationAgentCardAuthorizer)
@@ -211,7 +211,13 @@ def test_taking_over_from_another_agent_asks_for_its_own_permission_and_names_bo
     monkeypatch.setitem(owner, "card_succession_store", lambda _entrypoint, *scope: scope)
     monkeypatch.setattr(routes, "approve_succeeding_device", succeeding, raising=False)
 
-    host = instance.bundle_props["project_membership"]["provider"]["bundle_id"]
+    host, kept = instance.bundle_props["project_membership"]["provider"]["bundle_id"], []
+
+    async def keep(_entrypoint, _request, owner_subject, access_id, user_code):
+        assert not given   # before the new Card is given
+        kept.append((owner_subject, access_id, user_code))
+
+    monkeypatch.setitem(owner, "_keep_project_account_no", keep)
 
     def approve(**changes):
         with bind_peer_caller_bundle_id(host):
@@ -219,6 +225,18 @@ def test_taking_over_from_another_agent_asks_for_its_own_permission_and_names_bo
 
     assert approve() == {"ok": True} and asked == ["rotate_shared"]
     [decision] = given
+    assert kept == [(payload["owner_subject"], "card-old", payload["user_code"])]
+
+    async def lost(*_):
+        raise RuntimeError("the database is away")
+
+    # What the owner chose about the project's accounts can't be kept: no new Card.
+    monkeypatch.setitem(owner, "_keep_project_account_no", lost)
+    assert approve()["status"] == 503 and len(given) == 1
+    asked.pop()
+    given.clear()
+    given.append(decision)
+    monkeypatch.setitem(owner, "_keep_project_account_no", lambda *_: asyncio.sleep(0))
     assert {key: decision[key] for key in names} == names and decision["claims"] == ("tenant", "host")
     assert decision["project_ref"] == payload["project_ref"] and decision["machine"] == payload["machine"]
 
@@ -231,13 +249,13 @@ def test_taking_over_from_another_agent_asks_for_its_own_permission_and_names_bo
 
 
 def test_delegated_approve_in_process_reaches_the_real_device_store(monkeypatch):
-    """W2437: the board calls the Hub in-process, with no HTTP request.
+    """The board calls the Hub in-process, with no HTTP request.
 
     The Hub builds a carrier request, and the SDK's ``approve_board_launch_device``
     reads the device store through ``request.app.state``. A carrier without
     ``scope["app"]`` raised ``KeyError('app')`` there, which the board reported as
     ``connection_hub_unavailable``. Here the real SDK function and the real
-    ``get_grant_store`` run with the PostgreSQL authority (dev-main's and aipb.io's):
+    ``get_grant_store`` run with the PostgreSQL authority (as live servers do):
     the Hub's request binding puts the resolved grant store on ``request.state``
     (``_bind_delegated_client_request_config``), so the SDK takes that bound store and
     never refuses with ``postgresql_store_not_bound``. Only the device store at the
@@ -366,7 +384,7 @@ def _in_process_launch_setup(monkeypatch, *, catalog_version, catalogs=None, per
 
 
 def test_delegated_approve_in_process_reads_the_active_catalog(monkeypatch):
-    """W2437: the carrier gets the delegated serving readers chat-proc keeps on its own app.
+    """The carrier gets the delegated serving readers chat-proc keeps on its own app.
 
     Without them the active catalog read as "" and every approve was refused with
     ``consent_catalog_changed``. With them the consent's catalog matches, and the
@@ -401,7 +419,7 @@ def _board_catalog(*, description="Resume or stop a member agent", operations=("
 
 
 def test_a_reworded_catalog_keeps_her_launch_consent(monkeypatch):
-    """W2478: her consent names catalog c1; c2 only rewords a description, so the approve goes on under c2."""
+    """Her consent names catalog c1; c2 only rewords a description, so the approve goes on under c2."""
     from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
 
     catalogs = {"c1": _board_catalog(), "c2": _board_catalog(description="Resume, stop or start it fresh")}
@@ -421,6 +439,8 @@ def _approve_seen(monkeypatch, *, catalogs, knows_within=True, permission_answer
         monkeypatch, catalog_version="c2", catalogs=catalogs, permission_answer=permission_answer)
     seen = []
     if succeeds:
+        monkeypatch.setitem(type(instance).project_agent_launch_approve.__globals__, "_keep_project_account_no",
+                            lambda *_: asyncio.sleep(0))
         payload = {**payload, "succeeds": succeeds}
         instance.pg_pool = object()
         monkeypatch.setitem(type(instance).project_agent_launch_approve.__globals__, "card_succession_store",
@@ -506,7 +526,7 @@ def test_a_consent_withdrawn_before_the_decision_refuses_whatever_the_catalog(mo
 
 
 def test_the_carrier_carries_the_serving_process_app(monkeypatch):
-    """W2437: the carrier's ``request.app`` is the app of the process it runs in.
+    """The carrier's ``request.app`` is the app of the process it runs in.
 
     What chat-proc installed on its app (here the serving readers) is what the
     approve reads, so nothing is built for the carrier.
@@ -594,7 +614,7 @@ def test_the_operations_pass_the_person_and_the_body_to_the_project_path(monkeyp
 
 
 def test_an_accept_only_agent_update_keeps_the_omitted_selection_omitted(monkeypatch):
-    """W737 (U4): an acceptance alone forwards no selection; an explicit empty one is still sent."""
+    """An acceptance alone forwards no selection; an explicit empty one is still sent."""
     module = _entrypoint_module()
     calls = []
 
@@ -672,3 +692,64 @@ def test_the_share_operations_pass_the_person_and_fail_closed_without_storage(mo
     monkeypatch.setattr(module.ConnectionHubEntrypoint, "_agent_card_shares", lambda _self: None)
     down = asyncio.run(E.agent_card_shared_with_me(instance, data={}))
     assert down["ok"] is False and down["error"] == "agent_card_shares_unavailable"
+
+
+def test_the_owners_no_goes_over_also_where_an_agent_is_replaced_in_one_project(monkeypatch):
+    """Such an agent starts like any new one, without ``succeeds``: the board only names the Card it replaces."""
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import bind_peer_caller_bundle_id
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http import device, routes
+    from starlette.responses import JSONResponse
+
+    instance, payload, _built = _in_process_launch_setup(monkeypatch, catalog_version="c1")
+    scope = type(instance).project_agent_launch_approve.__globals__
+    steps, held, code = [], {"card-old": SimpleNamespace(card="the old Card")}, {"status": "found"}
+
+    class Device:
+        async def read_user_code(self, user_code, *, attempt_key):
+            assert user_code == payload["user_code"]
+            return SimpleNamespace(status=code["status"], request={"client_id": "client-new"} if code["status"] == "found" else None)
+
+    class Service:
+        async def held_card(self, *, grantor_subject, access_id):
+            assert grantor_subject == payload["owner_subject"]   # never another person's Card
+            return held.get(access_id)
+
+    class Switch:
+        said = True
+
+        async def said_no(self, *, owner):
+            return self.said
+
+        async def keep_no(self, **word):
+            steps.append(word)
+
+    async def service(_entrypoint, _request):
+        return Service()
+
+    async def approve_device(request, **decision):
+        steps.append("approved")
+        return JSONResponse({"ok": True})
+
+    monkeypatch.setattr(device, "get_device_grant_store", lambda _request: Device())
+    monkeypatch.setattr(routes, "approve_board_launch_device", approve_device)
+    monkeypatch.setitem(scope, "_automation_access_service", service)
+    monkeypatch.setitem(scope, "_project_account_switch", lambda _entrypoint: Switch())
+
+    def approve(**changes):
+        steps.clear()
+        with bind_peer_caller_bundle_id(instance.bundle_props["project_membership"]["provider"]["bundle_id"]):
+            return asyncio.run(instance.project_agent_launch_approve(data={**payload, **changes}))
+
+    owner = payload["owner_subject"]
+    assert approve(replaces_access_id="card-old")["ok"] is True
+    assert steps == [{"owner": owner, "earlier": "the old Card", "client_id": "client-new"}, "approved"]
+    assert approve(replaces_access_id="card-gone")["ok"] is True
+    assert steps == [{"owner": owner, "earlier": None, "client_id": "client-new"}, "approved"]
+    assert approve()["ok"] is True and steps == ["approved"]   # a board that names none: as before
+    code["status"] = "not_found"   # the repeated call of one that was decided
+    assert approve(replaces_access_id="card-old")["ok"] is True and steps == ["approved"]
+    code["status"] = "rate_limited"
+    assert approve(replaces_access_id="card-old")["status"] == 503 and steps == []
+    Switch.said = False   # who never said no: nothing else is read, so nothing of it can stop a replacement
+    assert approve(replaces_access_id="card-old")["ok"] is True and steps == ["approved"]
+    assert approve(replaces_access_id=7)["status"] == 400 and steps == []

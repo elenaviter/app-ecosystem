@@ -1,4 +1,4 @@
-"""W502 ONE protocol: an existing-Card write runs through the W581 coordinator, not a direct commit."""
+"""An existing-Card write runs through the coordinator, not a direct commit."""
 
 from __future__ import annotations
 
@@ -105,7 +105,7 @@ async def test_a_gate_that_refuses_before_the_decision_aborts_the_transaction(tm
 
 @pytest.mark.asyncio
 async def test_a_refused_commit_aborts_and_leaves_nothing_fenced(tmp_path):
-    # W581 S2: the store refuses the COMMIT (e.g. the approval expired) after prepare.
+    # The store refuses the COMMIT (e.g. the approval expired) after prepare.
     from service_foundation.coordination.durable_decision_log import DecisionRefused
     host, store, decisions, before, after = await _host(tmp_path)
     real_decide = decisions.decide
@@ -124,7 +124,7 @@ async def test_a_refused_commit_aborts_and_leaves_nothing_fenced(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_governed_coordinated_commit_records_the_gates_change_digest(tmp_path):
-    # Ops T3: the witness of a governed write is the binding policy's authorized digest.
+    # The witness of a governed write is the binding policy's authorized digest.
     from connection_hub.delegated_credentials.caller_writer_gate import CallerWrite
     from connection_hub.delegated_credentials.cards.model import ControlCardBinding
     from test_delegated_access_renewal import _Policy, _registry
@@ -168,7 +168,7 @@ async def test_effects_that_cannot_be_routed_are_refused_never_dropped(tmp_path)
 
 @pytest.mark.asyncio
 async def test_a_coordinated_write_carries_its_effects_to_finish(tmp_path):
-    # Ops 13:16: the credential's life is applied only after the COMMIT, through the applier.
+    # The credential's life is applied only after the COMMIT, through the applier.
     from test_card_transaction_store import _Applier
     host, store, decisions, before, after = await _host(tmp_path)
     applier = _Applier()
@@ -183,7 +183,7 @@ async def test_a_coordinated_write_carries_its_effects_to_finish(tmp_path):
 
 @pytest.mark.asyncio
 async def test_t4_a_bound_prolong_through_the_coordinator_extends_nothing_directly(tmp_path):
-    # Ops T4 (13:24): drive a BOUND prolong through the real coordinator; no extend_* before or
+    # Drive a BOUND prolong through the real coordinator; no extend_* before or
     # after the decision. The credential's life moves only through the committed effect.
     from connection_hub.delegated_credentials.automation_access import ACCESS_SOURCE_OAUTH
     from connection_hub.delegated_credentials.cards.model import ControlCardBinding
@@ -294,7 +294,7 @@ async def test_v2_a_refusing_gate_aborts_through_the_real_postgres_decision_stor
 
 @pytest.mark.asyncio
 async def test_card_credential_limits_reads_the_live_active_card_only(tmp_path):
-    # W585 (Infra 17:35): the SDK's only trusted source of a family's cap and revision.
+    # The SDK's only trusted source of a family's cap and revision.
     host, store, decisions, before, after = await _host(tmp_path)
     limits = await host.card_credential_limits(before.access_id, grantor_subject=before.grantor_subject)
     assert limits == ((before.expires_at or None), before.card_revision)

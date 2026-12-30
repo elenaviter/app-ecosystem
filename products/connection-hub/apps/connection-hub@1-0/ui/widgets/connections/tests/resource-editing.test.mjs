@@ -398,7 +398,7 @@ test('a catalog template row is not drawn beside the concrete resource it govern
 
   // A worker's consent is full-catalog and holds the concrete address it
   // connected to. The wildcard row that governs it must not be offered again:
-  // that listed Problem Board twice, once with nothing selected and once with
+  // that listed the project host twice, once with nothing selected and once with
   // everything selected, on the screen where a new agent joins.
   assert.deepEqual([...catalogTemplateRows({ [concrete]: pattern })], [pattern])
 
@@ -411,11 +411,11 @@ test('a catalog template row is not drawn beside the concrete resource it govern
   assert.deepEqual([...catalogTemplateRows({})], [])
 })
 
-// W921 (live 2026-10-21): Quickstart works' project Control Card grants `*` (the
+// A project Control Card may grant `*` (the
 // application APIs) with no `*` entry in resource_operations; its operations union
 // is the board's MCP operations only. The editor seeded `*` from that union, and
 // Save listed every board operation as "no longer in the current catalog".
-test('a granted resource without its own operations starts with none, never the union (W921)', async () => {
+test('a granted resource without its own operations starts with none, never the union', async () => {
   const { seedEditResourceOperations } = await import('../src/features/delegatedAccess/resourceEditing.ts')
   const { withManagedGrantsAsHeld } = await import('../src/features/delegatedAccess/managedGrants.ts')
   const MCP = '*/api/integrations/bundles/*/*/problem-board@1-0/public/mcp/problem_board*'

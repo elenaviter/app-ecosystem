@@ -461,7 +461,7 @@ def pinned_to_live_control(resident: Any, control: Any) -> Any:
     selection Save) is checked against the live Control, as a live Card's edit is
     (``automation_access._persist_descriptor_agent_edit_once``). Only a binding
     behind the same Control moves; a binding ahead of it, or to another Control,
-    stays and is refused by the checks that follow (W240).
+    stays and is refused by the checks that follow.
     """
     binding = getattr(resident, "control_card", None)
     if (binding is None or control is None or binding.control_id != control.access_id

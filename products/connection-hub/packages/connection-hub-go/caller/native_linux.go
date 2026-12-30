@@ -31,7 +31,7 @@ const (
 // username} and the label "Password for '<username>' on '<service>'", plain
 // text. Unlike that backend it never unlocks a collection or an item, and
 // never creates the default collection: a prompt would wait forever without a
-// screen (W558). A locked store is refused; the person unlocks it.
+// screen. A locked store is refused; the person unlocks it.
 type secretServiceBackend struct{}
 
 func platformBackend() (NativeBackend, error) { return secretServiceBackend{}, nil }

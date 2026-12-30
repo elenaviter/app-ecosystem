@@ -30,10 +30,14 @@ from connection_hub.delegated_credentials.catalog.models import CatalogDocument
 from connection_hub.delegated_credentials.oauth.config import (
     OAuthDelegatedClientConfig,
     OAuthDelegatedResourceConfig,
+    OAuthDelegatedToolConfig,
     oauth_delegated_config_from_connections,
 )
+from connection_hub.delegated_credentials.resource_operations import resource_matches
 
-CHECK_VIEW_SCHEMA = "connection_hub.delegated_catalog_check.v1"
+# v1 cannot say which tools go only through a project's own door: read as nothing, so the whole catalog answers.
+CHECK_VIEW_SCHEMA = "connection_hub.delegated_catalog_check.v3"
+OWN_DOOR_MARKS = ("asked_only", "for_host")
 INDEX_FIELD = "index"
 # Names one publication: the second read asks for it, so rows of another are never taken.
 PUBLICATION_FIELD = "publication"
@@ -80,19 +84,35 @@ def _config_with(rows: tuple[OAuthDelegatedResourceConfig, ...]) -> OAuthDelegat
     return replace(oauth_delegated_config_from_connections({}), resources=rows)
 
 
+def _project_needs(tool: Any) -> dict[str, Any]:
+    """What the same reading needs to come to the same answer again."""
+    door = {"sends": True} if tool.project_door_only else {}
+    if tool.project_needs is None:
+        return {"stricter_way": True, **door}
+    return {**door, "accounts": {provider: list(rights) for provider, rights in tool.project_needs[1].items()}}
+
+
+def _own_door(tool: Any) -> dict[str, Any]:
+    """The marks that leave a tool to the own door alone. They count for every caller, whoever decides about the row."""
+    return {mark: True for mark in OWN_DOOR_MARKS if getattr(tool, mark)}
+
+
 def _row_mapping(row: OAuthDelegatedResourceConfig) -> dict[str, Any]:
     """Everything of a row that decides access; the parser reads it back to the same values."""
     return {
         "resource": row.resource,
         "grants": list(row.grants),
-        "tools": [{"name": tool.name, "grants": list(tool.grants)} for tool in row.tools],
+        "tools": [{"name": tool.name, "grants": list(tool.grants),
+                   **(_project_needs(tool) if row.project_decides else {}), **_own_door(tool)} for tool in row.tools],
         "identity_scope": row.identity_scope,
         "named_services": dict(row.named_services),
         "admin_only": row.admin_only,
         "resource_selection": row.resource_selection,
         "entry_bound": row.entry_bound,
+        "project_decides": row.project_decides,
         "selector_type": row.selector_type,
         "managed_grants": list(row.managed_grants),
+        "tools_from_server": row.tools_from_server,
     }
 
 
@@ -108,7 +128,8 @@ def check_view_fields(document: CatalogDocument, *, redis_run_id: str) -> dict[s
         "version": document.version,
         "redis_run_id": redis_run_id,
         "rows": [
-            {"resource": row.resource, "entry_bound": row.entry_bound, "digest": _digest(value)}
+            {"resource": row.resource, "entry_bound": row.entry_bound, "project_decides": row.project_decides,
+             "own_door": {tool.name: list(_own_door(tool)) for tool in row.tools if _own_door(tool)}, "digest": _digest(value)}
             for row, value in zip(rows, encoded)
         ],
     }
@@ -130,13 +151,15 @@ class CheckIndex:
 
     def positions_for(self, resources: Iterable[str]) -> tuple[int, ...]:
         """The rows the catalog's own matching can return for these requests or Card keys."""
+        resources = tuple(resources)
         config = _config_with(self.rows)
         chosen = [
             config.card_selector_config(selector, request_resource=resource)
             for resource in resources
             for selector in ("*", resource)
         ]
-        return tuple(n for n, row in enumerate(self.rows) if any(row is match for match in chosen))
+        return tuple(n for n, row in enumerate(self.rows) if any(row is match for match in chosen)
+                     or row.project_decides and any(resource_matches(row.resource, one) for one in resources))
 
 
 def parse_index(raw: Any, *, current_run_id: str) -> CheckIndex:
@@ -152,13 +175,21 @@ def parse_index(raw: Any, *, current_run_id: str) -> CheckIndex:
     version = str(payload.get("version") or "")
     if not version or not isinstance(entries, list) or not all(isinstance(item, Mapping) for item in entries):
         raise CheckViewUnusable("unreadable")
+    if not all(isinstance(item.get("project_decides"), bool) for item in entries):
+        # Written before the mark existed, so it can't say which rows have it: the whole catalog answers.
+        raise CheckViewUnusable("unreadable")
+    if not all(isinstance(item.get("own_door"), Mapping) for item in entries):
+        raise CheckViewUnusable("unreadable")   # the same for the tools only the own door may call
     return CheckIndex(
         publication=_digest(_text(raw)),
         version=version,
         redis_run_id=run_id,
         rows=tuple(
             OAuthDelegatedResourceConfig(
-                resource=str(item.get("resource") or ""), grants=(), entry_bound=item.get("entry_bound") is True)
+                resource=str(item.get("resource") or ""), grants=(), entry_bound=item.get("entry_bound") is True,
+                project_decides=item["project_decides"], tools=tuple(
+                    OAuthDelegatedToolConfig(name=str(name), label=str(name), **{mark: mark in marks for mark in OWN_DOOR_MARKS})
+                    for name, marks in item["own_door"].items()))
             for item in entries
         ),
         digests=tuple(str(item.get("digest") or "") for item in entries),

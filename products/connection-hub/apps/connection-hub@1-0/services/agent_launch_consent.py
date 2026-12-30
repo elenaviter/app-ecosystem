@@ -48,6 +48,15 @@ def _refused(code: str, status: int) -> dict[str, Any]:
     return {"ok": False, "error": code, "status": status}
 
 
+def _unanswered(eligibility: Mapping[str, Any], action: str) -> bool:
+    """The project host could not say: neither a yes nor a no. Shown as a no, it would look like nothing is there."""
+    if eligibility.get("ok") is True:   # a yes without its person, or without the list that is shown, isn't whole
+        owner = eligibility.get("owner_subject")
+        return not isinstance(owner, str) or not owner or (action == "read" and not isinstance(eligibility.get("machines"), list))
+    status = eligibility.get("status")
+    return type(status) is not int or not 400 <= status < 500 or status in (401, 408, 429)   # signed out, too slow, too many
+
+
 async def agent_launch_consent(
     entrypoint: Any, data: Mapping[str, Any], *, owner: str, tenant_project: tuple[str, str],
     approval_profile: Callable[[str], Awaitable[dict[str, Any]]] | None = None,
@@ -70,9 +79,11 @@ async def agent_launch_consent(
                 bundle_id=provider.provider_bundle_id, operation=_OWNER_CHECK,
                 data={"project_ref": project_ref, **({"machines": list(scope.machines)} if scope else {})},
             ))
+            if _unanswered(eligibility, action):
+                return _refused("agent_launch_consent_unavailable", 503)
             if action == "read":
                 eligible = eligibility.get("ok") is True and eligibility.get("owner_subject") == owner
-                # W2579: the board names the agents that hold the launch places now, shown beside the number
+                # The board names the agents that hold the launch places now, shown beside the number
                 in_use = eligibility.get("in_use") if eligible and isinstance(eligibility.get("in_use"), list) else None
                 return {"ok": True, "consent": await store.read(project_ref=project_ref, owner_subject=owner),
                         "eligible": eligible, "machines": eligibility.get("machines", []) if eligible else [],
@@ -181,7 +192,7 @@ MAX_POOL = 200
 async def agent_launch_pool(
     entrypoint: Any, data: Mapping[str, Any], *, tenant_project: tuple[str, str],
 ) -> dict[str, Any]:
-    """W2585: the launch consents in force for the people the project host names, for that host only.
+    """The launch consents in force for the people the project host names, for that host only.
 
     It carries account names, which the host needs to queue a start and never shows to anyone but their owner. It
     decides nothing: each start still asks ``agent_launch_permission`` for its own machine, account and action.
@@ -210,7 +221,7 @@ async def agent_launch_pool(
         for owner, consent in sorted(live.items())]}
 
 
-# W2478: what a launch consent's approval profile actually grants, without prose.
+# What a launch consent's approval profile actually grants, without prose.
 WORKER_PROFILE_SCOPE = "work:profile:worker"
 
 

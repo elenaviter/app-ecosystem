@@ -1,9 +1,8 @@
-"""W578: the versioned Hub input for a transaction that changes NO Card but applies a bounded effect.
+"""The versioned Hub input for a transaction that changes NO Card but applies a bounded effect.
 
 A disconnect of a connected account no Card binds still deletes state with a
 lifetime of its own (the account's exact incarnation, S2), so it takes the
-same durable COMMIT/ABORT as every Card change (CodeApp, 7 October 2026 02:45
-UTC: "the SAME generic durable COMMIT/ABORT coordinator with an account-delete
+same durable COMMIT/ABORT as every Card change ("the SAME generic durable COMMIT/ABORT coordinator with an account-delete
 effect-only participant input"). There is no Card to stage, so this is a
 fourth binding on the SAME participant ``connection-hub.card`` and the same
 prepare, Decision and finish; an empty group stays invalid:

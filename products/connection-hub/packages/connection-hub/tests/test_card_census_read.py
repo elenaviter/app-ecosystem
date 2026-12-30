@@ -1,4 +1,4 @@
-"""W502: ``card_census_read`` gives an initiator the exact person Cards and active catalog, signed.
+"""``card_census_read`` gives an initiator the exact person Cards and active catalog, signed.
 
 The Hub derives each person's Control and My Card ids from the scope, so a
 caller reads only that project's Cards; the read is optimistic (prepare
@@ -25,8 +25,8 @@ from connection_hub.delegated_credentials.catalog.store import BundleStorageDele
 from connection_hub.delegated_credentials.project_identity_lifecycle import ProjectPersonCardIdentity
 from test_card_transaction_store import INTENT, TX, _setup
 from test_catalog_publisher import CONNECTIONS
-from test_w502_catalog_reservation import _publish
-from test_w580_bound_card_writers import redis_client  # noqa: F401 - fixture
+from test_catalog_reservation import _publish
+from test_bound_card_writers import redis_client  # noqa: F401 - fixture
 
 NOW = 1_800_000_000
 PEER, PROJECT, ADMIN, OTHER = "problem-board", "work:project:one", "user:admin-1", "user:member-2"
@@ -112,7 +112,7 @@ async def test_present_and_absent_cards_and_the_active_catalog(tmp_path):
     from connection_hub.delegated_credentials.cards.census_read import PERSONAL_PROPERTIES
 
     assert not {"label", "client_metadata", "last_four", "created_at", "manage_url"} & set(
-        admin["control"]["authority"])  # only what an identity/capability evaluation reads (EMain 20:19)
+        admin["control"]["authority"])  # only what an identity/capability evaluation reads
     from connection_hub.delegated_credentials.card_property_classes import authorization_properties
 
     assert admin["control"]["authority"]["properties"] == authorization_properties(control.properties)
@@ -200,7 +200,7 @@ async def test_the_catalog_can_be_read_alone(tmp_path):
 
 @pytest.mark.asyncio
 async def test_the_maximum_request_fits_or_is_refused_signed_as_too_large(tmp_path):
-    # EMain 20:19: 500 persons must stay under the consumer's bound, or be refused by name, never oversized.
+    # 500 persons must stay under the consumer's bound, or be refused by name, never oversized.
     import json
 
     operation, store, control, identity, catalog_store = await _world(tmp_path)
@@ -224,12 +224,12 @@ async def test_an_answer_over_the_bound_is_refused_not_signed_oversized(tmp_path
         "kind": "refused", "code": "card_census_too_large", "status": 413}
 
 
-# ── the qualified identity path over a real lifecycle-created pair (CodeApp 20:20) ──
+# ── the qualified identity path over a real lifecycle-created pair ──
 
 
 @pytest.mark.asyncio
 async def test_a_real_pair_returns_a_valid_edge_and_the_complete_upstream_chain(tmp_path, redis_client):
-    from test_w502_my_card_fence_real_path import TARGET, PROJECT_REF, _create, _service
+    from test_my_card_fence_real_path import TARGET, PROJECT_REF, _create, _service
 
     h = await _service(tmp_path, redis_client)
     assert (await _create(h, "request-create"))["ok"] is True
@@ -256,7 +256,7 @@ async def test_a_real_pair_returns_a_valid_edge_and_the_complete_upstream_chain(
 
 @pytest.mark.asyncio
 async def test_a_staged_chain_card_makes_the_chain_in_transaction(tmp_path, redis_client):
-    from test_w502_my_card_fence_real_path import TARGET, PROJECT_REF, _control, _create, _service
+    from test_my_card_fence_real_path import TARGET, PROJECT_REF, _control, _create, _service
 
     h = await _service(tmp_path, redis_client)
     assert (await _create(h, "request-create"))["ok"] is True
@@ -277,7 +277,7 @@ async def test_a_staged_chain_card_makes_the_chain_in_transaction(tmp_path, redi
     assert entry["chain"]["state"] != "complete"  # never a chain built around a staged Control
 
 
-# ── entitlement (EMain #616) and the signature pinned to the shared helper ──
+# ── entitlement and the signature pinned to the shared helper ──
 
 
 def _caller(service_id, *, prefix):
@@ -312,7 +312,7 @@ def test_the_census_signature_is_the_shared_helpers_construction():
                                       signer_id=proof["service_id"], timestamp=proof["timestamp"]) == proof["signature"]
 
 
-# ── a deeper real hierarchy with a staged mid-chain ancestor (EMain #616, before activation) ──
+# ── a deeper real hierarchy with a staged mid-chain ancestor ──
 
 
 @pytest.mark.asyncio
@@ -355,11 +355,11 @@ async def test_a_missing_upstream_ancestor_is_unavailable_not_complete(tmp_path)
     operation = CardCensusReadOperation(callers={}, card_store=store, catalog_store=None, nonces=_Nonces(),
                                         clock=lambda: NOW)
     result = await operation._chain(caller([], child))
-    # A missing ancestor is persistent (control_card_unresolvable): invalid, not a retryable unavailable (EMain O1).
+    # A missing ancestor is persistent (control_card_unresolvable): invalid, not a retryable unavailable.
     assert result["state"] == "invalid" and result["cards"] == [] and result["reason"]
 
 
-# ── shared census answer vectors for the PB consumer (EMain #616) ──
+# ── shared census answer vectors for the project host consumer ──
 
 CENSUS_VECTORS = __import__("json").loads((__import__("pathlib").Path(__file__).parent / "fixtures"
                                            / "w502_census_answer_vectors.json").read_text())
@@ -382,11 +382,11 @@ def test_the_hub_reproduces_each_shared_census_vector(vector):
 
 @pytest.mark.asyncio
 async def test_the_transmitted_cards_rebuild_and_pass_the_qualified_evaluation(tmp_path, redis_client):
-    # CodeApp 20:34: rebuild each CardAuthority from the ANSWER and run the qualified path on it.
+    # Rebuild each CardAuthority from the ANSWER and run the qualified path on it.
     from connection_hub.delegated_credentials.cards.model import CardAuthority
     from connection_hub.delegated_credentials.controls.hierarchy import compose_resolved_control_hierarchy
     from connection_hub.delegated_credentials.controls.project_person import ProjectPersonControlIdentity
-    from test_w502_my_card_fence_real_path import TARGET, PROJECT_REF, _create, _service
+    from test_my_card_fence_real_path import TARGET, PROJECT_REF, _create, _service
 
     h = await _service(tmp_path, redis_client)
     assert (await _create(h, "request-create"))["ok"] is True
@@ -425,7 +425,7 @@ async def test_person_owned_settings_are_withheld_and_authorization_properties_k
 
 
 def test_the_hub_reproduces_the_foundations_shared_census_vectors():
-    # AE #619: the closed AnswerContract.CENSUS vectors in service-foundation, byte for byte.
+    # The closed AnswerContract.CENSUS vectors in service-foundation, byte for byte.
     import json as _json
     from pathlib import Path
 
@@ -447,12 +447,12 @@ def test_the_hub_reproduces_the_foundations_shared_census_vectors():
 
 
 
-# ── EMain F1/O1: the Hub never signs "valid" around an absent Control or an unbound My Card ──
+# ── The Hub never signs "valid" around an absent Control or an unbound My Card ──
 
 
 @pytest.mark.asyncio
 async def test_an_absent_control_makes_the_edge_invalid_not_valid(tmp_path, redis_client):
-    from test_w502_my_card_fence_real_path import TARGET, PROJECT_REF, _create, _service
+    from test_my_card_fence_real_path import TARGET, PROJECT_REF, _create, _service
 
     h = await _service(tmp_path, redis_client)
     assert (await _create(h, "request-create"))["ok"] is True
@@ -470,7 +470,7 @@ async def test_an_absent_control_makes_the_edge_invalid_not_valid(tmp_path, redi
 
 @pytest.mark.asyncio
 async def test_a_staged_control_reads_chain_in_transaction(tmp_path, redis_client):
-    from test_w502_my_card_fence_real_path import TARGET, PROJECT_REF, _control, _create, _service
+    from test_my_card_fence_real_path import TARGET, PROJECT_REF, _control, _create, _service
 
     h = await _service(tmp_path, redis_client)
     assert (await _create(h, "request-create"))["ok"] is True

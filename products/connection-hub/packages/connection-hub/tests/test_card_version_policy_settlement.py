@@ -10,8 +10,9 @@ from connection_hub.delegated_credentials.cards.card_version_port import _port_e
 from connection_hub.delegated_credentials.cards.policy_marker_settlement import CardPolicyMarkerSettler
 from connection_hub.invocation_policy import InvocationPolicyConflict, POLICY_ALWAYS
 from connection_hub.invocation_policy.store import owner_hash_for
-import test_w756_card_version_policies as real
-from test_w661_card_versions import DIGEST, SUBJECT_HASH, WHEN
+import test_card_version_policies as real
+from test_disconnect_group import _written_as_before
+from test_card_versions import DIGEST, SUBJECT_HASH, WHEN
 
 TXN = "pb-save-" + "a" * 64
 
@@ -38,8 +39,15 @@ async def _saved(tmp_path, monkeypatch, *, publish=True):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("next_change", ["set", "prepare"])
-async def test_card_save_then_next_policy_change(tmp_path, monkeypatch, next_change):
-    store, _service, before, _after, policies, authority = await _saved(tmp_path, monkeypatch)
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_card_save_then_next_policy_change(tmp_path, monkeypatch, next_change, legacy):
+    with monkeypatch.context() as writer:
+        if legacy:
+            _written_as_before(writer)
+        store, _service, before, _after, policies, authority = await _saved(tmp_path, writer)
+    if legacy:
+        pointer, card = await store.read_current_authority(subject_hash=SUBJECT_HASH, access_id=before.access_id)
+        assert pointer.content_hash != card.content_hash()
     assert await tx.read_card_version_marker(store, TXN) is None
     assert (await policies.get_policy_change(owner_subject=before.grantor_subject, authority=authority)).state == "committed"
     if next_change == "set":
@@ -218,7 +226,7 @@ async def test_unproved_card_version_marker_stays_refused(tmp_path, monkeypatch,
 
 @pytest.mark.asyncio
 async def test_a_long_lived_card_past_256_entries_still_settles_across_a_recordless_renewal(tmp_path, monkeypatch):
-    """24 Oct live case: an agent Card with 301 revisions whose chain a record-less renewal broke. The old
+    """A live case: an agent Card with 301 revisions whose chain a record-less renewal broke. The old
     256-entry scan refused (policy_recovery_history_limit), so every re-add of a permission it had saved stayed
     invocation_policy_earlier_change_undecided. The scan now admits a long-lived Card; the 64-revision window,
     the ambiguity refusal and every publication check are unchanged."""
@@ -238,7 +246,7 @@ async def test_a_long_lived_card_past_256_entries_still_settles_across_a_recordl
 
 @pytest.mark.asyncio
 async def test_a_coordinated_card_transaction_records_its_predecessor(tmp_path):
-    """The writer that stored the 24 Oct renewal without a record now links its revision to the one it
+    """The writer that stored such a renewal without a record now links its revision to the one it
     replaced, so the history stays walkable by name and no inventory is needed."""
     from test_card_service import SUBJECT_HASH as TX_SUBJECT
     from test_card_transaction_store import _setup, _stage

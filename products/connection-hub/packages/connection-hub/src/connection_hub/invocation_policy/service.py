@@ -98,7 +98,7 @@ def _transaction_owned(change: InvocationPolicyChange) -> bool:
     """A Card transaction's marker: its change id is ``<transaction>:<authority key>`` (effect_targets).
 
     A COMMITTED marker may still have an unacknowledged Card effect. Any other
-    PREPARED marker is a direct save's: only its own request can commit it (W749).
+    PREPARED marker is a direct save's: only its own request can commit it.
     """
     return change.change_id.endswith(":" + change.authority.key)
 
@@ -286,7 +286,7 @@ class InvocationPolicyService:
                             owner_hash=owner_hash, authority=authority,
                         )
                     if stuck:
-                        # W749 direct save: validation precedes superseding its marker.
+                        # Validation precedes superseding its marker.
                         await self._store.delete_policy_change(owner_hash=owner_hash, authority=authority)
                     policy = InvocationPolicy(
                         authority=authority, mode=selected_mode, revision=current_revision + 1,
@@ -374,7 +374,7 @@ class InvocationPolicyService:
                         await self._store.delete_policy_change(
                             owner_hash=owner_hash, authority=authority,
                         )
-                    # W749 direct save: a different PREPARED id is replaced only after validation.
+                    # A different PREPARED id is replaced only after validation.
                     change = InvocationPolicyChange(
                         authority=authority, change_id=clean_change_id, mode=selected_mode,
                         state=POLICY_CHANGE_PREPARED, expected_policy_revision=current_revision,
@@ -472,7 +472,7 @@ class InvocationPolicyService:
         authority: InvocationAuthority,
         change_id: str,
     ) -> bool:
-        """W582: drop a PREPARED marker whose Card change was ABORTED; idempotent.
+        """Drop a PREPARED marker whose Card change was ABORTED; idempotent.
 
         Only the exact PREPARED marker of ``change_id`` is removed: a committed
         marker, another change's marker or none at all is left as it is (and

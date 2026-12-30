@@ -1006,7 +1006,7 @@ def _call(payload_id, customer):
 
 @pytest.mark.asyncio
 async def test_a_used_up_once_asks_again_with_the_same_card_grant_consent(monkeypatch, tmp_path):
-    """W929 (operator, 2026-10-23): a second request after a used-up Once returned a bare 403
+    """A second request after a used-up Once returned a bare 403
     delegated_invocation_limit_exhausted, so the CLI exited. The docs: "An exhausted one-use policy
     returns the same choices without removing the operation from the card"."""
     module = _load_entrypoint_module()
@@ -1396,7 +1396,7 @@ async def _admit_with_boundary_refusal(monkeypatch, *, held_resource, request_bo
 @pytest.mark.asyncio
 @pytest.mark.parametrize("request_bound", [False, True])
 async def test_a_card_without_the_registered_resource_gets_the_consent_that_adds_it(monkeypatch, request_bound):
-    """W929: the Connection Hub CLI's Card holds only the deployment resource, so its first secret request was a
+    """The Connection Hub CLI's Card holds only the deployment resource, so its first secret request was a
     bare 403 at the resource boundary and the documented consent was never offered. The service registers the
     resource; the answer is now the grant that extends the live Card (a plain grant even for a request-bound
     operation, whose own permit follows on the retry)."""
@@ -1427,7 +1427,7 @@ async def test_a_boundary_refusal_for_a_held_resource_offers_no_consent(monkeypa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("description", ["delegated credential authority mismatch", "principal not allowed"])
 async def test_a_non_resource_refusal_keeps_its_code_even_when_the_resource_is_not_held(monkeypatch, description):
-    """claude-e-app's review of #875: only the resource boundary is fixed by a grant. An authority or principal
+    """Only the resource boundary is fixed by a grant. An authority or principal
     refusal on a Card that also lacks the resource keeps its own code and message, with no grant link."""
     response, body, grant_calls, permit_calls = await _admit_with_boundary_refusal(
         monkeypatch, held_resource="https://service.example/other", description=description)

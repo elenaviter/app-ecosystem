@@ -10,7 +10,7 @@ TABLE_CLIENTS = "connection_hub_oauth_clients"
 TABLE_FAMILIES = "connection_hub_oauth_credential_families"
 TABLE_REFRESH_GENERATIONS = "connection_hub_oauth_refresh_generations"
 TABLE_ACCESS_BINDINGS = "connection_hub_oauth_access_bindings"
-# W603: an original OAuth issuance's credentials before its Card decision's COMMIT.
+# An original OAuth issuance's credentials before its Card decision's COMMIT.
 TABLE_ISSUANCE_RESERVATIONS = "connection_hub_oauth_issuance_reservations"
 TABLE_ISSUANCE_PLANS = "connection_hub_oauth_issuance_plans"
 TABLE_ISSUANCE_PLAN_ATTEMPTS = "connection_hub_oauth_issuance_plan_attempts"
@@ -78,7 +78,7 @@ CREATE TABLE IF NOT EXISTS {schema}.{TABLE_FAMILIES} (
     expires_at                   TIMESTAMPTZ NOT NULL
 );
 
--- W585: the Card's committed absolute deadline and the Card revision that set
+-- The Card's committed absolute deadline and the Card revision that set
 -- it. Rotation never extends a family past this cap (LEAST in the successor
 -- statement), and a lifetime effect from an older Card revision never moves it.
 ALTER TABLE {schema}.{TABLE_FAMILIES}
@@ -136,7 +136,7 @@ CREATE TABLE IF NOT EXISTS {schema}.{TABLE_ACCESS_BINDINGS} (
 CREATE INDEX IF NOT EXISTS connection_hub_oauth_access_card_idx
     ON {schema}.{TABLE_ACCESS_BINDINGS} (registry_access_id, state);
 
--- W585 (Ops W1): the Card revision whose lifetime last set this binding's
+-- The Card revision whose lifetime last set this binding's
 -- deadline, so a replayed effect from an older revision never moves it.
 ALTER TABLE {schema}.{TABLE_ACCESS_BINDINGS}
     ADD COLUMN IF NOT EXISTS card_revision BIGINT NOT NULL DEFAULT 0;
@@ -145,7 +145,7 @@ CREATE INDEX IF NOT EXISTS connection_hub_oauth_access_expiry_idx
     ON {schema}.{TABLE_ACCESS_BINDINGS} (expires_at)
     WHERE state = 'active';
 
--- W603: the immutable plan of one original OAuth issuance, written once
+-- The immutable plan of one original OAuth issuance, written once
 -- before its Card decision begins (first writer wins) so that every replay
 -- rebuilds the identical decision draft and returns the identical plan,
 -- deadlines included. ``transaction_id`` is the decision's, bound after begin.
@@ -173,7 +173,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS connection_hub_oauth_issuance_plans_transactio
     ON {schema}.{TABLE_ISSUANCE_PLANS} (tenant, project, transaction_id)
     WHERE transaction_id IS NOT NULL;
 
--- W661 scope B: one planning attempt per request, recorded BEFORE its candidate version file is written:
+-- One planning attempt per request, recorded BEFORE its candidate version file is written:
 -- the planned clock (a retry rebuilds the same candidate and names the same file) and that file's link
 -- (a crashed attempt's file is named by this ONE row, never found by listing). Deleted once the plan is stored.
 CREATE TABLE IF NOT EXISTS {schema}.{TABLE_ISSUANCE_PLAN_ATTEMPTS} (
@@ -186,7 +186,7 @@ CREATE TABLE IF NOT EXISTS {schema}.{TABLE_ISSUANCE_PLAN_ATTEMPTS} (
     PRIMARY KEY (tenant, project, decision_request_id)
 );
 
--- W704: the bounded cleanup reads only rows past their deadline, oldest first, through these indexes: the
+-- The bounded cleanup reads only rows past their deadline, oldest first, through these indexes: the
 -- work grows with abandoned requests (each cleaned row is deleted or flagged), never with Cards or files.
 CREATE INDEX IF NOT EXISTS connection_hub_oauth_issuance_plan_attempts_expiry_idx
     ON {schema}.{TABLE_ISSUANCE_PLAN_ATTEMPTS} (tenant, project, expires_at);
@@ -213,7 +213,7 @@ CREATE INDEX IF NOT EXISTS connection_hub_oauth_issuance_plans_unreleased_idx
     ON {schema}.{TABLE_ISSUANCE_PLANS} (tenant, project, reserved_until)
     WHERE transaction_id IS NULL AND NOT candidate_gone;
 
--- W603: the credentials of an original issuance, reserved under its ONE Card
+-- The credentials of an original issuance, reserved under its ONE Card
 -- decision before that decision's COMMIT. A reservation is in no table a
 -- reader looks at: activation inserts the real family/generation or access
 -- binding from it after COMMIT, under the Card's family lock, and pins the

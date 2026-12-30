@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""An owner shares one agent's Card with a named person, at view or edit (W319).
+"""An owner shares one agent's Card with a named person, at view or edit.
 
 An agent is a resource of the person who authorized it (operator,
 2026-09-25). Its owner may share it with another person:
@@ -50,10 +50,10 @@ def _person(user: Mapping[str, Any]) -> str:
 def _agent_card(card: Any) -> bool:
     """An agent's Card: delegated to an agent client, never a person's own or a Control Card.
 
-    A Problem Board worker's Card is an ``automation`` Card, like a person's
+    A project host worker's Card is an ``automation`` Card, like a person's
     My Card; what tells them apart is who it is delegated to. A worker's Card
     names an ``integration:`` client, a My Card names the person themselves
-    (review on app-ecosystem#165: a shared edit acts without the project host,
+    (a shared edit acts without the project host,
     so nothing else may ever be shared).
     """
     if card is None:

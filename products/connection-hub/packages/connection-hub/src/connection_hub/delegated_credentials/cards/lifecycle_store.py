@@ -181,14 +181,14 @@ async def assert_pointer_replaceable(store: Any, *, subject_hash: str, access_id
     from .update_store import assert_replaceable as assert_update_replaceable
     await assert_update_replaceable(store, subject_hash=subject_hash, access_id=access_id,
                                     card_version_txn=card_version_txn)
-    # W578: no ordinary write publishes around an undecided staged transaction.
+    # No ordinary write publishes around an undecided staged transaction.
     from .transaction_store import assert_replaceable as assert_transaction_replaceable
     await assert_transaction_replaceable(store, subject_hash=subject_hash, access_id=access_id)
-    # W661 D3 (Infra K2 cut): finalize the card-version txn current.json names before replacing it.
+    # Finalize the card-version txn current.json names before replacing it.
     from .transaction_store import finalize_current_version
     await finalize_current_version(store, subject_hash=subject_hash, access_id=access_id)
     # The shared intent exists BEFORE either pointer is staged, and each target Card names it in its own
-    # in-flight file before that (W661: one direct read per Card, nothing listed). The update store's check
+    # in-flight file before that. The update store's check
     # above read that same file, so an in-flight lifecycle intent has already refused there.
     raw = await store.read_pointer_document(subject_hash=subject_hash, access_id=access_id)
     if raw is None or raw.get("schema") != LIFECYCLE_POINTER_SCHEMA:
@@ -265,7 +265,7 @@ async def atomic_revoke(store: Any, *, request: LifecycleRequest, actor_subject:
     receipt = {"schema": LIFECYCLE_RECEIPT_SCHEMA, "transaction_id": transaction_id,
                "binding": request.binding(actor_subject), "state": "prepared", "reason": "", "targets": entries,
                "serving_state": "pending" if after_prepare is not None else "not_required"}
-    # Each target Card names the intent first (W661 per-Card in-flight read), then the intent precedes every
+    # Each target Card names the intent first, then the intent precedes every
     # revision/pointer write and exists across a kill.
     from .inflight import LIFECYCLE, claim_inflight
     for entry in entries:

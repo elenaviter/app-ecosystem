@@ -1,7 +1,7 @@
-"""W578: the versioned Hub input for a transaction that changes NO Card but holds Cards and the catalog.
+"""The versioned Hub input for a transaction that changes NO Card but holds Cards and the catalog.
 
-An ordinary Problem Board change with no Card change (CodeApp 23:19,
-confirmed 23:27) still needs its actor and target Cards, absences and the
+An ordinary change of the project host with no Card change
+still needs its actor and target Cards, absences and the
 active catalog held unchanged until its one decision. C1 needs a revision
 bump and the card group refuses an empty member list, so this is a third
 binding on the SAME participant ``connection-hub.card`` and the same
@@ -22,7 +22,7 @@ prepare, Decision and finish:
   present Card and 0 an absence. No effects and no Card writes.
 
 An optional empty catalog in the generic wire is not permission for a caller
-to drop a catalog dependency its own check needs (CodeApp 23:27).
+to drop a catalog dependency its own check needs.
 """
 
 from __future__ import annotations
@@ -41,13 +41,13 @@ READ_SET_BINDING_KIND = "connection-hub.card-read-set"
 READ_SET_SCHEMA = "connection-hub.card-read-set.v1"
 # The read set holds every Card a transaction depends on. A project-wide step (the
 # zero cutover) reads the unique union of every person's My Card, Control Card and
-# Control chain Cards (CodeApp: card_business_hub_census read_reservations); a
+# Control chain Cards; a
 # shared chain (the project Control and its ancestors) counts once. So the count is
 # 2 per person plus the DISTINCT chain Cards, sized here for MAX_PERSONS people with
 # up to MAX_READ_SET_CHAIN_READS distinct chain Cards. A larger set, or one past the
 # census answer's own byte bound, is refused by name (card_read_set_too_large): no
 # proof is dropped and no member count is imposed. The 64 this replaced was sized
-# for W578's ordinary actor/target/witness read and refused a 33-member zero
+# for the ordinary actor/target/witness read and refused a 33-member zero
 # cutover (66 reads).
 MAX_READ_SET_CHAIN_READS = 24
 MAX_READ_SET_READS = 2 * MAX_PERSONS + MAX_READ_SET_CHAIN_READS
@@ -137,7 +137,7 @@ def verify_read_set_projection(projection: Mapping[str, Any], value: Any) -> dic
     dependencies = projection.get("dependency_revisions")
     if (projection.get("participant") != PARTICIPANT
             or any(projection.get(name) != expected[name] for name in expected)
-            # Exact integers: True == 1 in Python, so the type is checked too (CodeApp 23:45).
+            # Exact integers: True == 1 in Python, so the type is checked too.
             or not _exact_int(projection.get("target_incarnation")) or projection.get("action") != "read"
             or not _exact_int(projection.get("before_revision"))
             or not _exact_int(projection.get("candidate_revision"))
@@ -152,7 +152,7 @@ def verify_read_set_projection(projection: Mapping[str, Any], value: Any) -> dic
     return checked
 
 
-# ── W502 lane D: the same holds, by reference to a Hub-sealed collection (card_read_collection.py) ──
+# ── The same holds, by reference to a Hub-sealed collection (card_read_collection.py) ──
 #
 # The candidate is a bounded reference {collection_id, scope, count, root, catalog, deadline}; the
 # projection's dependency_revisions name the collection once ("card-collection:<id>:<root>" -> count)
@@ -220,7 +220,7 @@ def verify_read_collection_projection(projection: Mapping[str, Any], value: Any)
             or type(projection.get("actor_subject")) is not str or not projection["actor_subject"].strip()
             or projection["actor_subject"] != projection["actor_subject"].strip()
             or not isinstance(projection.get("dependency_revisions"), Mapping)
-            # Exact integers: True == 1 in Python, so the type is checked too (CodeApp 23:03).
+            # Exact integers: True == 1 in Python, so the type is checked too.
             or any(type(value) is not int for value in projection["dependency_revisions"].values())
             or dict(projection["dependency_revisions"]) != read_collection_dependencies(ref)):
         raise _refuse("card_read_set_not_bound")

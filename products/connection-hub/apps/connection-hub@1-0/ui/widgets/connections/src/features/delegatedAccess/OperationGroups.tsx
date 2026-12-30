@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import { groupOperations, type OperationGroupDeclaration } from './operationGroupsModel';
 
-/** The operations under the service's declared groups; a plain list when it declares none (W260). */
+/** The operations under the service's declared groups; a plain list when it declares none. */
 export function renderOperationGroups<T>(
   items: readonly T[],
   groupOf: (item: T) => string | undefined,

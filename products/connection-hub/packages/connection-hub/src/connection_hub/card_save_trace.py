@@ -1,4 +1,4 @@
-"""One trace id per Card-save request, logged at every Connection Hub hop (operator, 2026-10-10).
+"""One trace id per Card-save request, logged at every Connection Hub hop.
 
 Operator, ~11:40 Berlin: "logs. we must have logs that trace request end to end". The trace is the
 DIGEST of the request's own id: the UI request's audit id for the save, the plan's own request id for
@@ -24,7 +24,7 @@ _HOP = re.compile(r"[a-z][a-z0-9_.]{0,63}")
 
 
 def safe_id(value: Any) -> str:
-    """ALWAYS a deterministic short digest of the id, never the id itself (#709 review); the project
+    """ALWAYS a deterministic short digest of the id, never the id itself; the project
     logs the same digest of the same id, so both sides join."""
     if type(value) is not str or not value:
         return "-"

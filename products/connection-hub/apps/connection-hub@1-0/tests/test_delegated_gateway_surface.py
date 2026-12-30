@@ -181,11 +181,37 @@ async def test_builder_lists_request_scoped_gateway_tools(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_machine_permit_capability_is_advertised_outside_the_provider_schema(monkeypatch):
+    module = _surface_module(monkeypatch)
+    gateway = _Gateway()
+    gateway.machine_calls = lambda _route: True
+    gateway.machine_call_capabilities = ("disconnect_discard_v1",)
+    request = _Request({"jsonrpc": "2.0", "method": "tools/list", "id": 1})
+    server = await module.build_delegated_mcp_gateway_app(
+        request=request,
+        gateway=gateway,
+        caller_resolver=lambda _request: _caller(),
+    )
+    [tool] = server.tools
+    assert tool.meta["connection_hub"]["machine_calls"] is True
+    assert tool.meta["connection_hub"]["machine_call_capabilities"] == ["disconnect_discard_v1"]
+    assert tool.parameters == _tool().input_schema
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("specialized", [False, True])
 async def test_builder_forwards_stable_invocation_id_and_returns_bounded_result(
-    monkeypatch,
+    monkeypatch, specialized,
 ):
     module = _surface_module(monkeypatch)
     gateway = _Gateway()
+    if specialized:
+        gateway.list_tools_for_call = gateway.list_tools
+
+        async def unneeded_inventory(_caller):
+            pytest.fail("call setup should use the call-specific inventory")
+
+        gateway.list_tools = unneeded_inventory
     request = _Request(
         {
             "jsonrpc": "2.0",

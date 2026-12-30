@@ -101,22 +101,22 @@ test('the exact visible card is resolved and an unavailable card is named', () =
 })
 
 
-test('W260: an unavailable Card names Connection Hub\'s reason', () => {
+test('an unavailable Card names the reason', () => {
   const request = focus({ control_card_id: 'control-1' })
   const message = unavailableAccessCardMessage(request, 'control_card_not_found.')
   assert.match(message, /does not exist or is not visible/)
-  assert.match(message, /Connection Hub answered: control_card_not_found\.$/)
+  assert.match(message, /The answer was: control_card_not_found\.$/)
   assert.equal(unavailableAccessCardMessage(request), 'Card control-1 does not exist or is not visible to this account.')
 })
 
-test('W260: a My Card asked for as a Control Card says to open it by access_id', () => {
+test('a My Card asked for as a Control Card says to open it by access_id', () => {
   const asControl = focus({ control_card_id: 'person-my-card-7c43016d992ae974fc9c5f1b' })
   assert.match(unavailableAccessCardMessage(asControl, 'control_card_not_found'), /My Card.*opens with access_id, not control_card_id/)
   const asAccess = focus({ access_id: 'person-my-card-7c43016d992ae974fc9c5f1b' })
   assert.doesNotMatch(unavailableAccessCardMessage(asAccess), /access_id, not control_card_id/)
 })
 
-test('W260: a project admin edits a person Control Card here; anyone else reads it', () => {
+test('a project admin edits a person Control Card here; anyone else reads it', () => {
   // Operator ruling 2026-09-26: Connection Hub is the only Card editor.
   assert.equal(projectPersonControlNotice({ can_edit: true }), '')
   assert.match(projectPersonControlNotice({ can_edit: false }), /A project admin decides this Control Card/)
@@ -124,14 +124,14 @@ test('W260: a project admin edits a person Control Card here; anyone else reads 
   assert.doesNotMatch(projectPersonControlNotice({ can_edit: false }), /Team > People/)
 })
 
-test('W260: a My Card opens by access_id among the person\'s own Cards', () => {
+test('a My Card opens by access_id among the person\'s own Cards', () => {
   const myCard = { access_id: 'person-my-card-7c43016d992ae974fc9c5f1b', source: 'project-person' }
   assert.equal(matchesAccessCardFocus(myCard, focus({ access_id: myCard.access_id })), true)
   // Asked for as a Control Card it can never match: that link is the defect.
   assert.equal(matchesAccessCardFocus(myCard, focus({ control_card_id: myCard.access_id })), false)
 })
 
-test('W435: a refusal by the request limit says so, and claims nothing about the Card either way', () => {
+test('a refusal by the request limit says so, and claims nothing about the Card either way', () => {
   const request = focus({ control_card_id: 'person-control-7c43016d992ae974fc9c5f1b' })
   const burst = unavailableAccessCardMessage(request, 'Burst limit exceeded (161/160)')
   assert.equal(burst, 'Card person-control-7c43016d992ae974fc9c5f1b was not loaded: the platform refused the request because this account reached its request limit for one minute (Burst limit exceeded (161/160)). Wait about a minute and try again.')
@@ -179,7 +179,7 @@ test('opening the linked Control Card from a link-opened Card leaves no unavaila
   assert.equal(state({ from: 'aut_other', verified: true }), 'unavailable')
 })
 
-// #871 review (codex-app@spark1, 2026-10-22): a refused or mismatched read cleared or replaced the only
+// A refused or mismatched read cleared or replaced the only
 // copy of the agent Card while the link already counted as moved on, leaving a blank pane and no error.
 test('a refused or mismatched linked read opens nothing, puts the Card back and shows the existing refusal', async () => {
   const { readFileSync } = await import('node:fs')

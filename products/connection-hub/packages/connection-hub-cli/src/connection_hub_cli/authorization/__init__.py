@@ -1,4 +1,4 @@
-"""OAuth authorization primitives, now in ``connection_hub.caller.authorization`` (W322).
+"""OAuth authorization primitives, now in ``connection_hub.caller.authorization``.
 
 Each submodule here is an alias of the moved one; this package re-exports the
 same names so existing imports keep working.

@@ -3,7 +3,7 @@
  * belongs to so no control can be read as its neighbour's.
  *
  * `InvocationPolicyControl` switches the policy of an operation the card
- * already grants in the edit draft; Save writes it (W872: no call on a click).
+ * already grants in the edit draft; Save writes it.
  * `OperationInvocationChoice` records the policy for an operation that is NOT
  * granted yet; the grant and the policy are then committed together by the
  * focused grant transaction. The two never render for the same operation.
@@ -11,7 +11,7 @@
 import type { DelegatedInvocationPolicy } from '../../api/types';
 import { INVOCATION_MODE_TEXT, policySwitchView, type InvocationMode } from './invocationChoice';
 
-/** W872: a click only changes the draft; the mode is written when the person presses Save. */
+/** A click only changes the draft; the mode is written when the person presses Save. */
 export const POLICY_SAVED_ON_SAVE = 'Changes when you press Save.';
 
 export function InvocationPolicyControl({
@@ -24,11 +24,11 @@ export function InvocationPolicyControl({
 }: {
   operation: string;
   policy?: DelegatedInvocationPolicy;
-  /** W872: the mode the person switched to in this edit, not saved yet. */
+  /** The mode the person switched to in this edit, not saved yet. */
   draftMode?: InvocationMode;
   busy: boolean;
   onceDisabled?: boolean;
-  /** Records the choice in the edit draft. It makes no request (operator, 2026-10-15). */
+  /** Records the choice in the edit draft. It makes no request. */
   onSet: (mode: InvocationMode) => void;
 }) {
   const { shown, changed, alwaysDisabled, onceDisabled: onceOff, used } = policySwitchView(
@@ -71,7 +71,7 @@ export function InvocationPolicyControl({
         ) : null}
       </span>
       {changed ? (
-        // W872 (operator: "text is badly visible under the once/always"): beside the switch, full size, not tucked under it.
+        // "text is badly visible under the once/always"): beside the switch, full size, not tucked under it.
         <span className="operation-policy__status operation-policy__status--changed" aria-live="polite">
           changed, not saved
         </span>

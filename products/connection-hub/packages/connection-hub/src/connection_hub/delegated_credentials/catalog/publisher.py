@@ -52,7 +52,7 @@ class CatalogPublicationError(RuntimeError):
     """The catalog could not be published for this app generation.
 
     ``catalog_reserved`` is retryable: a Card transaction holds the active
-    version until it is decided (W502).
+    version until it is decided.
     """
 
     def __init__(self, reason: str) -> None:
@@ -117,7 +117,7 @@ async def ensure_delegated_catalog(
 
     async def _publish() -> None:
         # Publishers are serialized here, so a marker found now was left by one
-        # that died mid-publication; clear it so reservations resume (EMain #609).
+        # that died mid-publication; clear it so reservations resume.
         if await CatalogReservations(store).clear_dead_publication():
             _LOGGER.warning("[connection-hub.delegated-catalog] cleared a dead publication marker reason=%s", reason)
         if reread is not None:
@@ -147,7 +147,7 @@ async def ensure_delegated_catalog(
             if not await store.version_exists(document.version):
                 await store.write_version(document)
         else:
-            # W502: never publish over a Card transaction that reserved the
+            # Never publish over a Card transaction that reserved the
             # active version (catalog/reservations.py has the ordering).
             reservations = CatalogReservations(store)
             marker = await reservations.begin_publication(document)
@@ -156,7 +156,7 @@ async def ensure_delegated_catalog(
                 if await reservations.reassert_publication(marker):
                     await reservations.assert_publishable(document)
                 await store.write_version(document)
-                # W469: the previous catalog stops serving before the new one is durable. When this fails the
+                # The previous catalog stops serving before the new one is durable. When this fails the
                 # publication stops here, before anything changed, so Redis and the durable copy still agree.
                 await cache.discard_active()
                 await store.publish_active(document)
@@ -174,7 +174,7 @@ async def ensure_delegated_catalog(
         try:
             installed = await cache.publish_active(document, ttl_seconds=residency.active_cache_seconds)
         except Exception:
-            # W469: a failed install must not leave a previous catalog serving until its TTL. A reader that
+            # A failed install must not leave a previous catalog serving until its TTL. A reader that
             # restored one between the discard above and the durable publish is removed here; the next read
             # goes to the durable copy, which is this catalog.
             try:

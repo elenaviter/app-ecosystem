@@ -310,7 +310,7 @@ async def test_a_waiting_outcome_survives_the_replacement_and_resolves_on_the_ne
 
 @pytest.mark.asyncio
 async def test_a_late_timer_is_not_taken_for_a_silent_transport() -> None:
-    # W448: a blocked event loop fires the deadline late and can leave inbound
+    # A blocked event loop fires the deadline late and can leave inbound
     # packets unread. That silence says nothing about the transport.
     class StallingSocket:
         def __init__(self) -> None:

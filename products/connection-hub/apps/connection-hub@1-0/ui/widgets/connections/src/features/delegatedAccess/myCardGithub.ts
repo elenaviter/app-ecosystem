@@ -1,4 +1,4 @@
-// The GitHub section of a person's project My Card (W371).
+// The GitHub section of a person's project My Card.
 //
 // A My Card is the person-owned project Card: source and issuer kind
 // "project-person", issued for the project named by issuer_ref. Its GitHub
@@ -156,7 +156,7 @@ export function linkableAccounts<T extends { provider_id: string }>(
   return providerId ? accounts.filter((account) => account.provider_id === providerId) : [];
 }
 
-// -- the link flow (W371, the operator's first link, 2026-09-28) ------------
+// -- the link flow ------------
 
 // Connect started from My Card for a project links that project on return,
 // without a second press, when exactly one GitHub account is there to link.

@@ -1,4 +1,4 @@
-"""The W461 triage script labels each OAuth failure by the evidence present, and only that."""
+"""The triage script labels each OAuth failure by the evidence present, and only that."""
 
 from __future__ import annotations
 

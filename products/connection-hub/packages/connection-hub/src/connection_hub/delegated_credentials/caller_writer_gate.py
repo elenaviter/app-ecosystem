@@ -1,9 +1,9 @@
-"""Caller-writer gate: a bound owner write is AUTHORIZED by its binding's policy (W578).
+"""Caller-writer gate: a bound owner write is AUTHORIZED by its binding's policy.
 
 Scope, stated plainly: this is an authorization seam only. A decision here
 plus a revalidation inside the durable commit closes the bypass of ordinary
 owner writes; it is NOT a staged participant, a business-transaction
-decision or a reader publication barrier, and it does not make a PB
+decision or a reader publication barrier, and it does not make a project host
 membership change and a Card change visible atomically. That participant
 (prepare/stage/decision/recover) is a separate generic Protocol.
 
@@ -24,7 +24,7 @@ Connection Hub learning anything about the binding's application:
 - a bound record whose policy is missing, refuses, expires or answers for
   another request is refused; an unbound record keeps its existing path.
 
-The policy owns its business rules (PB: role, membership, last usable admin,
+The policy owns its business rules (the project host: role, membership, last usable admin,
 its transaction participant). Connection Hub carries no roles, labels or
 counts here.
 """
@@ -43,10 +43,10 @@ from .named_service_policy import configured_named_service_operations
 # unlinked or profiled this Card before.
 PROJECT_AGENT_LIFECYCLE_AUDIT_KEY = "project_agent_lifecycle_plan_audit"
 
-# W580/B (CodeApp, 11:33): EVERY writer of a bound Card names its action and
+# EVERY writer of a bound Card names its action and
 # is decided by the binding's policy; expiry is governed too. The per-action
 # shape rules below are generic: they bound what an action may change, and
-# the policy decides whether it may happen. No PB semantics live here.
+# the policy decides whether it may happen. No the project host semantics live here.
 SYSTEM_WRITE_ACTIONS = ("create", "replace", "extend", "oauth_grant", "renew", "prolong", "prune", "fold",
                         "control_snapshot")
 CALLER_WRITE_ACTIONS = ("update", "reset", "revoke", "attach", "detach", *SYSTEM_WRITE_ACTIONS)
@@ -82,7 +82,7 @@ def _binding_of_mapping(card: Mapping[str, Any] | None) -> tuple[str, str]:
 
 
 def binding_change_refusal(action: str, before: Mapping[str, Any] | None, candidate: Mapping[str, Any]) -> str | None:
-    """The Control binding is pinned (Ops B1, 12:14): only attach binds and only detach unbinds.
+    """The Control binding is pinned: only attach binds and only detach unbinds.
 
     Otherwise one approved write could turn a governed Card into an ungoverned
     one (or rebind it to another issuer), and every later write would skip
@@ -106,7 +106,7 @@ def binding_change_refusal(action: str, before: Mapping[str, Any] | None, candid
 def candidate_shape_refusal(action: str, before: Mapping[str, Any] | None, candidate: Mapping[str, Any]) -> str | None:
     """What this action may change, checked before the policy is asked; None when the shape holds."""
 
-    # W1060: a further project's agent Card is stamped with its scope once, by the
+    # A further project's agent Card is stamped with its scope once, by the
     # attach that links it; afterwards the scope never changes or clears. Only a new,
     # unbound Card may be stamped: never one a project has bound before, so an agent's
     # own first-project Card can never become scoped (and so never be ended as one).
@@ -344,7 +344,7 @@ def control_named_services_entry(control: Any, resource: str) -> Any:
     generation it was saved against, the rule an unrelated edit already applies
     (automation_access._inherited_selection). A legacy UNKNOWN Control with no
     materialized boundary cannot be represented and refuses, rather than leave
-    the old personal selection in place (W638, claude-main 02:46Z).
+    the old personal selection in place.
     """
     named = getattr(control, "named_service_operations", None)
     if named is None:
@@ -369,7 +369,7 @@ def reset_candidate(current: Any, *, resource: str, control_operations: Any, con
 
     ``control_operations`` and ``control_grants`` are that service's current
     effective Control selection, resolved by the upstream-owned hierarchy
-    (W577's AND/OR), never read from the stored personal Card. Every other
+    (its AND/OR), never read from the stored personal Card. Every other
     service, the Card's identity and its credentials are byte-identical; only
     this resource's operations and grants and the revision change. Nothing
     calls this on a read or on a Control change: it is the owner's explicit
@@ -391,7 +391,7 @@ def reset_candidate(current: Any, *, resource: str, control_operations: Any, con
 
     changes: dict[str, Any] = {"resource_operations": selected_operations, "resource_grants": selected_grants}
     # The service's complete authority: its named-service selection follows the
-    # Control's too (Infra, 11:02), only for this resource's entry.
+    # Control's too, only for this resource's entry.
     named = getattr(current, "named_service_operations", None)
     if control_named_services is not None and named is not None:
         if named.is_all or named.is_unknown:

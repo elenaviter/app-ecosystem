@@ -57,7 +57,7 @@ test('startEdit seeds every selection from defaultsSeedRecord', () => {
   assert.match(panel, /<GrantedBeyondDefaultsNotice record=\{record\} \/>/)
 })
 
-// Live check of 11 Dec on yaroslav-linux: the owner unticked mem/object.schema,
+// Seen live: the owner unticked mem/object.schema,
 // saved and reopened, and the checklist showed it ticked again. The editor
 // reads effective_named_service_operations first, and the server expands that
 // from the grants, so the seed has to carry the defaults' expansion too.

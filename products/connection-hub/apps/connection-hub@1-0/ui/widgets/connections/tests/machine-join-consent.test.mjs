@@ -2,11 +2,11 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-// Project Board's walk (6 Dec 2026): approving a machine joining as its person's own is one sentence and one button
+// the project host's walk: approving a machine joining as its person's own is one sentence and one button
 // ("very clear, no technical skill"); the composer stays under Details and the same form is what Approve saves.
-// claude-e-main's review: the short page only for a draft that requests exactly the machine profile, decided from the
+// The short page only for a draft that requests exactly the machine profile, decided from the
 // draft and the selection, never the client's metadata claim; and it names the host too.
-// 12 Dec 2026 (a walk of the board's Add a machine): the full composer showed for every real join, because
+// Seen live (a walk of the board's Add a machine): the full composer showed for every real join, because
 // the widget kept its own copy of the board's machine operations and the board's profile had grown. The profile is the
 // board's: the widget now compares the selection with the Hub's own selection for that profile, never a copy.
 const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
@@ -30,7 +30,7 @@ const draft = (scopes, { metadata = { kdcube_authorization_profile: 'machine', k
 
 test('exactly the machine profile: one sentence naming the machine and its host, its owner, Approve and Deny', () => {
   assert.equal(machineJoinName(draft(['work:profile:machine']), { [R]: ['work:relay'] }, { [R]: PROFILE }), 'Lab Mac (lab-mac-01)')
-  assert.match(panel, /\{machineJoin\} wants to join the board as your machine\./)
+  assert.match(panel, /\{machineJoin\} wants to join as your machine\./)
   assert.match(panel, /\{oauthDraft\.grantor\.label \? <p className="oauth-machine-join__owner">Owner: \{oauthDraft\.grantor\.label\}<\/p> : null\}/)
   assert.match(panel, /<button className="btn" type="submit" form="oauth-card-form" disabled=\{busy \|\| oauthDecisionBusy \|\| !canSubmit\}>Approve<\/button>/)
   assert.match(panel, /onClick=\{cancelOAuthConsent\}>Deny<\/button>/)
@@ -65,7 +65,7 @@ test('a draft that claims machine but asks for more, or a selection that was cha
   assert.equal(machineJoinName(machine({ metadata: {} }), { [R]: ['work:relay'] }, ops), 'This machine')
 })
 
-test('with Details open there is still one pair of actions (claude-dev\'s shots)', () => {
+test('with Details open there is still one pair of actions', () => {
   const css = readFileSync(new URL('../src/styles.css', import.meta.url), 'utf8')
   assert.match(css, /\.oauth-machine-join__details \.form-actions \{ display: none; \}/)
   assert.match(css, /\.oauth-machine-join__owner \{/)
@@ -75,9 +75,12 @@ test('every device login says when to approve and shows its code, once, before t
   assert.match(panel, /'Approve only if you started this yourself just now, or asked your agents to\. If somebody sent you this link, choose Deny\.'/)
   assert.match(panel, /'If a code is shown where you started this, it must be the same\.'/)
   assert.match(panel, /const deviceNotice = oauthDraft\?\.device_authorization\s*\? <DeviceLoginNotice code=\{oauthDraft\.device_authorization\.user_code\} \/> : null;/)
-  // the short page itself, not its Details; the full composer only when it is the page
-  const short = panel.slice(panel.indexOf('<section className="card oauth-machine-join">'), panel.indexOf('<details className="oauth-machine-join__details">'))
-  assert.match(short, /\{deviceNotice\}[\s\S]*>Approve<\/button>[\s\S]*>Deny<\/button>/)
+  // the short page: the notice, what can be opened, then Deny and Approve as the last thing on it
+  for (const page of ['<section className="card oauth-machine-join">', '<section className="card oauth-machine-join oauth-agent-join">']) {
+    const start = panel.indexOf(page)
+    assert.ok(start > 0)
+    assert.match(panel.slice(start, panel.indexOf('</section>', start)), /\{deviceNotice\}[\s\S]*<\/details>[\s\S]*>Deny<\/button>\s*<button[^\n]*>Approve<\/button>\s*<\/div>\s*$/)
+  }
   assert.match(panel, /\{machineJoin === null && !agentPage \? deviceNotice : null\}\s*\{oauthDraft \? <OAuthCardRequest draft=\{oauthDraft\} \/> : null\}/)
   // the button the sentence names
   assert.match(panel, /\{oauthDraft\?\.device_authorization \? 'Deny' : 'Cancel'\}/)

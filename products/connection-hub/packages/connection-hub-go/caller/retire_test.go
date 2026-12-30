@@ -217,7 +217,7 @@ func fakeRequests(fake *fakeAuthorizationServer) []flowRequest {
 	return append([]flowRequest(nil), fake.requests...)
 }
 
-// W279 (a): Disconnect read the record, and before it took that record's
+// Disconnect read the record, and before it took that record's
 // credential lock another process forgot the profile and signed in again
 // under the same name. The replacement holds a different credential lock, so
 // only the read under the lock can see it: nothing is revoked (no request at
@@ -249,7 +249,7 @@ func TestDisconnectRefusesARecordReplacedBeforeTheLock(t *testing.T) {
 	}
 }
 
-// W279 (a), through Disconnect: the replacement is made concurrently, in the
+// The replacement is made concurrently, in the
 // window between Disconnect's read and its credential lock.
 func TestDisconnectRefusesAConcurrentReplacement(t *testing.T) {
 	run, fake := disconnectFixture(t)
@@ -291,7 +291,7 @@ func TestDisconnectRefusesAConcurrentReplacement(t *testing.T) {
 	}
 }
 
-// W279 (b): a refresh commit between the read and the lock changes the record
+// A refresh commit between the read and the lock changes the record
 // but not its credential. The record read under the lock is the one revoked
 // and removed, so the change is no reason to refuse.
 func TestDisconnectAfterARefreshCommitBeforeTheLockStillDisconnects(t *testing.T) {

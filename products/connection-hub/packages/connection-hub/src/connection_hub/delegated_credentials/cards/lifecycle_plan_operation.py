@@ -1,9 +1,9 @@
-"""W578: ``card_lifecycle_plan``, a signed, non-writing plan of a Card lifecycle change for a peer.
+"""``card_lifecycle_plan``, a signed, non-writing plan of a Card lifecycle change for a peer.
 
-Problem Board asks the Hub to construct the exact Card candidates of one
+the project host asks the Hub to construct the exact Card candidates of one
 business change (a brand-new project's P, C and My; a person joining; an
 invitation's redemption; a repair) so it can freeze them into its one
-transaction intent (CodeApp 23:19, 23:48). This operation:
+transaction intent. This operation:
 
 - authenticates exactly like ``card_census_read``: the caller is the admission
   proof's service id from the same caller descriptor, the proof covers the
@@ -15,7 +15,7 @@ transaction intent (CodeApp 23:19, 23:48). This operation:
   (``LifecyclePlanAuthorization``): one exact decision per step, bound to the
   actor, the scope, the request id and this request's digest; a denied step
   refuses the plan by its own reason;
-- calls the generic planner (W594) with that envelope; the planner writes
+- calls the generic planner with that envelope; the planner writes
   nothing, reserves nothing and issues nothing;
 - answers signed (``card-lifecycle-plan-answer.v1``, the shared participant
   answer construction under ``AnswerContract.PLAN``) with every request field
@@ -59,34 +59,34 @@ _ECHO = re.compile(r"[0-9a-f]{32,128}\Z")
 _BOUNDED = 256
 
 # Each generic constructor kind, the exact host operation that authorizes it and the identity field
-# naming the person it is for (W594's shapes; the host evaluates its own policy for each step).
+# naming the person it is for (the host evaluates its own policy for each step).
 CREATION_STEPS = {
     "application_control": (PROJECT_CONTROL_CREATE, "holder_subject"),
     "project_person_control": (PROJECT_PERSON_CONTROL_CREATE, "target_subject"),
     "project_person_my_card": (PROJECT_PERSON_CONTROL_CREATE, "person_subject"),
-    # W661 P4 (EMain 20:02Z): an invitation's pending Control Card, created on the link-only save.
+    # An invitation's pending Control Card, created on the link-only save.
     "project_invitation_control": (PROJECT_INVITATION_CONTROL_CREATE, "invitation_ref"),
 }
 UPDATE_STEPS = {"revoke": PROJECT_INVITATION_CONTROL_REVOKE, "attach": PROJECT_PERSON_CONTROL_BIND_PROJECT,
                 "set_person_properties": PROJECT_PERSON_CONTROL_UPDATE,
-                # W607: an existing person Control or My Card takes a PB-supplied selection.
+                # An existing person Control or My Card takes a host-supplied selection.
                 "reselect": PROJECT_PERSON_CONTROL_UPDATE,
-                # W661: a person's per-service Reset of their My Card to its Control (STAGE-owned).
+                # A person's per-service Reset of their My Card to its Control (STAGE-owned).
                 "reset_to_control": PROJECT_PERSON_CONTROL_UPDATE,
-                # W661: a role change's Card side, a PB policy delta the Hub applies (EMain 18:16Z).
+                # A role change's Card side, a project host policy delta the Hub applies.
                 "role_selection": PROJECT_PERSON_CONTROL_UPDATE,
-                # W502: an active person leaves the project; their Control and My end in one decision.
+                # An active person leaves the project; their Control and My end in one decision.
                 "remove_person": PROJECT_PERSON_CONTROL_REVOKE,
-                # W638: the project's own Control and a project agent Card take a host-authorized selection.
+                # The project's own Control and a project agent Card take a host-authorized selection.
                 "reselect_project_control": PROJECT_CONTROL_UPDATE,
                 "reselect_agent_card": PROJECT_AGENT_CARD_UPDATE,
                 "reselect_invitation_control": PROJECT_INVITATION_CONTROL_UPDATE,
-                # W813: a deleted project's own Control P is retired, only by the host's project.delete decision.
+                # A deleted project's own Control P is retired, only by the host's project.delete decision.
                 "retire_project_control": PROJECT_DELETE,
-                # W1165: the deleted project's resident Cards, under the same project.delete decision.
+                # The deleted project's resident Cards, under the same project.delete decision.
                 "retire_resident_card": PROJECT_DELETE}
 
-# W639: agent attendance/profile decisions use this same authorized PLAN.
+# Agent attendance/profile decisions use this same authorized PLAN.
 from ..agent_lifecycle_plan import AGENT_UPDATE_STEPS
 UPDATE_STEPS.update(AGENT_UPDATE_STEPS)
 
@@ -98,7 +98,7 @@ Planner = Callable[..., Awaitable[Mapping[str, Any]]]
 def update_step_operation(update: Mapping[str, Any]) -> str:
     """The host operation that authorizes one update (its kind's, with one target-shaped exception).
 
-    W850: a ``role_selection`` naming the Card itself (``target_subject == access_id``) is a project agent
+    A ``role_selection`` naming the Card itself (``target_subject == access_id``) is a project agent
     Card's add-only follow, authorized as that agent Card's update; a person's target is always the person,
     never a Card id, so the person path keeps ``project.person_control.update``.
     """

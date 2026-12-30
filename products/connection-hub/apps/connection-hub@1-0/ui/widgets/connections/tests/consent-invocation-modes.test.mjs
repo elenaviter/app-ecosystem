@@ -1,4 +1,4 @@
-// 2026-09-28 ~21:20Z: the operator authorized a new coordinator agent on the
+// Seen live: a person authorized a new coordinator agent on the
 // consent page, added a resource and an application operation as on the
 // project's Control Card, left the defaults, and Approve failed with the raw
 // JSON {"error":"oauth_consent_invocation_policy_invalid", ...}. The platform
@@ -33,7 +33,7 @@ test('an added operation starts as Every time, like the draft proposes, and a ch
 })
 
 test('a resource added on the consent page and approved with defaults satisfies the platform', () => {
-  // The draft's Problem Board rows, as the platform seeds them.
+  // The draft's the project host rows, as the platform seeds them.
   let modes = { [`${BOARD}:worker.heartbeat`]: 'always' }
   const resourceOperations = {
     [BOARD]: ['worker.heartbeat'],

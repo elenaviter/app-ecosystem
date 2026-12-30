@@ -116,13 +116,13 @@ PROJECT_PERSON_CONTROL_PROJECT_CREATION_SCHEMA = (
 )
 
 
-# W2203: how many people one read may name (a project's members), and how many are read at once.
+# How many people one read may name (a project's members), and how many are read at once.
 PERSON_CONTROLS_READ_MAX = 200
 PERSON_CONTROLS_READ_TOGETHER = 8
 
 
 class _Once:
-    """``source`` asked once, its answer shared by every caller (W2203: the viewer of one read is one viewer).
+    """``source`` asked once, its answer shared by every caller.
 
     ``close`` cancels and awaits it while it is still running, so it never outlives the read that asked it."""
 
@@ -143,7 +143,7 @@ class _Once:
 
 
 def _person_read_failed() -> dict[str, Any]:
-    """W2203: one person's read that raised, as that person's answer; the other people of the read are still answered."""
+    """One person's read that raised, as that person's answer; the other people of the read are still answered."""
     return {
         "ok": False,
         "error": "project_person_control_read_unavailable",
@@ -193,9 +193,9 @@ NOT_DELEGABLE = "delegated_access_grants_not_delegable"
 
 
 def _named_not_delegable(result: Mapping[str, Any], decision: Any) -> dict[str, Any]:
-    """Name the grants a save may not add and the project host's reason (W296).
+    """Name the grants a save may not add and the project host's reason.
 
-    The bound is the project host's: Problem Board sends why these grants are
+    The bound is the project host's: the project host sends why these grants are
     what the acting person may hand out (``delegation_bound`` in the acting
     person's membership evidence). The fixed text about Connection Hub's
     capability list named a setting this path never reads.
@@ -312,8 +312,7 @@ class ProjectPersonControlLifecycle:
     ) -> tuple[ProjectAuthorizationRequest, ProjectAuthorizationDecision] | dict[str, Any]:
         # Changing one's own project Control Card is decided by the policy
         # port like any other change: a project admin may (their own included),
-        # anyone else is refused there (W260, the operator's rule of
-        # 2026-09-26).
+        # anyone else is refused there.
         try:
             request = ProjectAuthorizationRequest.build(
                 actor_subject=actor_subject,
@@ -482,10 +481,10 @@ class ProjectPersonControlLifecycle:
         target_subject: str,
         request_id: str,
     ) -> dict[str, Any]:
-        # Live 2026-10-09 (operator: "waiting 10 seconds for card retrieval is unacceptable"): the read's
+        # A person waits for this read: the read's
         # authorization and the viewer's edit question are independent policy-port questions, so they are
         # asked together instead of one after the other; the view needs only the read's decision.
-        # W819: one counted Hub operation for W812's harness (a no-op without an observer).
+        # One counted Hub operation for a measurement (a no-op without an observer).
         with request_counters.operation_scope("project_person_control_get"):
             async with shared_membership_scope():
                 return await self._get(viewer=viewer, actor_subject=actor_subject, project_ref=project_ref,
@@ -500,7 +499,7 @@ class ProjectPersonControlLifecycle:
         target_subjects: Iterable[str],
         request_id: str,
     ) -> dict[str, Any]:
-        """W2203: several people's Control Cards in one read, each answered exactly as ``get`` answers it.
+        """Several people's Control Cards in one read, each answered exactly as ``get`` answers it.
 
         Every person is still authorized on its own; what they share is what does not depend on the person: the
         viewer's authority, each membership, the active catalog and each saved catalog version, read once for the
@@ -587,7 +586,7 @@ class ProjectPersonControlLifecycle:
                 request_id=request_id,
             ))
             if isinstance(authorized, dict):
-                # A decided refusal returns at once; the edit question cannot contribute (CodeApp return).
+                # A decided refusal returns at once; the edit question cannot contribute.
                 await _retire(edit_question)
                 return authorized
             _request, decision = authorized
@@ -596,7 +595,7 @@ class ProjectPersonControlLifecycle:
                 target_subject=target_subject,
             )
             # The edit question keeps running while the view is read; it is awaited only for a view that
-            # needs viewer metadata. An unsuccessful view (e.g. not found) returns at once (CodeApp return).
+            # needs viewer metadata. An unsuccessful view (e.g. not found) returns at once.
             view = await timed("view", self._view(identity=identity, decision=decision, catalog=catalog))
             if view.get("ok") is not True:
                 await _retire(edit_question)
@@ -619,9 +618,9 @@ class ProjectPersonControlLifecycle:
         target_subject: str,
         request_id: str,
     ) -> dict[str, Any]:
-        """What this viewer may do with the Card they are reading (W260).
+        """What this viewer may do with the Card they are reading.
 
-        Connection Hub is the only Card editor (operator ruling, 2026-09-26):
+        Connection Hub is the only Card editor:
         a project admin changes any person's Control Card here, and anyone
         else reads it (a person reads their own). The policy port answers,
         with the same question an edit asks, so the view and the save agree.
@@ -635,7 +634,7 @@ class ProjectPersonControlLifecycle:
             request_id=f"{request_id}:viewer",
         )
         if isinstance(admin, dict) and (admin.get("retryable") or int(admin.get("status") or 0) >= 500):
-            # W587 follow-up C (EMain 15:54): the policy port could not answer
+            # The policy port could not answer
             # (for example the board was reloading). That is not a refusal, so
             # the viewer is not told "a project admin decides this"; the save
             # is still decided by the port.
@@ -734,7 +733,7 @@ class ProjectPersonControlLifecycle:
             return result
         if existing.get("error") != "project_person_control_not_found":
             return existing
-        # W502: a C is never created under a P that is absent or not exactly the project's.
+        # A C is never created under a P that is absent or not exactly the project's.
         refusal = await project_control_binding.check_project_control(self._host, identity, decision.project_control)
         if refusal is not None:
             return refusal
@@ -828,7 +827,7 @@ class ProjectPersonControlLifecycle:
                 audit_at=int(time.time()),
             )
             record = self._record_from_authority(authority)
-            # W502: with a named P, C's first revision is already bound under it.
+            # With a named P, C's first revision is already bound under it.
             bound_record = await project_control_binding.bound_at_creation(
                 self._host, identity, decision.project_control, record)
             if isinstance(bound_record, dict):
@@ -905,7 +904,7 @@ class ProjectPersonControlLifecycle:
         target_subject: str,
         request_id: str,
     ) -> dict[str, Any]:
-        """W502 repair: bind one existing person's project Control under the project's Control P.
+        """Bind one existing person's project Control under the project's Control P.
 
         The project host decides who may (``project.person_control.bind_project``)
         and names P in its decision; nothing in the request selects P. The
@@ -1207,7 +1206,7 @@ class ProjectPersonControlLifecycle:
         target_subject: str = "",
         request_id: str,
     ) -> dict[str, Any]:
-        """The person-owned settings on a My Card (W371), with the revision read."""
+        """The person-owned settings on a My Card, with the revision read."""
 
         target = await self._my_card_actor(
             actor_subject=actor_subject,
@@ -1249,7 +1248,7 @@ class ProjectPersonControlLifecycle:
         request_id: str,
         expected_card_revision: int | None = None,
     ) -> dict[str, Any]:
-        """Set or clear person-owned settings on a My Card (W371).
+        """Set or clear person-owned settings on a My Card.
 
         The person sets their own. A project admin may set another person's
         settings except the GitHub link, which only its person may make,
@@ -1551,7 +1550,7 @@ class ProjectPersonControlLifecycle:
         try:
             updated = await self._host.update_access(
                 {"user_id": target_subject, "roles": [], "permissions": []},
-                _application_write=True,  # W661 S5: the Reset copies the Control's grants
+                _application_write=True,  # The Reset copies the Control's grants
                 access_id=identity.my_card_id,
                 resource_grants=normalized["resource_grants"],
                 resource_operations=normalized["resource_operations"],

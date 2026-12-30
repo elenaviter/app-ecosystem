@@ -285,26 +285,6 @@ paths:
         "200":
           description: Connection edges for the current platform user.
 
-  /bundles/{tenant}/{project}/{bundle_id}/operations/connection_edge_upsert:
-    post:
-      tags: [Connection Edges]
-      summary: Write a verified external-identity edge to the current platform user.
-      description: User-facing route. Does not grant roles.
-      operationId: connection_edge_upsert
-      x-kdcube-result-alias: connection_edge_upsert
-      parameters:
-        - $ref: "#/components/parameters/Tenant"
-        - $ref: "#/components/parameters/Project"
-        - $ref: "#/components/parameters/BundleId"
-      requestBody:
-        content:
-          application/json:
-            schema:
-              $ref: "#/components/schemas/ConnectionEdgeRequestEnvelope"
-      responses:
-        "200":
-          description: Connection edge and platform principal envelope.
-
   /bundles/{tenant}/{project}/{bundle_id}/operations/connection_edge_remove:
     post:
       tags: [Connection Edges]
@@ -682,7 +662,7 @@ paths:
       tags: [Delegated Access]
       summary: Read the signed-in invitee's pending invitation Control Card revision and state.
       description: >
-        W502 join. Under the same authority as binding the invitation: the
+        Under the same authority as binding the invitation: the
         descriptor-named application provider's evidence must match the exact
         project, invitation, pending control id and signed-in person, and the
         stored email digest. Returns only the pending Card's revision and
@@ -711,7 +691,7 @@ paths:
       tags: [Delegated Access]
       summary: Bind one person's project Control Card under the project's Control Card.
       description: >
-        W502 repair. The project host decides the operation
+        The project host decides the operation
         (project.person_control.bind_project) and names the project's Control
         Card in its decision; the request selects no Card. The binding is an
         attach through the caller-writer gate, composed before it commits.
@@ -1008,7 +988,7 @@ paths:
         - $ref: "#/components/parameters/BundleId"
       responses:
         "200":
-          description: Owner-scoped connector revisions and accepted or pending descriptor metadata.
+          description: Owner-scoped connector revisions and descriptor metadata. The describes_sign_in boolean advertises the read-only OAuth destination description.
 
   /bundles/{tenant}/{project}/{bundle_id}/operations/remote_mcp_connector_create:
     post:
@@ -1068,7 +1048,7 @@ paths:
               $ref: "#/components/schemas/RemoteMCPOAuthStartEnvelope"
       responses:
         "200":
-          description: Browser authorization URL and an opaque state digest; no OAuth credential is returned.
+          description: Authorization URL and opaque state digest, or provider destinations under details when describing a new public address.
 
   /bundles/{tenant}/{project}/{bundle_id}/public/remote_mcp_oauth_callback:
     get:
@@ -1114,8 +1094,9 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [redirect_uris, token_endpoint_auth_method]
+                required: [client_id, redirect_uris, token_endpoint_auth_method]
                 properties:
+                  client_id: { type: string, format: uri, description: The address of this document itself. }
                   client_name: { type: string }
                   redirect_uris:
                     type: array
@@ -1148,6 +1129,26 @@ paths:
       responses:
         "200":
           description: Connector with the accepted descriptor revision.
+
+  /bundles/{tenant}/{project}/{bundle_id}/operations/remote_mcp_connector_rename:
+    post:
+      tags: [External MCP]
+      summary: Rename one owner-scoped external MCP connector, or its service for all connectors to that address.
+      operationId: remote_mcp_connector_rename
+      x-kdcube-result-alias: remote_mcp_connector_rename
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/RemoteMCPConnectorRenameEnvelope"
+      responses:
+        "200":
+          description: The connector with its names and revision.
 
   /bundles/{tenant}/{project}/{bundle_id}/operations/remote_mcp_connector_set_enabled:
     post:
@@ -1389,6 +1390,44 @@ paths:
       responses:
         "200":
           description: Email (iCloud) account status.
+
+  /bundles/{tenant}/{project}/{bundle_id}/operations/mailbox_connect:
+    post:
+      tags: [Email]
+      summary: Verify and connect a password-based IMAP mailbox.
+      description: Requires Project Accounts mail to be enabled, the signed-in person's platform session and a CSRF token. A password renewal keeps the saved server and address.
+      operationId: mailbox_connect
+      x-kdcube-result-alias: mailbox_connect
+      parameters:
+        - $ref: "#/components/parameters/Tenant"
+        - $ref: "#/components/parameters/Project"
+        - $ref: "#/components/parameters/BundleId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [data]
+              properties:
+                data:
+                  oneOf:
+                    - type: object
+                      required: [email, host, password]
+                      properties:
+                        email: {type: string, format: email}
+                        host: {type: string, format: hostname}
+                        password: {type: string, format: password, writeOnly: true}
+                      additionalProperties: false
+                    - type: object
+                      required: [account_id, password]
+                      properties:
+                        account_id: {type: string}
+                        password: {type: string, format: password, writeOnly: true}
+                      additionalProperties: false
+      responses:
+        "200":
+          description: The wrapped result includes a public account or a fixed refusal code.
 
   /bundles/{tenant}/{project}/{bundle_id}/operations/email_connect_app_password:
     post:
@@ -2112,6 +2151,9 @@ components:
               properties:
                 label: { type: string, maxLength: 160 }
                 endpoint: { type: string, format: uri, maxLength: 2048 }
+                describe_only:
+                  type: boolean
+                  description: Return the callback URL and public sign-in and secret destinations for the signed-in owner.
                 return_hint:
                   type: string
                   format: uri
@@ -2144,6 +2186,21 @@ components:
                     token_endpoint_auth_method:
                       type: string
                       enum: [none, client_secret_basic, client_secret_post]
+    RemoteMCPConnectorRenameEnvelope:
+      allOf:
+        - $ref: "#/components/schemas/Envelope"
+        - type: object
+          properties:
+            data:
+              type: object
+              additionalProperties: false
+              required: [connector_id, expected_revision]
+              properties:
+                connector_id: { type: string, pattern: '^mcp_[a-z0-9]{24}$' }
+                expected_revision: { type: integer, minimum: 1 }
+                label: { type: string, minLength: 1, maxLength: 160 }
+                service_label: { type: string, minLength: 1, maxLength: 160 }
+
     RemoteMCPConnectorEnabledEnvelope:
       allOf:
         - $ref: "#/components/schemas/Envelope"
@@ -2537,21 +2594,6 @@ components:
           properties:
             data:
               $ref: "#/components/schemas/ExternalIdentityRefRequest"
-    ConnectionEdgeRequestEnvelope:
-      allOf:
-        - $ref: "#/components/schemas/Envelope"
-        - type: object
-          properties:
-            data:
-              allOf:
-                - $ref: "#/components/schemas/ExternalIdentityRefRequest"
-                - type: object
-                  properties:
-                    label:
-                      type: string
-                    metadata:
-                      type: object
-                      additionalProperties: true
     ExternalIdentityRefRequest:
       type: object
       required: [provider, provider_subject]

@@ -943,7 +943,7 @@ async def test_connector_consent_without_a_resource_is_still_incomplete() -> Non
 @pytest.mark.asyncio
 @pytest.mark.parametrize("replace_authority", [True, False])
 async def test_a_consent_approved_by_a_delegated_bearer_creates_no_card(replace_authority):
-    # W585 gate (d), Ops 14:11: an integration bearer can reach the consent routes; the Hub
+    # An integration bearer can reach the consent routes; the Hub
     # never records a Card whose grantor is a delegated identity.
     store = _GrantStore({})
     persistence = _Persistence()

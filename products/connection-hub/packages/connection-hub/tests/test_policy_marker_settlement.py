@@ -1,4 +1,4 @@
-"""W750: a prepared policy effect is settled through its Card decision authority."""
+"""A prepared policy effect is settled through its Card decision authority."""
 
 from __future__ import annotations
 

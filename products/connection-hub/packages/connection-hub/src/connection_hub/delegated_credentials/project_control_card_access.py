@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""Open and change a project's Control Card through the project (W260).
+"""Open and change a project's Control Card through the project.
 
 A project's Control Card is a credentialless Card stored under the person who
 created it, and ``control_card_get``/``control_card_update`` find it only among
@@ -10,7 +10,7 @@ the caller's own Cards: every other admin of the project was answered
 host answers "may this person read or change this project's Control Card" under
 the person's own session, and names the Card's creator; this service then reads
 or writes under the creator's storage key, with the acting person recorded and
-the edit bounded by what the acting person could delegate. The shape is W319's
+the edit bounded by what the acting person could delegate. The shape is the
 agent Card path (``project_agent_card_access``); nothing is migrated and the
 creator's own path is unchanged.
 """
@@ -28,7 +28,7 @@ from connection_hub.delegated_credentials.named_service_policy import clean_text
 
 CONTROL_CARD_READ = "read"
 CONTROL_CARD_WRITE = "write"
-# W260: attach (or detach) the project's Control Card to an agent's Card: the
+# Attach (or detach) the project's Control Card to an agent's Card: the
 # project host decides who may and names the Card's creator.
 CONTROL_CARD_ATTACH = "attach"
 CONTROL_CARD_ACTIONS = frozenset({CONTROL_CARD_READ, CONTROL_CARD_WRITE, CONTROL_CARD_ATTACH})
@@ -41,7 +41,7 @@ PROJECT_CONTROL_CARD_AUDIT_SCHEMA = "connection_hub.project_control_card_audit.v
 # two ever change the Card, whatever else a host answer says.
 READING_VIAS = frozenset({"owner", "project_admin", "project_member"})
 EDITING_VIAS = frozenset({"owner", "project_admin"})
-# W260 (claude-main, 2026-09-26): the agent's owner, a member, attaches the
+# The agent's owner, a member, attaches the
 # project's Control Card while linking their own agent (attaching only narrows
 # it), and detaches it only as part of unlinking their own agent. The project
 # host answers each while it holds a live pending link or unlink for exactly
@@ -123,7 +123,7 @@ class RefusingProjectControlCardAuthorizationPort:
 
 
 def _platform_admin(user: Mapping[str, Any]) -> bool:
-    """The acting person's own platform-admin fact, from their roles (W379)."""
+    """The acting person's own platform-admin fact, from their roles."""
 
     from connection_hub.authority_projection import authority_has_platform_privilege
 
@@ -163,7 +163,7 @@ class ProjectControlCardAccess:
     ) -> None:
         self._host = host
         self._port = port
-        # W319's agent Card path, which answers for the agent side of an attach.
+        # The agent Card path, which answers for the agent side of an attach.
         self._agent_access = agent_access
 
     async def _authorize(
@@ -241,7 +241,7 @@ class ProjectControlCardAccess:
         decision = await self._authorize(user, control_id=control_id, project_ref=project_ref, action=CONTROL_CARD_READ)
         if isinstance(decision, dict):
             return decision
-        # W379: the Card is read under its creator, and what it may take is
+        # The Card is read under its creator, and what it may take is
         # offered by the reading person's own role.
         result = await self._host.control_card_get(
             self._owner_user(decision),
@@ -326,8 +326,8 @@ class ProjectControlCardAccess:
         """Name what a save adds beyond what the editor may delegate.
 
         A save keeps what the Card already carries and is refused only for the
-        permissions it adds beyond the editor's bound (W296, 2026-09-26; this
-        replaces the every-permission check of the review on app-ecosystem#187).
+        permissions it adds beyond the editor's bound (not for
+        every permission it names).
         """
 
         refused = dict(result)
@@ -338,7 +338,7 @@ class ProjectControlCardAccess:
         )
         return refused
 
-    # -- attaching the project's Control Card to an agent (W260) ----------------
+    # -- attaching the project's Control Card to an agent ----------------
 
     async def _attach_decisions(
         self,
@@ -352,7 +352,7 @@ class ProjectControlCardAccess:
         """Both host answers an attach or detach needs, or the first refusal.
 
         The project host decides the Control Card side (``attach``) and names
-        its creator; W319's agent question decides the agent side and names its
+        its creator; the agent question decides the agent side and names its
         owner, and here alone accepts a project admin linking an agent that
         does not attend the project yet. Detaching widens the agent, so it asks
         the same two questions.

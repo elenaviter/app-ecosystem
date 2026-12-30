@@ -88,7 +88,7 @@ class _StillPreparing(ApplicationNotReadyError):
 
 @pytest.mark.parametrize("raised_type", [ApplicationNotReadyError, _StillPreparing])
 def test_a_host_application_still_starting_is_named_not_ready(caplog, raised_type):
-    """W587 follow-up C, the live log at 2026-10-06 15:48:17: the board reload
+    """Seen in a live log: the board reload
     raised ApplicationNotReadyError, and the Card said "a project admin decides
     this". It is now its own reason, which Connection Hub shows as restarting."""
 

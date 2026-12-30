@@ -107,7 +107,7 @@ def _install_kill(stage, store, query):
                     _die()
         return written
 
-    # W700 P (b-core): the Card pointer is written by the store (store.write_pointer_document), so the pointer
+    # The Card pointer is written by the store (store.write_pointer_document), so the pointer
     # write goes through the store module's write_json_atomic; every other file here through update_store's.
     # Each write passes exactly one of the two, so each stage still dies right after its REAL write.
     update_store.write_json_atomic = write_then_die(update_store.write_json_atomic)

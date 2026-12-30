@@ -235,7 +235,7 @@ export function submittedInvocationModes(
 }
 
 
-/** W872 (operator, 2026-10-15: "when i click through the card during edit THIS MUST NOT CAUSE NO ANY CALLS! i must
+/** "when i click through the card during edit THIS MUST NOT CAUSE NO ANY CALLS! i must
  *  simply be able normally pick what i need! only when i press save someting can be asked"): what the switch of an
  *  operation the Card already holds shows and allows. A click only records the draft mode; Save sends it. */
 export function policySwitchView(
@@ -258,7 +258,7 @@ export function policySwitchView(
   };
 }
 
-/** W872: the held operations whose mode the draft changes, to send with Save and to list before it. A draft equal to
+/** The held operations whose mode the draft changes, to send with Save and to list before it. A draft equal to
  *  the stored mode is no change, except Once on a used Once (a re-arm). */
 export function heldModeChanges(
   policyOf: (resource: string, operation: string) => { mode?: InvocationMode | null; remaining?: number | null } | undefined,
@@ -279,7 +279,7 @@ export function heldModeChanges(
   return changes;
 }
 
-/** W872: a written policy replaces its row on every copy of the Card the page holds: the listed one and the
+/** A written policy replaces its row on every copy of the Card the page holds: the listed one and the
  *  focused read. The editor shows the focused read when the revisions are equal, and a policy write does not
  *  move card_revision. */
 export function withInvocationPolicy<T extends { access_id: string; invocation_policies?: P[] },
@@ -290,7 +290,7 @@ export function withInvocationPolicy<T extends { access_id: string; invocation_p
 }
 
 
-/** W872 (live, 2026-10-15): the Hub refused the Save because an earlier change to a policy is not settled yet. */
+/** The Hub refused the Save because an earlier change to a policy is not settled yet. */
 export function undecidedPolicyMessage(operations: string[]): string {
   const named = operations.length ? operations.join(', ') : 'this permission';
   return `An earlier change to ${named} is not settled yet; nothing was saved. Your draft is kept; try Save again in a moment.`;

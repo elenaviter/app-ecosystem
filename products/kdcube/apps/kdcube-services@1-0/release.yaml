@@ -1,7 +1,9 @@
 bundle:
   repo: "elenaviter/app-ecosystem"
-  ref: "unreleased"
+  ref: "2026.12.30.1800"
   description: |
+    Release 2026.12.30.1800 for kdcube-services@1-0.
+
     External KDCube services application.
     Extracted from kdcube/kdcube commit de146a8f4427f17359bc8b38c7303ea2418a51bb;
     stable application ID and service interfaces are preserved.

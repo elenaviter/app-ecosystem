@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""Open and change an agent's Card through the project it attends (W319).
+"""Open and change an agent's Card through the project it attends.
 
 A Card is stored and changed under its owner. Two more people must reach an
-agent's Card (operator, 2026-09-25/26): every admin of a project the agent
+agent's Card: every admin of a project the agent
 attends now opens and changes it, and a platform admin opens (reads) every
 Card. The project host answers "may this person do this to this Card" under the
 person's own session, like project membership; this service then reads or
@@ -26,9 +26,9 @@ AGENT_CARD_WRITE = "write"
 PROJECT_AGENT_CARD_AUDIT_PROVENANCE = "project_agent_card_audit"
 PROJECT_AGENT_CARD_AUDIT_SCHEMA = "connection_hub.project_agent_card_audit.v1"
 # Who may change a Card: the project host answers owner or project_admin; an
-# owner's edit share is decided here (W319 slice 2) and never by the host.
+# owner's edit share is decided here and never by the host.
 HOST_EDITING_VIAS = frozenset({"owner", "project_admin"})
-# W260: a project admin linking an agent that does not attend the project yet
+# A project admin linking an agent that does not attend the project yet
 # (the board holds a pending link for exactly this agent, project and person).
 # It attaches or detaches the project's Control Card and nothing else: no
 # other change to the agent's Card accepts it.
@@ -103,7 +103,7 @@ class RefusingAgentCardAuthorizationPort:
 
 
 def _platform_admin(user: Mapping[str, Any]) -> bool:
-    """The acting person's own platform-admin fact, from their roles (W379)."""
+    """The acting person's own platform-admin fact, from their roles."""
 
     from connection_hub.authority_projection import authority_has_platform_privilege
 
@@ -124,7 +124,7 @@ class ProjectAgentCardAccess:
     def __init__(self, host: Any, port: AgentCardAuthorizationPort | None, shares: Any = None) -> None:
         self._host = host
         self._port = port
-        # W319 slice 2: the owner's share, decided here, where the grant lives.
+        # The owner's share, decided here, where the grant lives.
         self._shares = shares
 
     async def _authorize(
@@ -198,7 +198,7 @@ class ProjectAgentCardAccess:
     async def authorize_write(
         self, user: Mapping[str, Any], *, access_id: str, project_ref: str,
     ) -> AgentCardDecision | dict[str, Any]:
-        """W727: the project's answer for a write to this agent Card by this person (a refusal is a dict)."""
+        """The project's answer for a write to this agent Card by this person (a refusal is a dict)."""
         return await self._authorize(user, access_id=access_id, project_ref=project_ref, action=AGENT_CARD_WRITE)
 
     async def _share(self, actor: str, access_id: str) -> Mapping[str, Any] | None:
@@ -211,7 +211,7 @@ class ProjectAgentCardAccess:
 
     @staticmethod
     def _share_refusal(share: Mapping[str, Any] | None, action: str) -> dict[str, Any] | None:
-        """Why a share does not allow this action, told to the person (W319)."""
+        """Why a share does not allow this action, told to the person."""
 
         if not share:
             return None
@@ -305,7 +305,7 @@ class ProjectAgentCardAccess:
         host = self._host
         if (callable(getattr(host, "_forward_agent_card_edit", None))
                 and host._managed_direct_write_refused() is not None):
-            # W638: while Card transactions are on, a bound agent Card is edited
+            # While Card transactions are on, a bound agent Card is edited
             # by the project's own transaction, never written directly here.
             record = await host._load_record(clean_text(access_id), grantor_subject=decision.grantor_subject)
             if record is not None and record.control_card is not None:
@@ -320,7 +320,7 @@ class ProjectAgentCardAccess:
             _delegable_grants=delegable,
             _platform_admin=_platform_admin(user),
             _record_transform=self._audit(user, decision, action="updated", request_id=request_id),
-            # W578: the gate decides for the authenticated requester, not the storage owner.
+            # The gate decides for the authenticated requester, not the storage owner.
             _caller_actor_subject=_subject(user),
             **changes,
         )
@@ -335,7 +335,7 @@ class ProjectAgentCardAccess:
         expected_card_revision: int | None = None,
         request_id: str = "",
     ) -> dict[str, Any]:
-        """Add operations to an agent's Card as an admin of its project, under the owner's key (W371)."""
+        """Add operations to an agent's Card as an admin of its project, under the owner's key."""
 
         decision = await self._authorize(user, access_id=access_id, project_ref=project_ref, action=AGENT_CARD_WRITE)
         if isinstance(decision, dict):

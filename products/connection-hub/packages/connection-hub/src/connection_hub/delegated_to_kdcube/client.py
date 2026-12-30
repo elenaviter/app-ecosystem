@@ -174,7 +174,7 @@ class DelegatedToKdcubeClient:
                 or await secret_loader(f"b:{secret_ref}", bundle_id=bundle_id)
             )
 
-        # W578: every bundle's account writes share the Connection Hub app's
+        # Every bundle's account writes share the Connection Hub app's
         # account-record lock (one Redis key per user and account), so a status
         # write or a credential refresh here serializes with the app's disconnect.
         if redis is not None and resolved_tenant and resolved_project:

@@ -1,4 +1,4 @@
-"""OAuth requests reuse one HTTP client per event loop (W461 follow-up)."""
+"""OAuth requests reuse one HTTP client per event loop."""
 
 from __future__ import annotations
 
@@ -64,7 +64,7 @@ def test_an_injected_transport_keeps_a_client_per_request(monkeypatch):
 
 
 def test_the_shared_client_carries_no_cookie_from_one_request_to_the_next(monkeypatch):
-    """Ops on PR 439: one client serves every profile on the loop, so it must keep no cookie."""
+    """One client serves every profile on the loop, so it must keep no cookie."""
 
     sent_cookies: list[str] = []
 

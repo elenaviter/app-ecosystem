@@ -84,7 +84,7 @@ class PostgresCardHandleMetadataStore:
         self._bindings = PostgresCardHandleBindingAuthority(records=self._records)
 
     async def ensure_schema(self) -> None:
-        # W880: concurrent loads serialize schema setup (critical-section-README, pg_advisory_xact_lock).
+        # Concurrent loads serialize schema setup (critical-section-README, pg_advisory_xact_lock).
         async with self._pool.acquire() as connection, connection.transaction():
             await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
                                      f"{self.schema}:connection-hub-card-handle-schema")
@@ -95,7 +95,7 @@ class PostgresCardHandleMetadataStore:
 
     async def advance_binding(self, access_id: str, *, from_identity: str, from_revision: int,
                               from_expires_at: int, to_revision: int, to_expires_at: int) -> str:
-        """W606: move the active row's Card revision and expiry to a committed edit (compare-and-set)."""
+        """Move the active row's Card revision and expiry to a committed edit (compare-and-set)."""
         return await self._bindings.advance(access_id, from_identity=from_identity, from_revision=from_revision,
                                             from_expires_at=from_expires_at, to_revision=to_revision,
                                             to_expires_at=to_expires_at)

@@ -11,8 +11,13 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from typing import Any
+import re
 import time
 import httpx
+
+# Who the person is. A provider may leave these out of its answer or name them
+# otherwise, and no access to anybody's data hangs on them.
+IDENTITY_SCOPES = frozenset({"openid", "email", "profile", "offline_access"})
 
 
 class DelegatedToKdcubeAdapter(ABC):
@@ -23,6 +28,11 @@ class DelegatedToKdcubeAdapter(ABC):
     token_url: str = ""
     oauth_default_scopes: tuple[str, ...] = ()
     access_settings_url: str = ""
+
+    @property
+    def can_end_access(self) -> bool:
+        """Whether this provider can be told to end one access. Without it the person ends it at ``access_settings_url``."""
+        return type(self).end_access is not DelegatedToKdcubeAdapter.end_access
 
     @property
     def oauth_enabled(self) -> bool:
@@ -56,6 +66,28 @@ class DelegatedToKdcubeAdapter(ABC):
         if not scopes:
             scopes.extend(self.oauth_default_scopes)
         return scopes
+
+    def granted_claims(self, claims: list[str], claim_map: dict[str, Any], scope: Any) -> list[str]:
+        """Those of the requested ``claims`` whose scopes the person really granted.
+
+        ``scope`` is what the token answer names. A person can leave some of
+        the requested scopes out. An answer without it says nothing, and the
+        requested claims are kept.
+        """
+        granted = set(re.split(r"[\s,]+", scope.strip())) if isinstance(scope, str) and scope.strip() else set()
+        if not granted:
+            return list(claims)
+        return [
+            claim for claim in claims
+            if all(
+                self.scope_granted(wanted, granted)
+                for wanted in getattr(claim_map.get(claim), "provider_scopes", ())
+                if wanted not in IDENTITY_SCOPES
+            )
+        ]
+
+    def scope_granted(self, wanted: str, granted: set[str]) -> bool:
+        return wanted in granted
 
     def authorize_scope_param(self) -> str:
         return "scope"
@@ -196,7 +228,8 @@ class DelegatedToKdcubeAdapter(ABC):
         Called when a person disconnects, and only for an adapter that names
         ``access_settings_url``, the provider's page where the person can end
         the access without this service. May raise; the caller then counts it
-        as not confirmed.
+        as not confirmed. An adapter that names the page alone asks nothing of
+        the provider: the person is told where to end it.
         """
         del credential, client_id, client_secret
         return False

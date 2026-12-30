@@ -45,6 +45,14 @@ The operations are `remote_a2a_connectors_list`, `_create`, `_refresh`,
 `_accept_descriptor`, `_set_enabled`, `_update_credential` and `_delete`. Each
 one is owner-scoped, and the mutations carry an `expected_revision`.
 
+Outside A2A and MCP connectors share the limits in
+`connections.remote_mcp.limits`. By default one person can keep 20 outside
+connectors and make 30 registration, sign-in or refresh attempts per hour.
+The cap applies to new registrations. The owner can still manage existing
+connectors above that cap. A registration or hourly limit returns
+`status: 429` with a readable message. The hourly refusal includes
+`retry_after` in seconds.
+
 ## What a Card can allow
 
 The connector's catalog row offers:
@@ -61,8 +69,7 @@ That covers a new endpoint, a skill changing, or the security changing.
 
 ## Calling it
 
-An agent reaches the operations through the delegated MCP gateway, for
-example with `pb worker services` and `pb worker service-call`. The provider
+An agent reaches the operations through the delegated MCP gateway. The provider
 is `ExternalRemoteA2AProvider`.
 - `send_<skill>` takes `text`, plus optional `data` and `context_id`. It
   returns `task_id`, `context_id`, `state` and text or data `artifacts`.
@@ -74,6 +81,10 @@ is `ExternalRemoteA2AProvider`.
 
 The outside agent's error messages, status texts and links never become part
 of a result, a refusal or a consent prompt.
+
+By default the owner can have 15 outside calls in flight, up to 5 to the same
+connector in a project. A busy call returns `outside_service_busy` before an
+outside request goes out or an invocation approval is spent.
 
 ## In a project
 

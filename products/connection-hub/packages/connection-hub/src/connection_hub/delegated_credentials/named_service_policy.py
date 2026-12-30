@@ -60,6 +60,205 @@ def operation_grants(policy: Mapping[str, Any], fallback: Mapping[str, Any]) -> 
     )
 
 
+def project_tool_needs(tool: Any) -> tuple[tuple[str, ...], dict[str, tuple[str, ...]]] | None:
+    """The rights and the accounts a tool of a ``project_decides`` row names, or None when no project can allow it.
+
+    The project's own door and the server's own address both read a tool here, so they never differ. Left out: a tool
+    with a stricter way of its own or for this app alone (``for_host``), without named rights or accounts, or with "*" among either. An account without named
+    rights would count as every right. Any mark but a plain false counts, so a typo only closes.
+
+    A server that says itself what its tools need gives the accounts as a list; every entry is needed, so entries of two
+    providers are more than one account can give. One entry may be a choice (``any_of``): then an account of any of its
+    providers does, each named once. For which connected app an account must be is ``project_tool_apps``.
+    """
+    if not isinstance(tool, Mapping) or any(tool.get(mark) not in (None, False) for mark in ("stricter_way", "for_host")):
+        return None
+
+    def names(value: Any) -> tuple[str, ...]:
+        values = value if isinstance(value, (list, tuple, set, frozenset)) else ()
+        return tuple(sorted({str(one).strip() for one in values if str(one or "").strip()}))
+
+    grants, named = names(operation_grants(tool, {})), tool.get("accounts")
+    if isinstance(named, (list, tuple)):
+        choice = _choice(named)
+        listed: dict[str, list[Any]] = {}
+        for one in named if choice is None else choice:
+            if not isinstance(one, Mapping) or not {"provider_id", "claims"} <= set(one) <= _ACCOUNT or not names(one["claims"]):
+                return None
+            provider = str(one["provider_id"] or "")
+            if choice is not None and provider in listed:
+                return None
+            listed.setdefault(provider, []).extend(one["claims"])
+        named = {} if "" in listed or (choice is None and len(listed) > 1) else listed
+    accounts = {str(provider): names(rights) for provider, rights in named.items()} if isinstance(named, Mapping) else {}
+    if not grants or not accounts or any(not rights or "*" in rights for rights in (grants, *accounts.values())):
+        return None
+    return grants, accounts
+
+
+_PROJECT_MARKS = ("sends", "recipients", "publishes", "others_text", "not_given", "shown_files", "asked_only", "for_host")
+
+
+def only_through_the_project(tool: Any) -> bool:
+    """Whether a tool has a mark that only a project's own door can keep: to whom it writes (``sends``, ``recipients``), that it
+    makes something public (``publishes``), that it gives an agent what others wrote (``others_text``: only there it is kept who
+    was given some) which arguments no agent may use (``not_given``) and which hold files
+    (``shown_files``: only there they are looked through, and closed to a yes from before). Any mark but a plain false counts, so a typo only closes."""
+    return isinstance(tool, Mapping) and any(tool.get(mark) not in (None, False) for mark in _PROJECT_MARKS)
+
+
+def only_where_asked(tool: Any) -> bool:
+    """Whether a tool works only where the account's owner is asked first (``asked_only``): then its server's address refuses it to
+    everybody but the door that asks, under a project or not. Any mark but a plain false counts, so a typo only closes."""
+    return isinstance(tool, Mapping) and tool.get("asked_only") not in (None, False)
+
+
+LOAN_CLIENT_PREFIX = "connection-hub-loan:"   # the client of a Card this app makes for a loan and keeps to itself
+
+
+def is_loan_client(client_id: Any) -> bool:
+    """Whether a call comes with the Card of a loan. The Hub alone gives such an id."""
+    return isinstance(client_id, str) and client_id.startswith(LOAN_CLIENT_PREFIX) and client_id != LOAN_CLIENT_PREFIX
+
+
+_ACCOUNT = {"provider_id", "claims", "connector_app_id"}
+
+
+def _choice(accounts: Any) -> Any:
+    """The members of the one entry that is a choice, or None."""
+    one = accounts[0] if len(accounts) == 1 else None
+    return one["any_of"] if isinstance(one, Mapping) and set(one) == {"any_of"} and isinstance(one["any_of"], (list, tuple)) else None
+
+
+def project_tool_apps(tool: Any) -> dict[str, tuple[str, ...]]:
+    """Provider -> the connected apps an account must be of, where a tool ``project_tool_needs`` reads names any."""
+    named = tool.get("accounts") if isinstance(tool, Mapping) else None
+    found: dict[str, set[str]] = {}
+    for one in (_choice(named) or named) if isinstance(named, (list, tuple)) else ():
+        if isinstance(one, Mapping) and one.get("connector_app_id"):
+            found.setdefault(str(one["provider_id"]), set()).add(str(one["connector_app_id"]))
+    return {provider: tuple(sorted(apps)) for provider, apps in found.items()}
+
+
+def only_for_the_host(tool: Any) -> bool:
+    """Whether a tool answers only the door that asks a person before another one goes out (``for_host``), read as strictly."""
+    return isinstance(tool, Mapping) and tool.get("for_host") not in (None, False)
+
+
+WORKS_ONLY_IN_A_PROJECT = "This works only inside a project, where the account's owner approves it each time."
+
+
+def said_beside_the_tick(description: Any, asked_only: bool) -> str:
+    """The text a person reads beside the tick for a tool: first where it works, if a tick alone doesn't let an agent use it."""
+    text = clean_text(description)
+    return f"{WORKS_ONLY_IN_A_PROJECT} {text}".strip() if asked_only else text
+
+
+def without_asked_only(config: Any) -> dict[str, Any]:
+    """A named-service tree without what works only where its account's owner is asked first (``asked_only``).
+
+    Nobody is asked on this road, so such an operation is neither offered nor carried out here. What is left may not open it
+    again: a tool without any operation left goes too, for no list means every operation, and so does the parent ``object.action``
+    once the last action named beside it went, for it stands for every action that isn't named.
+    """
+    if not isinstance(config, Mapping):
+        return {}
+    namespaces = config.get("namespaces")
+    if not isinstance(namespaces, Mapping):
+        return dict(config)
+    return {**config, "namespaces": {name: _without_asked_only(space) for name, space in namespaces.items()}}
+
+
+def _without_asked_only(space: Any) -> Any:
+    tools = space.get("tools") if isinstance(space, Mapping) else None
+    if not isinstance(tools, Mapping):
+        return space
+    kept: dict[Any, Any] = {}
+    for name, tool in tools.items():
+        if only_where_asked(tool):
+            continue
+        operations = tool.get("operations") if isinstance(tool, Mapping) else None
+        if isinstance(operations, Mapping):
+            left = {key: one for key, one in operations.items() if not only_where_asked(one)}
+            gone, action = set(operations) - set(left), "object.action"
+            if any(str(key).startswith(action + ".") for key in gone) and not any(str(key).startswith(action + ".") for key in left):
+                left.pop(action, None)
+            if gone and not left:
+                continue
+            tool = {**tool, "operations": left} if gone else tool
+        kept[name] = tool
+    return {**space, "tools": kept}
+
+
+def as_mapping(value: Any) -> Mapping[str, Any]:
+    return value if isinstance(value, Mapping) else {}
+
+
+_ONLY_READS = ("object.get", "object.list", "object.resolve", "object.schema", "object.search", "provider.about", "provider.capabilities")
+
+
+def without_project_marks(config: Any) -> Any:
+    """A named-service tree without these words. They only close something, so what somebody accepted before stays accepted."""
+    if isinstance(config, Mapping):
+        return {key: without_project_marks(value) for key, value in config.items()
+                if key not in _PROJECT_MARKS or isinstance(value, Mapping)}
+    return [without_project_marks(one) for one in config] if isinstance(config, (list, tuple)) else config
+
+
+PROJECT_ISSUER_KIND = "application"
+# A Card that says one of these exists only inside a project: a person's Control, their own Card there, an invitation's Control.
+INSIDE_A_PROJECT = frozenset({PROJECT_ISSUER_KIND, "project", "project-person", "project-invitation"})
+
+
+def under_project(composition: Any) -> bool:
+    """Whether a project stands above the caller. Its Card may be missing, or an old Control may name none: then nothing marked opens."""
+    if composition.project_control is not None:
+        return True
+    above = (getattr(composition.caller_card, "control_card", None), composition.control_card,
+             getattr(composition.control_card, "control_card", None))
+    return any(getattr(one, "issuer_kind", "") in INSIDE_A_PROJECT for one in above)
+
+
+def named_service_denial(namespace: str, operation: str) -> dict[str, Any]:
+    """Whatever the Cards hold: no Card opens it, so nobody is sent to change one."""
+    return {
+        "ok": False,
+        "status": 403,
+        "error": {
+            "code": "named_service_only_through_the_project",
+            "message": (f"In a project {operation} isn't carried out here, for nobody would be asked. Use the project's own "
+                        "services, which the list of the project's tools names: there the account's owner approves it."),
+            "retryable": False,
+        },
+        "ret": {"namespace": namespace, "operation": operation, "recovery": {
+            "action": "use_the_projects_services", "retry_same_request": False, "request_user_consent": False}},
+    }
+
+
+def refused_in_a_project(config: Mapping[str, Any] | None, *, namespace: str, operation: str) -> bool:
+    """Whether a caller under a project may not have this operation inside a named service: nobody is asked on that road.
+
+    ``config`` is the active catalog's tree. An operation, or the tool that holds it, says ``sends`` or ``publishes`` with the
+    same words as a tool of its own (``only_through_the_project``). In a service where one operation says so, every other one
+    that does more than read is refused too, until it says a plain ``false``: then somebody has looked at it. A service without
+    any such word is as before.
+    """
+    wanted, name = clean_text(namespace).lower().rstrip(":"), clean_text(operation)
+    spaces = as_mapping((config or {}).get("namespaces"))
+    held = [(clean_text(key), as_mapping(one), as_mapping(tool))
+            for space_name, space in spaces.items() if clean_text(space_name).lower().rstrip(":") == wanted
+            for tool_name, tool in as_mapping(as_mapping(space).get("tools")).items()
+            for key, one in (as_mapping(as_mapping(tool).get("operations"))
+                             or {as_mapping(tool).get("operation") or tool_name: tool}).items()]
+    if not any(only_through_the_project(one) or only_through_the_project(tool) for _, one, tool in held):
+        return False
+    if name in _ONLY_READS:
+        return any(only_through_the_project(one) or only_through_the_project(tool) for key, one, tool in held if key == name)
+    here = [(one, tool) for key, one, tool in held if key == name]
+    looked_at = all(any(word in one for word in ("sends", "publishes")) for one, _ in here)
+    return not here or not looked_at or any(only_through_the_project(one) or only_through_the_project(tool) for one, tool in here)
+
+
 def configured_named_service_operations(
     config: Mapping[str, Any] | None,
     *,

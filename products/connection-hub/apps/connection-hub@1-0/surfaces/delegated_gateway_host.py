@@ -12,17 +12,22 @@ import json
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 from urllib.parse import quote, urlencode
 
 from connection_hub.delegated_credentials.cards.read_model import (
     CardResourceView,
 )
+from connection_hub.delegated_credentials.catalog.descriptors import accepted_from_server
+from connection_hub.delegated_credentials.catalog.server_tools import read_server_tool
 from connection_hub.delegated_credentials.credential_view import (
     DelegatedCredentialView,
 )
+from connection_hub.delegated_gateway.models import RESOURCE_ACTIVE, GatewayCallResult, canonical_digest
+from connection_hub.delegated_gateway.service import DEFAULT_MAX_TOOLS, accepted_route_index
 from connection_hub.delegated_gateway import (
+    ACCESS_DESCRIBE_TOOL,
     DISCOVER_REQUESTABLE,
     DelegatedCardView,
     DelegatedGatewayError,
@@ -54,7 +59,14 @@ from connection_hub.invocation_policy import (
 )
 from connection_hub.delegated_gateway.providers.external_a2a import ExternalRemoteA2AProvider
 from connection_hub.remote_a2a import connector_id_from_resource as a2a_connector_id_from_resource
+from connection_hub.delegated_credentials.controls.project_mcp_family import ProjectFamilyPolicy
+from connection_hub.delegated_gateway.models import RESOURCE_DISABLED
 from connection_hub.remote_mcp import connector_id_from_resource
+
+from ..services.outside_limits import WithinA2ALimits
+from ..services.project_account_use import project_of
+from ..services.project_servers import ProjectServersConfig
+from ..services.upload_act_execution import UPLOAD_PHASE_TOOL
 
 
 LOGGER = logging.getLogger("connection_hub.delegated_gateway.host")
@@ -72,6 +84,11 @@ _POLICY_REASON_MAP = {
 }
 
 ManagedDispatch = Callable[..., Awaitable[Any]]
+
+#: A connector on the Card of a project's agent, where the application declared ``project_servers.agents_use_only_these``.
+ONLY_THE_PROJECTS = "connector_not_allowed_in_project"
+ONLY_THE_PROJECTS_SAYS = ("This connector must be allowed in the project before its agents can use it. Nothing was sent. "
+                           "Its owner or an admin of the project can allow it there.")
 
 
 @dataclass(frozen=True)
@@ -124,6 +141,7 @@ def gateway_resource_metadata(
     tenant: str,
     project: str,
     access_id: str,
+    left_to_the_project: bool = False,
 ) -> GatewayResourceMetadata:
     """Add non-secret routing facts that intentionally do not live on Card."""
 
@@ -157,6 +175,7 @@ def gateway_resource_metadata(
             provider_metadata={
                 "gateway_compatible": True,
                 "connector_id": connector_id,
+                "left_to_the_project": left_to_the_project,
             },
         )
 
@@ -178,6 +197,7 @@ def gateway_resource_metadata(
             "bundle_id": locator.bundle_id,
             "endpoint_alias": locator.endpoint_alias,
             "route": locator.route,
+            "tools_from_server": resource.tools_from_server,
             "current_revision": resource.current_revision,
             "current_digest": resource.current_digest,
             "current_operation_digests": {
@@ -199,7 +219,16 @@ class HostedCardReader:
         tenant: str,
         project: str,
         capabilities: Sequence[str] = (),
+        project_accounts: Any = None,
+        project_servers: Any = None,
+        a2a_limits: WithinA2ALimits | None = None,
+        only_the_projects: Callable[[str], bool] = lambda _project_ref: False,
     ) -> None:
+        """``only_the_projects``: whether agents of this project use only the connectors it allows."""
+        self._only_the_projects = only_the_projects
+        self._project_accounts = project_accounts
+        self._project_servers = project_servers
+        self._a2a_limits = a2a_limits
         self._access_service = access_service
         self._grantor_subject = grantor_subject
         self._access_id = access_id
@@ -216,16 +245,36 @@ class HostedCardReader:
         )
         if card is None:
             return None
-        return adapt_card_view(
+        if self._a2a_limits is not None:
+            self._a2a_limits.project_ref = project_of(card)
+        left_to_the_project = self._only_the_projects(project_of(card))
+        view = adapt_card_view(
             card,
             metadata_for=lambda resource: gateway_resource_metadata(
                 resource,
                 tenant=self._tenant,
                 project=self._project,
                 access_id=self._access_id,
+                left_to_the_project=left_to_the_project,
             ),
             capabilities=self._capabilities,
         )
+        # The accounts its project may use stand on no Card: an entry of their own, decided at each call.
+        # Can't that be read now, the agent keeps all its other tools; the door refuses these by itself.
+        entry = None
+        if self._project_accounts is not None:
+            try:
+                entry = await self._project_accounts.entry_for(card)
+            except Exception as exc:  # noqa: BLE001 - only this entry is left out; its kind is logged
+                LOGGER.warning("[delegated-gateway] the project's accounts can't be read: %s", type(exc).__name__)
+        added = () if entry is None else (entry,)
+        if self._project_servers is not None:   # the same for the outside servers its project may use, one entry each
+            try:
+                taken = sum(len(one.operations) for one in (*view.resources, *added) if one.state == RESOURCE_ACTIVE)
+                added += await self._project_servers.entries_for(card, room=DEFAULT_MAX_TOOLS - 1 - taken)   # one describes the access
+            except Exception as exc:  # noqa: BLE001 - only these entries are left out; its kind is logged
+                LOGGER.warning("[delegated-gateway] the project's servers can't be read: %s", type(exc).__name__)
+        return replace(view, resources=(*view.resources, *added)) if added else view
 
 
 def _public_policy(policy: Any) -> InvocationPolicyView | None:
@@ -254,9 +303,194 @@ def _stored_provider_result(value: Any, *, is_error: bool) -> ProviderCallResult
     return ProviderCallResult(structured_content=value, is_error=is_error)
 
 
+WAITING_CALLS_TOOL = "connection_hub_waiting_calls"
+PERMIT_REPORT_TOOL = "connection_hub_permit_report"
+PERMIT_CALLS_REPORT_TOOL = "connection_hub_permit_calls_report"
+#: A name of its own: an older version of this app knows no such tool and refuses, so a call without its arguments never goes out.
+CALL_PERMIT_TOOL = "connection_hub_call_permit"
+
+
+def _only_the_projects(connections: Mapping[str, Any]) -> Callable[[str], bool]:
+    """Declared by the application whose projects these are; off without that. No other application's Card is touched."""
+    declared = ProjectServersConfig.read(connections).agents_use_only_these
+    prefix = ProjectFamilyPolicy.from_connections(connections).project_reference_prefix
+    return lambda project_ref: declared and len(project_ref) > len(prefix) and project_ref.startswith(prefix)
+
+
+async def why_left_to_the_project(*, view: DelegatedCredentialView, access_service: Any, connections: Mapping[str, Any]) -> str:
+    """For the other door to the connectors on a Card (``remote_mcp_proxy``): why this caller uses none there now, or "".
+    Where nothing is declared the Card isn't read. One that can't be read uses none, since it may be a project's."""
+    if not ProjectServersConfig.read(connections).agents_use_only_these:
+        return ""
+    try:
+        card = await access_service.effective_card_for_access_id(
+            grantor_subject=view.grantor_user_id, access_id=view.registry_access_id)
+    except Exception as exc:  # noqa: BLE001 - its kind only
+        LOGGER.warning("[delegated-gateway] whose agent asks can't be read: %s", type(exc).__name__)
+        card = None
+    if card is None or card.client_id != view.client_id:
+        return "card_authority_unavailable"
+    return ONLY_THE_PROJECTS if _only_the_projects(connections)(project_of(card)) else ""
+
+
+class OwnConnectors(ExternalRemoteMCPProvider):
+    """The connectors on the Card itself. Those left to the project are unavailable, and their service isn't asked anything."""
+
+    async def current_descriptor(self, context: GatewayProviderContext) -> ProviderDescriptor:
+        if not context.resource.provider_metadata.get("left_to_the_project"):
+            return await super().current_descriptor(context)
+        accepted = context.resource.accepted_descriptor
+        return ProviderDescriptor(resource_id=context.resource.resource_id, revision=accepted.revision, digest=accepted.digest,
+                                  operation_digests={}, state=RESOURCE_DISABLED, unavailable_reason=ONLY_THE_PROJECTS)
+
+    async def list_tools(self, context: GatewayProviderContext) -> Sequence[ProviderTool]:
+        return () if context.resource.provider_metadata.get("left_to_the_project") else await super().list_tools(context)
+
+
+class HostedGateway(DelegatedMCPGateway):
+    """The gateway, whose description of the caller's access also names the services its project uses."""
+
+    def __init__(self, *, project_servers: Any = None, one_call: Any = None,
+                 a2a_limits: WithinA2ALimits | None = None, **parts: Any) -> None:
+        """``one_call``: runs a whole call under one place (``services.outside_limits``), if it goes to a person's outside service."""
+        super().__init__(**parts)
+        self._project_servers, self._one_call = project_servers, one_call
+        self._a2a_limits = a2a_limits
+
+    @staticmethod
+    def _denial(reason: str, *where: Any, **more: Any) -> DelegatedGatewayError:
+        refusal = DelegatedMCPGateway._denial(reason, *where, **more)
+        if reason == ONLY_THE_PROJECTS:
+            refusal.recovery = {"message": ONLY_THE_PROJECTS_SAYS}
+        return refusal
+
+    async def _with_services(self, access: Any) -> Any:
+        if self._project_servers is None:
+            return access
+        try:
+            services = await self._project_servers.services()
+        except Exception as exc:  # noqa: BLE001 - only this part is left out; its kind is logged
+            LOGGER.warning("[delegated-gateway] the project's services can't be named: %s", type(exc).__name__)
+            services = None
+        return access if services is None else {**access, "project_services": services}
+
+    async def describe_access(self, caller: GatewayCaller, *, include_requestable: bool = False) -> dict[str, Any]:
+        return await self._with_services(await super().describe_access(caller, include_requestable=include_requestable))
+
+    async def list_tools_for_call(self, caller: GatewayCaller) -> Any:
+        """Register project tool names from their accepted descriptors. Dispatch checks them live."""
+        if self._project_servers is None:
+            return await self.list_tools(caller)
+        self._project_servers.preparing_call = True
+        try:
+            return await self.list_tools(caller)
+        finally:
+            self._project_servers.preparing_call = False
+
+    def keep(self, *, keeps: bool, candidate: str, waiting_id: str, beside: Any = None) -> None:
+        """Beside the call this gateway was made for: what its caller keeps of it, and whose yes it brings."""
+        if self._project_servers is not None:
+            self._project_servers.kept = replace(self._project_servers.kept, keeps=keeps, candidate=candidate, waiting_id=waiting_id,
+                                                 beside=beside)
+
+    def machine_calls(self, route: Any) -> bool:
+        return self._project_servers is not None and route.resource_kind == "project_servers" and self._project_servers.machine_calls(route.resource_id)
+
+    @property
+    def machine_call_capabilities(self) -> tuple[str, ...]:
+        return getattr(self._project_servers, "machine_call_capabilities", ())
+
+    async def _permit_asked(self, caller: GatewayCaller, arguments: Any) -> dict[str, Any] | None:
+        """The call for which the agent's program wants a permit, judged from here on like the call itself. None: this server makes
+        such calls, or it isn't one the caller has; it is told so before anything goes anywhere."""
+        if not isinstance(arguments, Mapping) or not {"name", "call"} <= set(arguments) <= {"name", "call", "arguments", "client_capabilities"}:
+            return None
+        card = await self._current_card(caller, require_active=True)
+        route = accepted_route_index(card, self._providers).resolve(str(arguments["name"] or "").strip())
+        if route is None or route.resource_kind != "project_servers" or not self._project_servers.makes(arguments):
+            return None
+        return {"tool_name": str(arguments["name"]).strip(), "arguments": arguments.get("arguments", {})}
+
+    async def _for_its_program(self, tool: str, caller: GatewayCaller, arguments: Any) -> GatewayCallResult:
+        """Neither is in an agent's list of tools: its program asks, for the calls it keeps or made itself."""
+        arguments = arguments if isinstance(arguments, Mapping) else {}
+        try:
+            card = await self._current_card(caller, require_active=True)
+        except DelegatedGatewayError as refusal:
+            if tool == UPLOAD_PHASE_TOOL and refusal.reason in ("card_revoked", "card_not_found"):
+                try:
+                    await self._project_servers.close_withdrawn_upload(
+                        access_id=caller.access_id, client_id=caller.client_id, arguments=arguments)
+                except Exception as exc:  # noqa: BLE001 - never replace the refusal or log request values
+                    LOGGER.warning("[delegated-gateway] withdrawn upload cleanup: %s", type(exc).__name__)
+            raise
+        if tool == UPLOAD_PHASE_TOOL:
+            result = await self._project_servers.upload_phase(card=card, client_id=caller.client_id, arguments=arguments,
+                                                              routes=accepted_route_index(card, self._providers))
+        else:
+            method = {
+                WAITING_CALLS_TOOL: "waiting_calls",
+                PERMIT_REPORT_TOOL: "permit_report",
+                PERMIT_CALLS_REPORT_TOOL: "permit_calls_report",
+            }[tool]
+            report = getattr(self._project_servers, method)
+            result = await report(access_id=card.access_id, client_id=caller.client_id, arguments=arguments)
+        return GatewayCallResult(
+            result=result,
+            access_id=card.access_id, card_revision=card.card_revision, resource_id="connection-hub:caller-self",
+            resource_kind="gateway_meta", operation=tool, tool_name=tool, invocation_id="",
+            provider_id="gateway", descriptor_revision="gateway-v1", descriptor_digest=canonical_digest(tool))
+
+    async def call_tool(self, caller: GatewayCaller, *, tool_name: str, **asked: Any) -> Any:
+        if self._project_servers is not None and (own := str(tool_name or "").strip()) in (
+            WAITING_CALLS_TOOL, PERMIT_REPORT_TOOL, PERMIT_CALLS_REPORT_TOOL, UPLOAD_PHASE_TOOL,
+        ):
+            return await self._for_its_program(own, caller, asked.get("arguments"))
+        if self._project_servers is not None and own == CALL_PERMIT_TOOL:
+            if (wanted := await self._permit_asked(caller, asked.get("arguments"))) is None:
+                raise DelegatedGatewayError("project_call_permit_invalid", tool_name=CALL_PERMIT_TOOL)
+            tool_name, asked = wanted["tool_name"], {**asked, "arguments": wanted["arguments"]}
+
+        def work() -> Any:
+            return super(HostedGateway, self).call_tool(caller, tool_name=tool_name, **asked)
+
+        def busy(code: str, message: str) -> Exception:
+            return DelegatedGatewayError(code, tool_name=tool_name, retryable=True, recovery={"message": message})
+
+        async def limited() -> Any:
+            return await (work() if self._one_call is None else self._one_call(work, busy))
+
+        async def run() -> Any:
+            return await (limited() if self._a2a_limits is None else self._a2a_limits.one_call(limited, busy))
+
+        if self._project_servers is not None and str(tool_name or "").strip() != ACCESS_DESCRIBE_TOOL:
+            async with self._project_servers.hold_call_place(lambda: tuple(self._background)):
+                try:
+                    answer = await run()
+                except DelegatedGatewayError as denied:
+                    if denied.reason in ("tool_not_in_current_card", "operation_descriptor_changed"):
+                        message = await self._project_servers.explain_upload_refusal(
+                            denied.access_id, caller.client_id, denied.tool_name, asked.get("arguments"))
+                        if message:
+                            raise DelegatedGatewayError(
+                                "project_server_tool_changed", resource_id=denied.resource_id, operation=denied.operation,
+                                tool_name=denied.tool_name, access_id=denied.access_id, card_revision=denied.card_revision,
+                                invocation_id=denied.invocation_id, recovery={**denied.recovery, "message": message},
+                            ) from None
+                    raise
+        else:
+            answer = await run()
+        if (answer.operation != ACCESS_DESCRIBE_TOOL or answer.resource_kind != "gateway_meta"
+                or (isinstance(asked.get("arguments"), Mapping) and "for_tool" in asked["arguments"])):
+            return answer
+        return replace(answer, result=ProviderCallResult.from_value(
+            await self._with_services(answer.result.structured_content)))
+
+
 class HostedInvocationPolicy:
-    def __init__(self, service: Any) -> None:
+    def __init__(self, service: Any, *, decided_by_provider: Sequence[str] = ()) -> None:
         self._service = service
+        self._decided_by_provider = frozenset(decided_by_provider)   # these kinds keep no policy on the Card
 
     @staticmethod
     def _authority(request: GatewayInvocationRequest) -> InvocationAuthority:
@@ -270,6 +504,8 @@ class HostedInvocationPolicy:
     async def begin(
         self, request: GatewayInvocationRequest
     ) -> GatewayInvocationDecision:
+        if request.resource.kind in self._decided_by_provider:
+            return GatewayInvocationDecision(dispatch=True)
         expected = request.resource.invocation_policies.get(request.operation)
         if expected is None:
             return GatewayInvocationDecision(
@@ -316,6 +552,8 @@ class HostedInvocationPolicy:
         *,
         result: ProviderCallResult,
     ) -> None:
+        if request.resource.kind in self._decided_by_provider:
+            return
         await self._service.complete(
             owner_subject=request.card.grantor_subject,
             authority=self._authority(request),
@@ -488,6 +726,12 @@ class HostedManagedKDCubeMCPHost:
             digest = str(
                 current_digests.get(operation) or accepted.get(operation) or ""
             ).strip()
+            if context.resource.provider_metadata.get("tools_from_server"):
+                said = read_server_tool(raw)
+                if said is None:
+                    continue
+                if accepted_from_server(context.resource.accepted_descriptor.revision):
+                    digest = said[2]
             if not digest:
                 continue
             input_schema = raw.get("inputSchema")
@@ -620,6 +864,10 @@ async def build_hosted_gateway_binding(
     project: str,
     connections: Mapping[str, Any],
     managed_dispatch: ManagedDispatch | None = None,
+    project_accounts: Any = None,
+    project_servers: Any = None,
+    one_call: Any = None,
+    a2a_limits: WithinA2ALimits | None = None,
 ) -> HostedGatewayBinding:
     view = DelegatedCredentialView.from_request(request)
     if (
@@ -636,7 +884,7 @@ async def build_hosted_gateway_binding(
         )
     except DelegatedGatewayError:
         raise
-    except Exception:  # noqa: BLE001 - an unresolvable Control or Card store: one fixed code (W981)
+    except Exception:  # noqa: BLE001 - an unresolvable Control or Card store: one fixed code
         raise DelegatedGatewayError(
             "card_authority_unavailable",
             access_id=view.registry_access_id,
@@ -667,12 +915,17 @@ async def build_hosted_gateway_binding(
         tenant=tenant,
         project=project,
         capabilities=capabilities,
+        project_accounts=project_accounts,
+        project_servers=project_servers,
+        a2a_limits=a2a_limits,
+        only_the_projects=_only_the_projects(connections),
     )
     managed_host = HostedManagedKDCubeMCPHost(dispatch=managed_dispatch)
     providers = DelegatedMCPProviderRegistry(
         (
-            ExternalRemoteMCPProvider(remote_mcp_service),
+            OwnConnectors(remote_mcp_service),
             *((ExternalRemoteA2AProvider(remote_a2a_service),) if remote_a2a_service is not None else ()),
+            *(one for one in (project_accounts, project_servers) if one is not None),
             ManagedKDCubeMCPProvider(
                 managed_host,
                 resource_kinds=("catalog", "managed_kdcube_mcp"),
@@ -702,10 +955,15 @@ async def build_hosted_gateway_binding(
         project=project,
     )
     return HostedGatewayBinding(
-        gateway=DelegatedMCPGateway(
+        gateway=HostedGateway(
+            project_servers=project_servers, one_call=one_call, a2a_limits=a2a_limits,
             cards=cards,
             providers=providers,
-            invocation_policy=HostedInvocationPolicy(invocation_policy_service),
+            invocation_policy=HostedInvocationPolicy(
+                invocation_policy_service,
+                decided_by_provider=tuple(kind for one in (project_accounts, project_servers) if one is not None
+                                          for kind in one.resource_kinds),
+            ),
             audit=HostedGatewayAudit(),
             requestable=requestable,
         ),

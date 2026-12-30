@@ -73,7 +73,7 @@ def control_card_id_for_issuer(
 
 
 def control_card_id_for_project(project_ref: str) -> str:
-    """Legacy deterministic id retained only while old PB rows migrate."""
+    """Legacy deterministic id retained only while old rows of the project host migrate."""
     value = clean_text(project_ref)
     if not value:
         raise ProjectControlCardError("project_ref_missing")
@@ -182,7 +182,7 @@ def control_card_from_legacy(
     *,
     properties: Mapping[str, Any] | None = None,
 ) -> CardAuthority:
-    """Adapt an old PB-owned projection during the bounded migration window."""
+    """Adapt an old host-owned projection during the bounded migration window."""
 
     card = CardAuthority(
         access_id=authority.control_id,

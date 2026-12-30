@@ -26,28 +26,28 @@ ANSWER_FIELDS = ECHO_FIELDS | {"schema", "direction", "audience", "request_diges
 CENSUS_REQUEST_FIELDS = frozenset({"schema", "request_echo", "scope", "persons", "include_catalog"})
 CENSUS_ECHO_FIELDS = CENSUS_REQUEST_FIELDS - {"schema"}
 CENSUS_ANSWER_FIELDS = CENSUS_ECHO_FIELDS | {"schema", "direction", "audience", "request_digest", "result"}
-# W1137: v2 adds the stored catalog versions the caller's Cards name; v1 stays byte for byte as it was.
+# V2 adds the stored catalog versions the caller's Cards name; v1 stays byte for byte as it was.
 CENSUS_V2_REQUEST_FIELDS = CENSUS_REQUEST_FIELDS | {"catalog_versions"}
 CENSUS_V2_ECHO_FIELDS = CENSUS_V2_REQUEST_FIELDS - {"schema"}
 CENSUS_V2_ANSWER_FIELDS = CENSUS_V2_ECHO_FIELDS | {"schema", "direction", "audience", "request_digest", "result"}
-# W814 (EApp): one managed project's invitation Controls, enumerated by the Hub; the caller names no list.
+# One managed project's invitation Controls, enumerated by the Hub; the caller names no list.
 INVITATION_CENSUS_REQUEST_FIELDS = frozenset({"schema", "request_echo", "scope"})
 INVITATION_CENSUS_ECHO_FIELDS = INVITATION_CENSUS_REQUEST_FIELDS - {"schema"}
 INVITATION_CENSUS_ANSWER_FIELDS = INVITATION_CENSUS_ECHO_FIELDS | {"schema", "direction", "audience",
                                                                   "request_digest", "result"}
-# W578: a Card lifecycle plan request and its signed answer (Connection Hub's card_lifecycle_plan).
+# A Card lifecycle plan request and its signed answer (Connection Hub's card_lifecycle_plan).
 PLAN_REQUEST_FIELDS = frozenset({
     "schema", "request_echo", "scope", "actor_subject", "actor_kind", "request_id", "creations", "updates",
 })
 PLAN_ECHO_FIELDS = PLAN_REQUEST_FIELDS - {"schema"}
 PLAN_ANSWER_FIELDS = PLAN_ECHO_FIELDS | {"schema", "direction", "audience", "request_digest", "result"}
-# W502 lane D: register a Hub-sealed Card read collection (Connection Hub's card_read_collection_register).
+# Register a Hub-sealed Card read collection (Connection Hub's card_read_collection_register).
 COLLECTION_REQUEST_FIELDS = frozenset({
     "schema", "request_echo", "scope", "persons", "exclude", "actor_subject", "request_id", "deadline",
 })
 COLLECTION_ECHO_FIELDS = COLLECTION_REQUEST_FIELDS - {"schema"}
 COLLECTION_ANSWER_FIELDS = COLLECTION_ECHO_FIELDS | {"schema", "direction", "audience", "request_digest", "result"}
-# W661: PB's STAGE / PUBLISH / ROLLBACK (v6.3: and OUTCOME / COMPENSATE) of one Card save (Connection Hub's card_version). The answer
+# the project host's STAGE / PUBLISH / ROLLBACK (v6.3: and OUTCOME / COMPENSATE) of one Card save (Connection Hub's card_version). The answer
 # echoes only the call's identity; request_digest binds the whole request, so no edit value is repeated.
 CARD_VERSION_REQUEST_FIELDS = frozenset({
     "schema", "op", "request_echo", "scope", "txn", "request_id", "at", "catalog", "actor_subject",

@@ -14,7 +14,7 @@ from connection_hub.delegated_credentials.cards.participant_effects import Parti
 from connection_hub.delegated_credentials.cards.resident_issuance import RESIDENT_ISSUANCE_KIND
 from connection_hub.delegated_credentials.oauth_issuance import credential_issue_effect, effect_digest
 from test_credentialless_card_persistence import _agent
-from test_w603_credential_issue_effect import TX, GROUP, _receipt
+from test_credential_issue_effect import TX, GROUP, _receipt
 
 BEARER = "synthetic-resident-original"
 DIGEST = hashlib.sha256(BEARER.encode()).hexdigest()

@@ -210,7 +210,7 @@ def project_invitation_control_snapshot(authority: CardAuthority) -> dict[str, A
             for provider, accounts in sorted(authority.account_scope.items())
         },
         "properties": _public_properties(authority),
-        # W587 follow-up (EMain 15:13): accepting a reviewed catalog change is
+        # Accepting a reviewed catalog change is
         # an authorization change too; without these an accept-only save was
         # refused as "nothing changed" and the drift could never be accepted.
         "catalog_version": authority.catalog_version,
@@ -246,7 +246,7 @@ class ProjectInvitationControlAudit:
     occurred_at: int
     before_revision: int
     after_revision: int
-    # W661 (operator, 10 Oct: "each card version -> one record"): the audit names WHICH fields changed,
+    # "each card version -> one record"): the audit names WHICH fields changed,
     # never their old or new values; the values live once, in the Card versions themselves.
     changed_fields: tuple[str, ...]
 

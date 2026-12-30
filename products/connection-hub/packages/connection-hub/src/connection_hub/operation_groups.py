@@ -1,13 +1,13 @@
-"""Operation groups a service declares for a Card editor (W260).
+"""Operation groups a service declares for a Card editor.
 
 A service catalog names, beside its operations, how they are grouped (for
-Problem Board: Review, Work, Plan, People). Each operation carries ``group``;
+the project host: Review, Work, Plan, People). Each operation carries ``group``;
 the resource or namespace carries ``operation_groups``, a map of group key to
 ``{label, order}`` (a bare string is the label). Connection Hub's Card view
 groups by it, so no client builds its own grouping. Presentation only: it
 stays out of every descriptor digest, so regrouping never raises drift.
 
-``person_card: false`` on an operation (W360) is presentation of the same
+``person_card: false`` on an operation is presentation of the same
 kind: the service decides that operation for a person by role alone, so a
 project person's Control Card does not offer it. It stays out of the digest
 too, and an operation without it is offered as before.
@@ -52,7 +52,7 @@ _PRESENTATION_KEYS = ("group", "person_card")
 
 
 def offered_on_person_card(entry: Any) -> bool:
-    """False only when the entry says ``person_card: false`` (W360)."""
+    """False only when the entry says ``person_card: false``."""
 
     if not isinstance(entry, Mapping) or "person_card" not in entry:
         return True

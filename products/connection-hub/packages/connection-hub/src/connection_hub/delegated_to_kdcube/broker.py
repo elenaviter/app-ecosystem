@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 
 from typing import Any, Callable, Mapping
@@ -15,7 +16,6 @@ from connection_hub.delegated_to_kdcube.adapters import (
 
 from connection_hub.delegated_to_kdcube.models import (
     CREDENTIAL_ACTIVE,
-    CREDENTIAL_MISSING,
     CREDENTIAL_RECONNECT_REQUIRED,
     REASON_ACCOUNT_REQUIRED,
     REASON_AGENT_GRANT_REQUIRED,
@@ -34,7 +34,7 @@ from connection_hub.delegated_to_kdcube.refresh_lock import (
     RefreshLock,
     default_refresh_lock,
 )
-from connection_hub.delegated_to_kdcube.store import DelegatedToKdcubeStore
+from connection_hub.delegated_to_kdcube.store import AccountLockUnavailable, DelegatedToKdcubeStore
 
 
 LOGGER = logging.getLogger("kdcube.connections.delegated_to_kdcube")
@@ -51,6 +51,15 @@ def _scope_summary(scope: Mapping[str, Any], *, limit: int = 6) -> str:
             shown += f",+{len(claim_list) - limit}"
         parts.append(f"{account_id}:[{shown}]")
     return "; ".join(parts) or "-"
+
+
+# Three repeats of a store that failed, with these pauses; all of it ends inside the renewal's own lock.
+STORE_REFRESHED_PAUSES = (0.2, 0.8, 2.0)
+STORE_REFRESHED_SECONDS = 20.0
+
+
+class _CredentialNotReadable(Exception):
+    """The renewal could not begin or be stored for a reason of ours; the account keeps its state."""
 
 
 class DelegatedToKdcubeBroker:
@@ -309,12 +318,8 @@ class DelegatedToKdcubeBroker:
             )
         credential = await self.store.get_credential(account.credential_id)
         if not credential:
-            await self.store.set_account_status(
-                account.account_id,
-                account.status,
-                credential_status=CREDENTIAL_MISSING,
-                last_error="credential record is missing",
-            )
+            # Nothing is written on the account: an empty read can also be a
+            # passing storage failure, and the next read answers by itself.
             return self._needs_user_action(
                 reason=REASON_RECONNECT_REQUIRED,
                 provider_id=provider_key,
@@ -323,15 +328,25 @@ class DelegatedToKdcubeBroker:
                 account_id=account.account_id,
                 message="The connected account credential is missing. Reconnect the account in Connection Hub.",
             )
-        credential = await self._refresh_credential_if_needed(
-            provider_id=provider_key,
-            claim=claim_key,
-            connector_app_id=account.connector_app_id or connector_key,
-            account_id=account.account_id,
-            credential_id=account.credential_id,
-            credential=credential,
-            force=force_refresh,
-        )
+        try:
+            credential = await self._refresh_credential_if_needed(
+                provider_id=provider_key,
+                claim=claim_key,
+                connector_app_id=account.connector_app_id or connector_key,
+                account_id=account.account_id,
+                credential_id=account.credential_id,
+                credential=credential,
+                force=force_refresh,
+            )
+        except _CredentialNotReadable:
+            return self._needs_user_action(
+                reason=REASON_RECONNECT_REQUIRED,
+                provider_id=provider_key,
+                claim=claim_key,
+                connector_app_id=account.connector_app_id or connector_key,
+                account_id=account.account_id,
+                message="The connected account credential is missing. Reconnect the account in Connection Hub.",
+            )
         if credential is None:
             # Health transition is user-visible: Connection Hub must stop
             # showing this account as healthy.
@@ -421,23 +436,30 @@ class DelegatedToKdcubeBroker:
             connector_app=connector_app,
         )
         if not client_secret:
-            return None
+            # Not the provider refusing this person: nothing is marked on the account.
+            raise _CredentialNotReadable
         # One refresh at a time per credential (refresh_lock.py): a provider
         # that rotates refresh tokens (GitHub Apps) invalidates the old one on
         # use, so a second concurrent refresh would lose the connection.
         async with self.refresh_lock.hold(f"{self.store.user_id}:{credential_id}") as held:
-            # W578: the connection this refresh is for, read BEFORE its token: a
+            # The connection this refresh is for, read BEFORE its token: a
             # reconnection after this point is another incarnation, which the
             # refreshed credential is then never written over.
-            account = await self.store.get_account(account_id)
+            try:
+                account = await self.store.get_account(account_id, for_write=True)
+            except AccountLockUnavailable:
+                raise _CredentialNotReadable from None
             incarnation = as_str(getattr(account, "incarnation", "")) if account is not None else ""
             if account is not None and not incarnation:
                 incarnation = await self._legacy_incarnation(account_id)
-            current = await self.store.get_credential(credential_id) or credential
+            current = await self.store.get_credential(credential_id)
+            if not current:
+                # Never refresh with the credential read before the lock: another holder may have used it up.
+                raise _CredentialNotReadable
             if self._refreshed_elsewhere(adapter, seen=credential, current=current):
                 return current
             if not held:
-                return None
+                raise _CredentialNotReadable  # somebody else is still renewing it: the next call asks again
             try:
                 refreshed = await adapter.refresh_credential(
                     current,
@@ -471,7 +493,7 @@ class DelegatedToKdcubeBroker:
         Without one, ``set_account_credential`` cannot tell which connection a refreshed credential belongs
         to and writes nothing, and a provider that rotates refresh tokens (GitHub Apps) has already
         invalidated the old one: the connection would be lost. Minting it here, before the token is used,
-        keeps W578's guarantee: a disconnect or reconnect after this point still makes the write a no-op.
+        keeps the guarantee: a disconnect or reconnect after this point still makes the write a no-op.
         A store without the shared account lock cannot mint; the refresh then behaves as before.
         """
 
@@ -480,9 +502,12 @@ class DelegatedToKdcubeBroker:
             return ""
         try:
             return as_str(await ensure(account_id))
-        except Exception:
+        except Exception as exc:
             LOGGER.warning("[delegated.broker] account incarnation unavailable account=%s", account_id)
-            return ""
+            if isinstance(exc, AccountLockUnavailable) and exc.args == ("account_lock_unavailable",):
+                return ""  # composed without the lock: as before
+            # Renewing now would use up the stored token with nowhere to keep the new one.
+            raise _CredentialNotReadable from None
 
     def _refreshed_elsewhere(self, adapter: Any, *, seen: dict[str, Any], current: dict[str, Any]) -> bool:
         """Another holder refreshed after this caller read the credential."""
@@ -514,8 +539,9 @@ class DelegatedToKdcubeBroker:
         )
         write = getattr(self.store, "set_account_credential", None)
         if callable(write):
-            # W578: never recreate the credential of an account disconnected meanwhile.
-            if not await write(account_id, credential_id, refreshed, incarnation=incarnation):
+            # Never recreate the credential of an account disconnected meanwhile.
+            if not await self._store_or_repeat(
+                    lambda: write(account_id, credential_id, refreshed, incarnation=incarnation)):
                 LOGGER.warning(
                     "[delegated.broker] refreshed credential not stored provider=%s account=%s credential_id=%s "
                     "reason=%s",
@@ -533,6 +559,23 @@ class DelegatedToKdcubeBroker:
             credential_status=CREDENTIAL_ACTIVE,
         )
         return refreshed
+
+    async def _store_or_repeat(self, write: Any) -> bool:
+        """Store a renewed credential, repeating a failed attempt: it exists nowhere else, and the old one is used up."""
+
+        try:
+            async with asyncio.timeout(STORE_REFRESHED_SECONDS):
+                for pause in (*STORE_REFRESHED_PAUSES, None):
+                    try:
+                        return bool(await write())
+                    except Exception as exc:
+                        LOGGER.warning("[delegated.broker] a renewed credential could not be stored: %s",
+                                       type(exc).__name__)
+                    if pause is not None:
+                        await asyncio.sleep(pause)
+        except TimeoutError:
+            LOGGER.warning("[delegated.broker] a renewed credential could not be stored in time")
+        raise _CredentialNotReadable
 
     async def ensure_tool_claims(
         self,

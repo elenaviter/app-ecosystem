@@ -1,4 +1,4 @@
-"""W2203: the catalog reads one request shares (Connection Hub).
+"""The catalog reads one request shares (Connection Hub).
 
 A read that shows several people's Control Cards reads the active catalog, and each catalog version a Card was
 saved with, once for all of them, so every Card of that answer is shown against the same catalog. Nothing is kept
@@ -13,7 +13,7 @@ from contextvars import ContextVar
 from typing import Any, AsyncIterator, Awaitable, Callable
 
 
-# W2203: within one read of several people's Cards, the active catalog and each saved catalog version are read
+# Within one read of several people's Cards, the active catalog and each saved catalog version are read
 # once and shared by every Card that read shows, so all of them are shown against the same catalog. The scope ends
 # with that read; nothing is kept after it.
 _SHARED_CATALOG_READS: ContextVar[dict | None] = ContextVar(

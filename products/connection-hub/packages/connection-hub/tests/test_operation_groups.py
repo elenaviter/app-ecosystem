@@ -1,4 +1,4 @@
-"""Operation groups declared in the service catalog (W260, operator ruling 2026-09-26).
+"""Operation groups declared in the service catalog.
 
 A Card editor groups a service's operations by what the service declares
 beside them, so no client builds its own grouping. Grouping is presentation:

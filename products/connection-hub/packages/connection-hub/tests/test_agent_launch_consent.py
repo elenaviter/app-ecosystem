@@ -131,7 +131,7 @@ def test_handing_over_the_role_goes_with_a_launch_action():
 
 @pytest.mark.parametrize("own", ["hand_over", "rotate_shared"])
 def test_a_choice_of_its_own_is_kept_beside_the_scope_so_an_older_version_still_reads_every_consent(own, create_pool):
-    """W2642: a version from before this action refuses a scope that names it, and with it everyone's in one read."""
+    """A version from before this action refuses a scope that names it, and with it everyone's in one read."""
     dsn = os.getenv("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
         pytest.skip("requires a disposable PostgreSQL database")

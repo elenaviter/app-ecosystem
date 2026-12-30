@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W582: the Hub's concrete targets for Card transaction effects, and their composition.
+"""The Hub's concrete targets for Card transaction effects, and their composition.
 
 ``participant_effects.ParticipantEffectApplier`` validates every effect against
 the exact committed (or prepared, or aborted) receipt and dispatches it here.
@@ -20,13 +20,13 @@ replay after a crash before FINISH writes its marker lands on the same state:
   binding is removed by its pinned SHA-256; the raw token is never held.
 
 - ``credential_issue`` -> the OAuth authority's reservation of an original
-  issuance (W603): STAGE binds the reservation to this effect, COMMIT
+issuance: STAGE binds the reservation to this effect, COMMIT
   activates it only while the authoritative Card is still exactly the
   committed revision, live and unexpired (otherwise ``superseded``, creating
   nothing), and a recorded ABORT releases it.
 
 ``grant_binding`` has no target: the helper refuses it until the SDK's
-no-second-mint custody qualifies (Ops C1). Nothing here is module state: the
+no-second-mint custody qualifies. Nothing here is module state: the
 composition root builds one applier per Card service it binds.
 """
 
@@ -57,9 +57,9 @@ class CredentialLifetimeTarget:
 
     The deadline is written with the committed Card revision (the receipt's
     ``after`` revision), so the credential family's cap never moves back to an
-    older revision's deadline and rotation is bounded by it (W585).
+    older revision's deadline and rotation is bounded by it.
 
-    Outcome stability (Ops F-b): the outcome is the target's answer at apply
+    Outcome stability: the outcome is the target's answer at apply
     time. If a crash falls between the target write and FINISH's marker, and
     the credentials end in between, the replay records ``no_active_credentials``
     although the deadline had been applied. The deadline itself is never
@@ -197,7 +197,7 @@ class GrantUnbindTarget:
 
 
 class AccountDeleteTarget:
-    """W578: a disconnect's deletion of exactly the account incarnation its decision named.
+    """A disconnect's deletion of exactly the account incarnation its decision named.
 
     ``accounts_for(grantor_subject)`` is that grantor's connected-account store,
     composed with the shared account lock. STAGE holds the incarnation (a
@@ -250,7 +250,7 @@ class AccountDeleteTarget:
 
 
 class CredentialIssueTarget:
-    """W603: one original OAuth credential, reserved before its decision and activated by its COMMIT.
+    """One original OAuth credential, reserved before its decision and activated by its COMMIT.
 
     The reservation is keyed by the DECISION's transaction id: a group
     member's receipt carries it as ``group.transaction_id``. The Card fence is
@@ -346,7 +346,7 @@ class CredentialIssueTarget:
             if resident is not None:
                 result = await self._resident.finish(binding, resident, outcome=outcome, live=live)
                 return CREDENTIAL_ISSUE_SUPERSEDED if result == "superseded" else binding.effect_digest
-            # W606: only a CREATE writes the new Card's handle metadata here; every later Card change
+            # Only a CREATE writes the new Card's handle metadata here; every later Card change
             # moves an existing row through its own ``handle_binding`` effect (one writer per row).
             created = binding.receipt().get("before") is None
             if (created and payload["slot"] == "access" and self._credential_handles is not None
@@ -373,7 +373,7 @@ class CredentialIssueTarget:
 
 
 class HandleBindingTarget:
-    """W606: move one member Card's handle row to the committed AFTER; the credential itself never changes.
+    """Move one member Card's handle row to the committed AFTER; the credential itself never changes.
 
     The effect's payload pinned the row's whole identity when the edit's
     intent was built. STAGE refuses unless the active row is still exactly
@@ -476,7 +476,7 @@ def compose_card_effects(*, card_service: Any, card_store: Any, grant_store: Any
 
     The receipt reader is the Card store's own durable receipt; the targets are
     the ones above. ``grant_binding`` stays refused by the applier.
-    ``issuance_store`` is the PostgreSQL OAuth authority holding W603's
+    ``issuance_store`` is the PostgreSQL OAuth authority holding the
     reservations; without it ``credential_issue`` refuses (adapter unavailable).
     """
 

@@ -1,16 +1,16 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
-"""P0, 10 Oct 2026: bind legacy project Cards the way a new Card is bound, once, at bundle load.
+"""Bind legacy project Cards the way a new Card is bound, once, at bundle load.
 
-Live 11:07Z: every Control Card save was refused card_plan_update_scope_invalid. The person's
-Control C was issued before W502 bound C under the project's Control P, so it has no
+Every Control Card save was refused card_plan_update_scope_invalid. The person's
+Control C was issued before C was bound under the project's Control P, so it has no
 ``control_card``. ``existing_card_selection_plan._target_identity`` requires that binding, and stays
 strict. A My Card issued before the holder coordinate fails the same check. Live probe 11:2xZ: three
 projects, each with its one P; all 7 person Controls unbound; 4 My Cards with an older holder.
 
 For every project that has exactly one active root P, this binds each active unbound C under that P
 through ``project_control_binding.bind_project_control``, the same fenced attach that creation,
-redemption and the W502 repair use. A C bound under another P is left alone. It then refreshes each
+redemption and the repair use. A C bound under another P is left alone. It then refreshes each
 active My Card's pointer to its C with ``ProjectIdentityLifecycle._repair_my_card_binding``, the same
 repair ``ensure`` makes. Both write a new revision only when something is missing, so a second load
 changes nothing. Only counts are logged. The Hub, not the project host, names P here: the one active
@@ -47,7 +47,7 @@ LOGGER = logging.getLogger(__name__)
 # population on every load). Written only when a run left nothing outstanding; a later load reads this
 # one file and no Card. Any refusal, error or skip leaves it unwritten, so the next load retries.
 MARKER_NAME = "legacy-binding-repair.complete.json"
-# Counters are fixed labels (codex-infra review): an outcome or refusal code is logged only when it is one
+# Counters are fixed labels: an outcome or refusal code is logged only when it is one
 # of these literals, whatever a policy or peer returned; anything else counts as "other".
 OUTCOMES = frozenset({"bound", "already_bound", "not_bound", "no_project_control", "control_missing",
                       "p_invalid", "p_conflict"})
@@ -113,7 +113,7 @@ async def _active_cards(store: Any, counts: Counter) -> list[Any]:
 async def repair_legacy_project_bindings(host: Any, store: Any) -> dict[str, int]:
     """Bind every legacy C under its project's one P and refresh every My pointer; counts only.
 
-    Runs under LEGACY_BINDING_REPAIR, W578's switch for these two writes only. Each Card is repaired on
+    Runs under LEGACY_BINDING_REPAIR, the switch for these two writes only. Each Card is repaired on
     its own: an error is counted by class and the next Card is still repaired.
     """
 
@@ -181,7 +181,7 @@ async def _repair(host: Any, store: Any) -> dict[str, int]:
 async def _repair_my(host: Any, lifecycle: ProjectIdentityLifecycle, card: Any, authority_of: Any,
                      roots: dict[str, list[Any]]) -> str:
     mine = ProjectPersonCardIdentity.from_my_card(card)
-    # The same eligibility as C (codex-infra review): exactly one root P, and the C bound to that P.
+    # The same eligibility as C: exactly one root P, and the C bound to that P.
     project_roots = roots.get(mine.project_ref, [])
     if len(project_roots) != 1:
         return "my_skipped_no_single_p"
@@ -195,13 +195,13 @@ async def _repair_my(host: Any, lifecycle: ProjectIdentityLifecycle, card: Any, 
     if control.control_card is None:
         return "my_skipped_unbound_c"
     root, binding = project_roots[0], control.control_card
-    # The FULL C -> P locator (codex-infra review): application issuer kind, this project, the selected P's
+    # The FULL C -> P locator: application issuer kind, this project, the selected P's
     # id and its holder (attach records the holder whenever it is not C's own grantor).
     if (binding.issuer_kind != PROJECT_CONTROL_ISSUER_KIND or binding.issuer_ref != mine.project_ref
             or binding.control_id != root.access_id
             or (binding.holder_subject or control.grantor_subject) != root.grantor_subject):
         return "my_skipped_c_not_under_root_p"
-    # The shared current-P validator, as the C bind uses it (codex-infra review): rereads P and refuses a
+    # The shared current-P validator, as the C bind uses it: rereads P and refuses a
     # P that is not this project's exact live root, before any My writer runs.
     if await project_control_binding.check_project_control(
             host, control_identity, ProjectControlLocator(control_id=root.access_id,

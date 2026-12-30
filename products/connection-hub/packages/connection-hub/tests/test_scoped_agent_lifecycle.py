@@ -1,4 +1,4 @@
-"""W1060: an agent's further projects each have their own Card.
+"""An agent's further projects each have their own Card.
 
 The first project keeps the agent's own Card, linked and unlinked as today
 (``attach_agent`` / ``detach_agent``). For each further project the owner
@@ -35,7 +35,7 @@ from connection_hub.delegated_credentials.project_authorization import (
     ProjectControlLocator,
 )
 from connection_hub.delegated_credentials.project_identity_lifecycle import new_project_person_my_card
-from test_w578_card_lifecycle_plan import CREATOR, PROJECT, REQUEST, TARGET, _c, _Host, _p
+from test_card_lifecycle_plan import CREATOR, PROJECT, REQUEST, TARGET, _c, _Host, _p
 
 OTHER_PROJECT = "work:project:another"
 FAR = 4_000_000_000
@@ -325,7 +325,7 @@ async def test_a_removal_is_unchanged_when_the_person_has_no_scoped_card_here():
 
 async def _served(monkeypatch, store, card):
     from connection_hub.delegated_credentials import live_grant
-    from test_w1055_revoke_replaced_agent import _DurableOnlyCache
+    from test_revoke_replaced_agent import _DurableOnlyCache
 
     monkeypatch.setattr(live_grant, "DelegatedCardRuntimeCache", _DurableOnlyCache)
     return await live_grant.resolve_live_grant_card(
@@ -344,7 +344,7 @@ async def test_after_leaving_the_scoped_card_serves_no_credential_and_the_others
     from connection_hub.delegated_credentials.cards.service import DelegatedCardService
     from connection_hub.delegated_credentials.cards.store import BundleStorageDelegatedCardStore
     from test_card_transaction_store import Decisions
-    from test_w1055_revoke_replaced_agent import _RecordingCache, _Reservations, _mutation_lock
+    from test_revoke_replaced_agent import _RecordingCache, _Reservations, _mutation_lock
 
     p = _p()
     store = BundleStorageDelegatedCardStore(tmp_path)

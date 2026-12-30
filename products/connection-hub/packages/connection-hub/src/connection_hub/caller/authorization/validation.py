@@ -1,7 +1,7 @@
 """URL checks for the authorization callback.
 
 Adapted from KDCube's ``kdcube_cli.management.validation.validate_web_url``
-(MIT, same copyright holder) so the caller layer needs no KDCube package (W322).
+(MIT, same copyright holder) so the caller layer needs no KDCube package.
 """
 
 from __future__ import annotations

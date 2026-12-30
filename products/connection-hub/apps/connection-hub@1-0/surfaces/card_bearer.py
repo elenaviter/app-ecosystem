@@ -1,4 +1,4 @@
-"""An agent's Card bearer, authenticated for identity only (W371).
+"""An agent's Card bearer, authenticated for identity only.
 
 ``project_agent_github_token_issue`` gives an attending agent its owner's
 GitHub token. The authority for it is the project host's
@@ -65,8 +65,8 @@ def forget_card_bearer(request: Any) -> None:
     inside this request, and a request carrying the agent's Card made the
     platform hold that call to the agent Card's selected application
     operations (``authorize_delegated_application_operation_request``), which
-    found no bearer and refused it, before the board saw it (second blocker of
-    the first real push, 2026-09-28, 16:01Z). The peer proof in the body is
+    found no bearer and refused it, before the project host
+    saw it. The peer proof in the body is
     that call's only admission.
     """
 

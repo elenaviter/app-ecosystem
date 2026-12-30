@@ -81,7 +81,6 @@ All are authenticated (`PlatformAuth`) and visibility-gated by
 | --- | --- | --- | --- |
 | `named_service` | POST | operations | Serves the whole `connections` named-service contract (provider/about/capabilities, object list/get/action/resolve, `connection.get_token`, start/disconnect). |
 | `connection_edges_list` | GET | operations | List external identities linked to the current platform user. |
-| `connection_edge_upsert` | POST | operations | Link a verified external identity to the current platform user. User-facing route; does not grant roles. |
 | `connection_edge_remove` | POST | operations | Remove one external connection edge from the current platform user. |
 | `connection_edge_challenge_create` | POST | operations | Create a short-lived one-time proof challenge for the current platform user. |
 | `connection_edge_challenge_status` | POST | operations | Read a proof challenge without claiming it. Platform-first challenges are limited to their platform user; provider-first pending challenges can be previewed by the currently signed-in platform user before explicit confirmation. |
@@ -100,6 +99,7 @@ All are authenticated (`PlatformAuth`) and visibility-gated by
 | `delegated_to_kdcube_catalog` | GET | operations | Catalog of providers → connector apps → user accounts, with connected/configured flags. |
 | `delegated_to_kdcube_start_oauth` | POST | operations | Begin OAuth for `provider` + `connector_app_id`; optional selected claims. Returns an authorize URL. |
 | `delegated_to_kdcube_connect_credential` | POST | operations | Store a non-OAuth credential, such as an iCloud app-specific password, as a user-scoped connected account delegated to KDCube. |
+| `mailbox_connect` | POST | operations | Verify an Other mailbox over TLS before connecting it to the signed-in person. |
 | `delegated_to_kdcube_disconnect` | POST | operations | Disconnect a user account (`provider`, `account_id`). |
 | `delegated_to_kdcube_resolve` | POST | operations | Resolve a delegated-to-KDCube credential for code acting on behalf of the current authenticated user. Secret values are returned only to server-side callers. |
 | `delegated_access_list` | GET | operations | List automation credentials and the configured resource/grant catalog. Named-service resources include their descriptor-backed namespace operation tree and provider-declared connected-account requirements. Each item also carries `caller_profile` and `stable_identity` for a resident agent card, `resource_acceptance` (the descriptor revision and digests each resource was accepted at), `resource_offers` (which other resources may join the card and why the rest may not), and `catalog_drift.resources` plus `catalog_drift.changed` for per-resource drift and suspended operations. With the query `invocation_policies=omit` the items carry no `invocation_policies`. |
@@ -113,7 +113,7 @@ All are authenticated (`PlatformAuth`) and visibility-gated by
 | `project_person_control_update` | POST | operations | Replace selected dimensions of one live-person or pending-invitation Control Card under Card and catalog revision preconditions. The authorization decision supplies the exact delegable ceiling. A live target cannot update her own Card; a pending invitation has no target identity. Composition remains fixed to `and`, and every applied change records an immutable field-level audit event. |
 | `project_person_control_revoke` | POST | operations | Revoke one live-person or unbound invitation Control Card under the same exact host decision. Live revocation ends the identity edge and both Cards stop contributing authority. Pending revocation consumes no identity and prevents later binding. |
 | `project_person_control_bind_invitation` | POST | operations | Bind a provider-verified pending invitation to the signed-in person. Exact project, invitation, pending Card id, person, and email-digest evidence are required. A compare-and-swap first consumes the pending Card with durable binding evidence; only the winning claim may create the deterministic live Control Card, the person's initial My Card with the full reviewed selection, and the project identity edge. Exact retries repair person-side writes after a successful claim without resetting later user narrowing. |
-| `project_person_control_bind_project` | POST | operations | W502 repair: bind one existing person's project Control Card under the project's Control Card, which the project host names in its decision (`project.person_control.bind_project`); the request names only `project_ref` and `target_subject`. Idempotent; the answer names this person's `outcome`: `bound`, `already_bound`, or a refusal such as `p_conflict` (bound to another live project Control) or `p_invalid`. |
+| `project_person_control_bind_project` | POST | operations | Bind one existing person's project Control Card under the project's Control Card, which the project host names in its decision (`project.person_control.bind_project`); the request names only `project_ref` and `target_subject`. Idempotent; the answer names this person's `outcome`: `bound`, `already_bound`, or a refusal such as `p_conflict` (bound to another live project Control) or `p_invalid`. |
 | `project_person_my_card_seed` | POST | operations | Replace the selection in an untouched My Card for an existing-person migration or a new-project creator. The authenticated actor must be a project administrator, and the Control Card must carry exactly one immutable `migration` or `project_creation` origin. Connection Hub reconciles the submitted selection with the active catalog, intersects every resource, operation, named-service, and account dimension with the current Control Card, and writes no unrelated Card field. Revision 1 plus a durable seed marker makes the operation one-shot and exactly replayable. Every newly created My Card otherwise begins with its Control Card's selection. |
 | `project_person_github_key_link` | POST | operations | Link the signed-in person's GitHub connection (the `github.app` provider) to their My Card for `project_ref`; `account_id` chooses when more than one is connected. The agents this person owns use it while they attend the project. The link names the account, never a token. Refusals: `github_not_connected` (with the `connect` hint), `github_account_choice_required`, `github_provider_not_configured`. |
 | `project_person_github_key_unlink` | POST | operations | Remove the GitHub link from the person's My Card for `project_ref`. The GitHub connection itself stays. |
@@ -122,18 +122,19 @@ All are authenticated (`PlatformAuth`) and visibility-gated by
 | `project_operation_authorize` | POST | operations | Evaluate one exact project resource operation for the authenticated session subject against the active catalog, current per-person Control Card, and current My Card. `ok: true` means the evaluation completed; `allowed` is its allow or deny verdict, with named blocking-boundary evidence. Evaluation failures use `ok: false`. Payload identity, Card, revision, and catalog claims confer no authority. |
 | `project_operations_authorize` | POST | operations | The same evaluation for a list of operations of one person and project, in ONE exchange: the chain and active catalog are resolved once, so the cost does not grow with the number of operations. `data.operations` is `[{operation, required_grants?, request_resource?}]` (at most 2000); `decisions` answers each in order, exactly as `project_operation_authorize` would alone. A malformed or oversized list returns `operation_batch_invalid` (400) before any read. |
 |`delegated_access_renew`|POST|operations|Renew a card's credential. `mode: prolong` extends the credential a connected app holds (refresh token, access binding, card expiry) without touching the client; `mode: reissue` (default) issues a fresh token on a manual card, expired or live, retiring the previous one and returning the new one once. Every grant, selection, account binding and policy stays. Optional `ttl_seconds`, 7 days at most. Without it, `reissue` takes the card's previous lifetime, and `prolong` gives the usual end, which every later renewal moves on. With it, `prolong` ends the access at that time, and no renewal moves it; that needs `connections.card_transactions.enabled`, and without it the call is refused. Refusals: `delegated_access_revoked`, `delegated_access_credential_expired`, `delegated_access_prolong_unsupported`, `delegated_access_chosen_end_unsupported`, `delegated_access_renew_unsupported`.|
-| `delegated_agent_grant_create` | POST | operations | Merge or replace exact authority on a hosted-agent or existing external-client card. On a hosted-agent card, `extras` (a list of `{resource, claims, resource_operations?, named_service_operations?}`) joins further per-resource grants to the request's own in one Card transaction; it is refused with `replace`. A request-bound recovery submission must return the opaque signed `request_approval_ticket`; the server verifies it before atomically adding the exact operation and selecting `once` or `always`. Its `connections.consent.granted` events carry the resulting Card's `granted_account_scope` and no Card id as an account (W1018). |
+| `delegated_agent_grant_create` | POST | operations | Merge or replace exact authority on a hosted-agent or existing external-client card. On a hosted-agent card, `extras` (a list of `{resource, claims, resource_operations?, named_service_operations?}`) joins further per-resource grants to the request's own in one Card transaction; it is refused with `replace`. A request-bound recovery submission must return the opaque signed `request_approval_ticket`; the server verifies it before atomically adding the exact operation and selecting `once` or `always`. Its `connections.consent.granted` events carry the resulting Card's `granted_account_scope` and no Card id as an account. |
 | `delegated_invocation_policies_read` | POST | operations | The `once` or `always` policies of up to 50 of the signed-in person's own Cards, named by `access_ids`, as `invocation_policies` by access id. |
 | `delegated_invocation_policy_set` | POST | operations | Set `once` or `always` for one already-granted resource operation, optionally scoped to a selected provider account. |
 | `delegated_access_revoke` | POST | operations | Revoke one Card owned by the current user. Externally issuer-managed Cards require both `expected_access_id` and positive integer `expected_card_revision`; a replacement before load or durable commit refuses without effects. Issuer request and context remain server-owned. Ordinary unmanaged writes may omit both preconditions. Descriptor-managed hosted Agent Cards retain their stable identity and reject this operation; their holder can restore the current Control defaults through `delegated_access_update`. |
-| `remote_mcp_connectors_list` | GET | operations | List the current user's external MCP connectors and accepted/pending descriptor metadata without secret values. |
+| `remote_mcp_connectors_list` | GET | operations | List the current user's external MCP connectors and descriptor metadata without secret values. `describes_sign_in: true` advertises the read-only sign-in description for a new public address. |
 | `remote_mcp_connector_create` | POST | operations | Validate an endpoint, store an optional bearer/header credential server-side, discover tools, and create the first accepted connector revision. |
-| `remote_mcp_connector_start_oauth` | POST | operations | Discover an upstream MCP authorization server, select its advertised client-registration method, create a single-use PKCE transaction, and return the browser authorization URL. |
+| `remote_mcp_connector_start_oauth` | POST | operations | Discover upstream OAuth and return an authorization URL using a single-use PKCE transaction. With `describe_only`, return public sign-in and secret destinations and the configured callback URL without registering or saving a transaction. |
 | `remote_mcp_connector_refresh` | POST | operations | Rediscover tools under an optimistic connector revision and record descriptor drift without accepting it. |
 | `remote_mcp_connector_accept_descriptor` | POST | operations | Promote the pending discovered descriptor to the accepted revision. Newly accepted tools remain ungranted on caller cards. |
+| `remote_mcp_connector_rename` | POST | operations | Give one connector another name (`label`), its service one for all of the person's connectors to that address (`service_label`), or both. The sign-in, the tools and what was allowed stay. |
 | `remote_mcp_connector_set_enabled` | POST | operations | Enable or disable the connector under an optimistic revision precondition. |
 | `remote_mcp_connector_update_credential` | POST | operations | Replace the server-side upstream credential, rediscover, and record any resulting descriptor drift. |
-| `remote_mcp_connector_delete` | POST | operations | Commit a deleted connector revision and remove its upstream credential. |
+| `remote_mcp_connector_delete` | POST | operations | Commit a deleted connector revision and remove its upstream credential. `provider_access` says what its service answered when it was asked to end the access, for at most 10 seconds: `ended` or `not_confirmed`; missing when there was nothing to ask. |
 | `email_accounts_status` | GET | operations | Older iCloud account status route retained only for the older email integration surface. |
 | `email_connect_app_password` | POST | operations | Older iCloud app-password route retained only for the older email integration surface. |
 | `email_disconnect_account` | POST | operations | Older iCloud disconnect route retained only for the older email integration surface. |
@@ -148,12 +149,12 @@ All are authenticated (`PlatformAuth`) and visibility-gated by
 ### Membership authority
 
 Project-person Control Card administration asks the descriptor's named
-`membership` authority (W374):
+`membership` authority:
 
 ```yaml
 authorities:
   membership:
-    bundle_id: problem-board@1-0
+    bundle_id: project-host@1-0
     operation: project_membership_resolve
     administrative_roles: [owner, admin]
 ```
@@ -172,7 +173,7 @@ Pre-membership invitation binding uses a second descriptor-owned provider:
 ```yaml
 project_invitation_binding:
   provider:
-    bundle_id: problem-board@1-0
+    bundle_id: project-host@1-0
     operation: project_invitation_binding_resolve
 ```
 
@@ -265,11 +266,15 @@ providers such as Gmail and Slack:
 | --- | --- | --- | --- |
 | `delegated_to_kdcube_oauth_callback` | GET | public | `…/connection-hub@1-0/public/delegated_to_kdcube_oauth_callback` |
 | `remote_mcp_oauth_callback` | GET | public | `…/connection-hub@1-0/public/remote_mcp_oauth_callback` |
-| `remote_mcp_oauth_client_metadata` | GET | public | Client metadata document used as the URL-based OAuth client id when the authorization server advertises that method. |
+| `remote_mcp_oauth_client_metadata` | GET | public | Client metadata document; its own address is the URL-based OAuth client id. Used when the authorization server advertises that method and takes no dynamic registration. |
 
-It accepts `code`, `state`, `error` and completes the hub-owned flow, validating
-`state` with `connections.delegated_to_kdcube.oauth_state_secret`. The
-provider + connector app are read from the signed `state`.
+It accepts `code`, `state`, `error` and completes the hub-owned flow. The
+`state` is opaque: a random single-use reference signed with
+`connections.delegated_to_kdcube.oauth_state_secret`. The provider sees
+nothing of the connection in it. The callback verifies the signature and
+consumes the state from the state store once; the user, provider, connector
+app, claims, account and return target come from that stored record. A state
+that is not opaque is refused; a connect left half-way is started again.
 
 The remote-MCP callback consumes a random single-use state. Its durable
 pointer contains only a digest, owner, secret reference, and expiry. PKCE,
@@ -537,6 +542,25 @@ policy is configured next to the tool that needs the external account. A tool
 references the provider and connector app directly; it does not need an
 intermediate capability id.
 
+`mailbox_connect` requires Project Accounts mail to be enabled, the signed-in
+person's session and a CSRF token. When mail is off, the catalog lists Other mailbox
+as disabled so existing mailboxes still offer Disconnect. Send
+`email`, `host`, and `password` in the data envelope to connect an Other
+mailbox. To replace the password, send `account_id` and `password`. The Hub
+keeps the original address and server for that account.
+
+The Hub verifies IMAP login over TLS on port 993 before saving. The response
+includes the public account with provider `mailbox`, claim `email:read` and
+the server hostname in `workspace`. It never contains the password or raw
+server text. The existing disconnect operation removes the account. A project
+needs the account owner's separate approval before their agents can search
+and read its inbox. Search can combine filters with one UTF-8 search value.
+A rejected stored password pauses calls until the person replaces it.
+Temporary server sign-in refusals can be retried. Search results carry the server's INBOX generation when
+available. If it changes, search again before reading a message. The Hub
+connection catalog marks the provider as using its own connection operation
+so the generic account screen offers only disconnect for existing mailboxes.
+
 ```yaml
 connections:
   delegated_to_kdcube:
@@ -550,6 +574,16 @@ connections:
           demo:
             allowed_claims: [slack:post]
 ```
+
+An app that offers "Connect" for these providers needs no list of its own. For each provider the answer of
+`delegated_to_kdcube_catalog` says:
+
+- `label`: its name for people, and `position`: its place in the order of the settings.
+- `sign_in`: `window` (the provider's own page asks), `password` (Connection Hub's page takes one), `form` (typed in
+  the app itself) or empty (nobody can connect it).
+- at each claim, `first_sign_in: true`: asked for at a first account. Mark reading only. An app asks for nothing that
+  isn't marked; without a mark it can't offer the provider.
+- at each claim, `opens_mailbox: true`: it opens the person's mailbox. It is asked for from who connects a mailbox.
 
 Application bundle/tool config owns the tool boundary:
 
@@ -623,19 +657,6 @@ link to continue in **Delegated to KDCube**.
     "operation": "connection.get_token",
     "namespace": "connections",
     "payload": { "provider": "slack" }
-  }
-}
-```
-
-`connection_edge_upsert`:
-
-```json
-{
-  "data": {
-    "authority_id": "https://accounts.example.test",
-    "provider": "google",
-    "provider_subject": "user@example.com",
-    "label": "Google account"
   }
 }
 ```
@@ -882,6 +903,13 @@ Non-secret deploy props (see [../config/bundles.template.yaml](../config/bundles
 
 - `connections.oauth.public_base_url` — public base for the shared connection
   callback (empty → derived from request host).
+- `connections.delegated_to_kdcube.oauth.{public_base_url,callback_path}` — where
+  a provider such as Google returns. `public_base_url` is the host people are
+  signed in at. `callback_path` is an optional short path, such as
+  `/sites/connect/account`; the Hub's site serves it through
+  `ui.main_view.site.paths` (`account: delegated_to_kdcube_oauth_callback`).
+  Register the new address with every provider's app before you set it. A sign-in
+  that began with the full address still ends.
 - `connections.delegated_to_kdcube.providers.<provider>.connector_apps` —
   connector apps, MANY per provider. This is the place where per-user external
   accounts become connectable; with no enabled connector app the provider is

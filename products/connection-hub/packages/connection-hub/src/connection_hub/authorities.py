@@ -1,4 +1,4 @@
-"""Named authorities: who Connection Hub asks, configured by name (W374).
+"""Named authorities: who Connection Hub asks, configured by name.
 
 Connection Hub decides nothing about the scopes a host keeps (a host's projects,
 for example). For each question it asks a configured authority by name:

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""Admission-time proof of a Card owner's own delegable authority (W918 H1).
+"""Admission-time proof of a Card owner's own delegable authority.
 
 A project-linked agent Card is saved through the project's transaction, and
 the Hub's planner then has only the owner's subject, not the roles and
@@ -14,7 +14,7 @@ asked, inside one bounded transaction window. It never claims the owner still
 holds it later; the Hub has no live lookup of a person's authority.
 
 It is signed with ``connections.delegated_credentials.grantor_authority_secret``,
-a secret only the Hub holds (Problem Board relays the proof but cannot make
+a secret only the Hub holds (the project host relays the proof but cannot make
 one). Without that secret no proof is issued, and a save that would need one
 is refused ``card_grantor_inventory_unavailable``.
 """
@@ -28,7 +28,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Mapping
 
-# v2 (W941): every proof names the Card kind it attests (``target_kind``), and the verifier checks it, so a
+# v2: every proof names the Card kind it attests (``target_kind``), and the verifier checks it, so a
 # proof for one kind is never read as the other. A v1 proof (issued before v2, at most one TTL old) is refused.
 SCHEMA = "connection_hub.grantor_authority_proof.v2"
 AGENT_CARD = "agent_card"
@@ -60,7 +60,7 @@ def _unb64(text: str) -> bytes:
 
 # The fields of an agent-Card edit a proof covers: the whole edit as forwarded, the catalog pin included.
 EDIT_FIELDS = ("selection", "accepted_operations", "expected_catalog_version", "invocation_modes", "label")
-# W941: a project Control (P) edit also changes its access rule and its switches; its proof covers them all.
+# A project Control (P) edit also changes its access rule and its switches; its proof covers them all.
 PROJECT_CONTROL_EDIT_FIELDS = EDIT_FIELDS + ("composition_mode", "external_mcp_family", "a2a_family")
 _EDIT_FIELDS = {AGENT_CARD: EDIT_FIELDS, PROJECT_CONTROL: PROJECT_CONTROL_EDIT_FIELDS}
 
@@ -118,7 +118,7 @@ def issue_grantor_proof(*, secret: str, user: Mapping[str, Any], grantor_subject
 
     ``user`` is the Hub's authenticated session identity and ``grantor_subject`` the person attested, who must
     be that session's person: an agent Card's owner saving it (``agent_card``), or the person saving a
-    project Control (``project_control``, W941), who need not be the Control's storage owner. The proof
+    project Control (``project_control``), who need not be the Control's storage owner. The proof
     attests that person's own roles and permissions and grants nothing.
     """
     from connection_hub.authority_inventory import platform_identity_from_user

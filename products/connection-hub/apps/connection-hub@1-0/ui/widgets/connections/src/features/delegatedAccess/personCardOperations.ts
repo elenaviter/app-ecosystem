@@ -1,9 +1,9 @@
 /**
- * What a person's Control Card is offered (W360).
+ * What a person's Control Card is offered.
  *
  * A service marks an operation `person_card: false` in its catalog when it
  * decides that operation for a person by role alone, never by the person's
- * Card. For Problem Board those are the coordinator levers and the people and
+ * Card. For the project host those are the coordinator levers and the people and
  * project Control Card operations: ticking them on a person's Control Card
  * would change nothing, so a project person's or invitation's Control Card
  * does not offer them, in the editor or in the drift review (changed or newly
@@ -43,7 +43,7 @@ function namespaceForPersonCard(
   return { ...namespace, tools };
 }
 
-/** W667 (operator, 2026-10-09: "eveyrthing that is not controlled and cannot be controlled must be hidden!";
+/** "eveyrthing that is not controlled and cannot be controlled must be hidden!";
  *  managed ones: "not viisble."): when the application declares `person_card_operations`, a person's Card
  *  shows only those it decides; every other operation, managed ones included, is hidden. */
 function declaredPersonOperations(option: DelegatedAccessResourceOption): Set<string> | null {
@@ -52,21 +52,21 @@ function declaredPersonOperations(option: DelegatedAccessResourceOption): Set<st
 }
 
 /** An outer operation a person's Card does not decide: "managed" (shown ticked as the Card holds it,
- *  disabled, "Set by the application"; never changed by the editor or its Save). W739 (operator,
- *  2026-10-11: "we still show this (simply disabled)", "ie.. we must", "because for other permisisons that
+ *  disabled, "Set by the application"; never changed by the editor or its Save). The rule:
+ *  ("we still show this (simply disabled)", "ie.. we must", "because for other permisisons that
  *  also card does not decide we still show them"): it is SHOWN, never hidden. ``person_undecided`` marks it
  *  so Save keeps the grants it needs exactly as the Card holds them. */
 function managedUndecided<T extends { name: string }>(
   operation: T, members: Set<string> | null, agents: Set<string> | null = null,
 ): T & { managed: true; person_undecided: true; in_effect?: boolean; agent_only?: true } {
-  // W748 (operator, live 2026-10-11 17:46Z: "read is not ticked btw"): the tick shows whether the operation is
+  // The tick shows whether the operation is
   // IN EFFECT for the person, so a membership read every member holds is ticked whatever the Card holds.
   return { ...operation, managed: true, person_undecided: true,
     ...(members ? { in_effect: members.has(operation.name) } : {}),
     ...(agents?.has(operation.name) ? { agent_only: true as const } : {}) };
 }
 
-/** W775 (operator, 2026-10-13: "fold the agent-only tools under \"Agent-only tools (not for people)\" without
+/** "fold the agent-only tools under \"Agent-only tools (not for people)\" without
  *  the amber INACTIVE warning. << b) - yes"): the operations only an agent's own channel calls, as the
  *  application declares them (`person_agent_operations`); null when it declares none. Never a list kept here. */
 function agentOperations(option: DelegatedAccessResourceOption | undefined): Set<string> | null {
@@ -74,12 +74,12 @@ function agentOperations(option: DelegatedAccessResourceOption | undefined): Set
     ? new Set(option.person_agent_operations) : null;
 }
 
-/** W775: whether an outer operation of this catalog row is agent-only on a person's Card. */
+/** Whether an outer operation of this catalog row is agent-only on a person's Card. */
 export function agentOnlyOnPersonCard(option: DelegatedAccessResourceOption | undefined, operation: string): boolean {
   return agentOperations(option)?.has(operation) === true;
 }
 
-/** W775: a person's Card rows split for display: the agent-only ones fold away, the rest render as before. */
+/** A person's Card rows split for display: the agent-only ones fold away, the rest render as before. */
 export function splitAgentOnly<T extends { agent_only?: boolean }>(operations: T[]): { regular: T[]; agentOnly: T[] } {
   return {
     regular: operations.filter((operation) => operation.agent_only !== true),
@@ -87,7 +87,7 @@ export function splitAgentOnly<T extends { agent_only?: boolean }>(operations: T
   };
 }
 
-/** W748: the operations every member holds by membership, as the application declares them; null when it
+/** The operations every member holds by membership, as the application declares them; null when it
  *  declares none (an undecided row's tick then shows what the Card holds, as before). */
 function memberOperations(option: DelegatedAccessResourceOption): Set<string> | null {
   return Array.isArray(option.person_member_operations) && option.person_member_operations.length
@@ -100,8 +100,8 @@ function aliasOperation(name: string): string {
 }
 
 /** One catalog row as a person's Card is offered it. An outer operation the service decides for a person
- *  (`person_card: false`, W560) and, with a non-empty `person_card_operations` declaration (W667), every
- *  operation outside the declared set, is managed: shown disabled as "Set by the application" (W739),
+ *  (`person_card: false`) and, with a non-empty `person_card_operations` declaration, every
+ *  operation outside the declared set, is managed: shown disabled as "Set by the application",
  *  never hidden. Showing it never edits authority. */
 export function resourceForPersonCard(option: DelegatedAccessResourceOption): DelegatedAccessResourceOption {
   const declared = declaredPersonOperations(option);
@@ -117,7 +117,7 @@ export function resourceForPersonCard(option: DelegatedAccessResourceOption): De
   };
 }
 
-/** W667/W739: the held grants a held operation the person's Card does not decide needs; Save keeps them
+/** The held grants a held operation the person's Card does not decide needs; Save keeps them
  *  exactly as the Card holds them, so showing it disabled never removes authority. */
 export function hiddenHeldGrants(
   option: DelegatedAccessResourceOption | undefined,
@@ -131,12 +131,12 @@ export function hiddenHeldGrants(
   return heldGrants.filter((grant) => needed.has(grant));
 }
 
-/** The operations an editor shows: everything but the W667 hidden ones. */
+/** The operations an editor shows: everything but the hidden ones. */
 export function visibleOperations<T extends { hidden?: boolean }>(operations: T[] | undefined): T[] {
   return (operations || []).filter((operation) => operation.hidden !== true);
 }
 
-/** W739: a namespace as a person's Card SHOWS it: every tool and operation `namespaceForPersonCard` leaves
+/** A namespace as a person's Card SHOWS it: every tool and operation `namespaceForPersonCard` leaves
  *  out is kept and marked ``person_undecided`` (disabled, "Set by the application"). Display only: Save and
  *  the offered set keep reading the narrowed namespace, so what Save sends is unchanged. */
 function namespaceShownOnPersonCard(
@@ -159,7 +159,7 @@ function namespaceShownOnPersonCard(
   return { ...namespace, tools };
 }
 
-/** W739: the named services of one catalog row as a person's Card shows them (C, or a declared My Card),
+/** The named services of one catalog row as a person's Card shows them (C, or a declared My Card),
  *  the ones it does not decide included and marked; display only. */
 export function namedServicesShownOnPersonCard(catalogRow: DelegatedAccessResourceOption): DelegatedAccessResourceOption {
   return catalogRow.named_services
@@ -168,7 +168,7 @@ export function namedServicesShownOnPersonCard(catalogRow: DelegatedAccessResour
     : catalogRow;
 }
 
-/** A My Card narrows its named services only with a declaration (W667); without one they are shown as before. */
+/** A My Card narrows its named services only with a declaration; without one they are shown as before. */
 export function namedServicesShownOnPersonMyCard(catalogRow: DelegatedAccessResourceOption): DelegatedAccessResourceOption {
   return declaredPersonOperations(catalogRow) ? namedServicesShownOnPersonCard(catalogRow) : catalogRow;
 }
@@ -177,8 +177,8 @@ export function resourcesForPersonCard(options: DelegatedAccessResourceOption[])
   return options.map(resourceForPersonCard);
 }
 
-/** A person's own My Card shows what it does not decide as managed and disabled (W739). With a declaration
- *  (W667) it is treated exactly as the person's Control Card. Without one (W560) only the outer
+/** A person's own My Card shows what it does not decide as managed and disabled. With a declaration
+ *   it is treated exactly as the person's Control Card. Without one  only the outer
  *  `person_card: false` operations are managed; every other operation and the named services are as before. */
 export function resourcesForPersonMyCard(options: DelegatedAccessResourceOption[]): DelegatedAccessResourceOption[] {
   return options.map((option) => {
@@ -218,7 +218,7 @@ export function notOfferedNamedOnPersonCard(catalogRow: DelegatedAccessResourceO
 /**
  * A resource's descriptor review as a person's Control Card shows it.
  *
- * Operator, 2026-09-27: after the board's catalog changed, a person's Card
+ * After the board's catalog changed, a person's Card
  * listed `project.people.invite` and `set_role` as "changed, suspended until
  * you accept", although both are marked role-only. Such an operation gives the
  * person nothing whether accepted or not, so the review lists it neither as

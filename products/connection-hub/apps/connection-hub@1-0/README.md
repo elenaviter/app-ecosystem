@@ -211,7 +211,8 @@ provider            connector app                    user account
 
 The OAuth callback is a single hub-level route shared by all providers/apps:
 `…/connection-hub@1-0/public/delegated_to_kdcube_oauth_callback`, signed by
-`connections.delegated_to_kdcube.oauth_state_secret`.
+`connections.delegated_to_kdcube.oauth_state_secret`. A deployment can give it a
+short address: see `callback_path` in [the interface](interface/README.md#config-keys-that-control-these-surfaces).
 
 ## Email integration
 
@@ -231,7 +232,7 @@ not connected the requested provider/account.
 A person's own switch, at the bottom of their GitHub section on their card, for showing the UI in a video or to someone else. While it is on:
 
 - **Stand-ins on screen:** every email, GitHub account and repository name shown in Connection Hub is replaced by a stand-in, such as `person-2ac6c7@example.com`, `acct-ee6faa` or `acct-ee6faa/repo-dd003b`.
-  - The same real value always gives the same stand-in, in this app, on the Project Board and after a reload.
+  - The same real value always gives the same stand-in, in this app, in another app that shows it, and after a reload.
 - **Only the screen changes.** Editable fields show the stand-in read-only, and nothing is saved.
 - **Turning it off** restores the screen exactly as it was.
 - **A field's value** is a property that React writes on every update, without a mutation record. So while the switch is on, a frame loop reads the fields again before each paint, and the real value is never painted.

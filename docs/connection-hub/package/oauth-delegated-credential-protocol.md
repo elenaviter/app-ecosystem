@@ -76,7 +76,7 @@ and cannot contain control characters or secret-bearing fields.
 The Card label names the client, the connected door and the reported agent
 identity, each once. A client reporting the full KDCube worker shape
 (`kdcube_worker_id`, `kdcube_worker_alias`, `kdcube_agent_provider` and
-`kdcube_agent_session_id`, as every Project Board worker does) is named
+`kdcube_agent_session_id`, as an application's own worker does) is named
 `<client product> · <door> · <provider>:<alias>:<session>`, where the product
 is the first segment of its `client_name`, so a first connection and a
 reconnect give the same name. Any other client keeps its `client_name` and
@@ -268,13 +268,6 @@ one atomic consumer receives the approved authority
   | the common issuer mints the normal Card-bound token set
 ```
 
-Before the person has the link, a sign-in only finds the server, registers its
-client and asks for the link. When a gateway answers one of these with 429, 502,
-503 or 504, the CLI asks again, after the time the answer names or after 2 to 10
-seconds, for at most a minute over all of them, and says that it waits. After that
-it ends with `oauth_server_away`: nothing was changed, and the same command can be
-run again.
-
 The CLI waits for the advertised interval and applies RFC 8628 `slow_down`
 increments. When the server gives no answer of its own (the connection fails, or a
 gateway answers 502, 503 or 504 while it restarts), the CLI keeps asking, at most
@@ -317,7 +310,7 @@ both paths.
 The card editor is the OAuth decision screen. For a device login it labels the
 request, and its first lines say to approve only what the person started, or
 asked their agents to, and show the public user code, to compare with the code
-where the request was started if it is shown there. A computer joining a board
+where the request was started if it is shown there. A computer joining a project app
 as its person's own gets a short page with the same lines. **Save card and
 connect** (**Approve** on the short page) creates an authorization code for the
 PKCE flow or approves the bound device request; **Cancel** (**Deny** for a
@@ -703,9 +696,10 @@ Rules:
 - Pre-registered and DCR native-client redirect matching follows RFC 8252:
   loopback redirects (`localhost`,
   `127.0.0.1`, `::1`) match on **any port**, because a native client binds a
-  dynamic local port for its callback — but scheme, host, and path must match
-  an allowlisted entry exactly. All non-loopback redirects must match exactly,
-  including the port. Implementation: `redirect_uri_allowed()` in
+  dynamic local port for its callback. The port is the only permitted
+  difference: scheme, host, path, and query match an allowlisted entry byte for
+  byte, and a callback carrying userinfo, a fragment, or a malformed port is
+  refused. All non-loopback redirects must match exactly, including the port. Implementation: `redirect_uri_allowed()` in
   `products/connection-hub/packages/connection-hub/src/connection_hub/delegated_credentials/oauth/clients.py`.
 - CIMD callback matching honours what the document states. A published entry
   that **names a port** must be matched exactly, including that port — the
@@ -1263,17 +1257,13 @@ connections:
 `resource: "*"` is deliberately special: its grants are platform roles. Every
 catalog row, this one included, is offered to a person who may delegate at
 least one of its grants, with only those grants, and stays closed when none is
-theirs (the operator, 2026-09-26: "that must be for all, with the choice of
-roles from those that are available for that account"; 2026-09-28, W379: "it
-must show all the resources that are allowed to be shown according to the role
-of logged in user"). The deployed row therefore carries no `admin_only` mark;
-a row that still declares it is also offered to a platform admin, who sees the
+theirs. The deployed row carries no `admin_only` mark.
+A row that still declares it is also offered to a platform admin, who sees the
 "admin" mark. The person is the signed-in one on every Card screen: their own
 Cards, and the project routes that read a Card under its owner (a project's
 Control Card, a person's Card in a project, an agent's Card through its
 project) add that person's own role grants and platform-admin fact to the
-project host's answer (W379; before it, those routes read the Card with no
-roles and the row was closed there, a regression of W155). A save that names a grant beyond the approver is refused
+project host's answer. A save that names a grant beyond the approver is refused
 (`delegated_access_grants_not_delegable`), so a Card never exceeds what its
 approver holds. With only the `super-admin` grant, as above, a non-admin
 therefore does not see it. On the admin REST entrance, the request-auth

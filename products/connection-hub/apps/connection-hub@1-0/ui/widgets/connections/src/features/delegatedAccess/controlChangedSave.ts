@@ -2,7 +2,7 @@
  *  The server pins a Card to the live Control on Save, so this code reaches the
  *  editor only when the Control changed again between the read and the commit. The
  *  editor retries once and, if that is refused too, says so in plain words: never
- *  the code (W240). */
+ *  the code. */
 export const CONTROL_REVISION_CONFLICT = 'agent_capability_control_revision_conflict';
 
 export const CONTROL_CHANGED_MESSAGE =

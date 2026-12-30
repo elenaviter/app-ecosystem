@@ -13,7 +13,7 @@ import (
 	"testing"
 )
 
-// The profile operations pb calls, replayed against
+// The profile operations the client calls, replayed against
 // testdata/profile_operations.json (conformance/profile_fixtures.py): the same
 // state before, the same outcome, the same requests to the authorization
 // server, and the same state after, byte for byte.

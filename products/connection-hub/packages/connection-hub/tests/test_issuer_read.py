@@ -1,4 +1,4 @@
-"""Author read-contract tests; not mounted authentication or PB nonce proof."""
+"""Author read-contract tests; not mounted authentication or the project host nonce proof."""
 import asyncio
 import copy
 import dataclasses
@@ -81,7 +81,7 @@ def test_read_write_proofs_are_not_interchangeable_and_each_call_has_fresh_nonce
         forged = copy.deepcopy(body)
         forged[field] = {} if field != "phase" else "validate"
         assert not verify(forged).allowed
-    # Authentication is NOT consumption: PB's durable shared nonce claim is
+    # Authentication is NOT consumption: the project host's durable shared nonce claim is
     # separately required. No misleading process-local replay cache here.
     assert verify(body).allowed and verify(body).allowed
 

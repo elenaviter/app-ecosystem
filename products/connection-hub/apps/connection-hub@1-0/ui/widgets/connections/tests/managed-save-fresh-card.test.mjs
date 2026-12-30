@@ -1,4 +1,4 @@
-// W661 save #2 (operator, 10 Oct: "i wont follow workaround, i want the fix"): after a managed person-Control
+// "i wont follow workaround, i want the fix"): after a managed person-Control
 // save the server answers with the Card as it is now ("access"), so the open editor's next save starts from the
 // saved revision and properties. Before the fix the managed answer carried no Card and the editor stayed on v12.
 import assert from 'node:assert/strict'
@@ -55,7 +55,7 @@ test('a refused managed save that carries the current Card refreshes the record 
     .card_revision, 13)
 })
 
-// Live 10 Oct 22:49Z: a Save from a fresh reload was refused in the server's properties pre-check. A managed
+// Seen live: a Save from a fresh reload was refused in the server's properties pre-check. A managed
 // person-Control Save carries the selection only; properties travel only when the person changed one.
 const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
 const v13Live = { // the live v13 Card's properties, as read (identifiers synthetic)

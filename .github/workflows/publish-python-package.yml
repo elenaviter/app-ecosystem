@@ -15,7 +15,7 @@ on:
           - harness-foundation
           - capabilities-foundation
           - economics-foundation
-          # The packages the Project Board client depends on, one after
+          # Publish the client dependencies one after
           # another in dependency order; a failure stops the rest. The client
           # itself is released from its own repository.
           - pb-set
@@ -34,7 +34,7 @@ jobs:
     permissions:
       contents: read
       id-token: write
-    # One package, or the pb set in dependency order. max-parallel 1 runs the
+    # Publish one package or the client dependencies in order. max-parallel 1 runs the
     # set one package at a time in the listed order, and fail-fast cancels the
     # rest when one fails, so a foundation failure never leaves connection-hub
     # published against it (the partial 2026.09.26.2205 set).
@@ -145,7 +145,7 @@ jobs:
           # A package of the set depends on the others at this exact version.
           # The previous job published them; PyPI serves a new version on every
           # edge some minutes after upload. The file being downloadable is not
-          # enough (run 42207266620, W1016): wait until the install the next
+          # enough. Wait until the install in the next
           # step runs resolves, several times in a row.
           tested=""
           if [ "$PACKAGE_NAME" = "connection-hub" ] || [ "$PACKAGE_NAME" = "connection-hub-cli" ]; then

@@ -1,4 +1,4 @@
-"""P0, 10 Oct 2026: the Hub's bundle load runs the legacy project binding repair, and never fails on it."""
+"""The Hub's bundle load runs the legacy project binding repair, and never fails on it."""
 import ast
 import inspect
 from pathlib import Path
@@ -30,7 +30,7 @@ async def test_the_repair_gets_the_hub_service_and_a_card_store_at_the_bundle_st
     monkeypatch.setattr(m, "_automation_access_service", automation_access_service)
     monkeypatch.setattr(m, "_lifecycle_lock_scope", lambda entrypoint: "")
     monkeypatch.setattr(repair_module, "repair_legacy_project_bindings", repair)
-    monkeypatch.setenv("GATEWAY_COMPONENT", "proc")  # W661 K1: Cards are written only in chat-proc
+    monkeypatch.setenv("GATEWAY_COMPONENT", "proc")  # Cards are written only in chat-proc
     entry = SimpleNamespace(bundle_storage_root=lambda: tmp_path)
     assert await m._repair_legacy_project_bindings(entry) == {"c_bound": 7}
     ((host, store),) = calls
@@ -41,7 +41,7 @@ async def test_the_repair_gets_the_hub_service_and_a_card_store_at_the_bundle_st
 @pytest.mark.asyncio
 @pytest.mark.parametrize("role", ["ingress", None, "openapi"])
 async def test_the_repair_is_skipped_outside_chat_proc(monkeypatch, tmp_path, role):
-    """W661 K1 (EMain 18:40Z): chat-ingress loads this bundle for request_authenticate; it never repairs Cards."""
+    """Chat-ingress loads this bundle for request_authenticate; it never repairs Cards."""
     m = module()
     calls = []
 
@@ -61,7 +61,7 @@ async def test_the_repair_is_skipped_outside_chat_proc(monkeypatch, tmp_path, ro
 
 @pytest.mark.asyncio
 async def test_the_hub_card_persistence_takes_the_proc_only_container_local_lock(monkeypatch, tmp_path):
-    """W661 K1: the Card persistence the Hub builds refuses a Card lock outside proc, and takes it on a local
+    """The Card persistence the Hub builds refuses a Card lock outside proc, and takes it on a local
     file under the configured root inside proc."""
     m = module()
     root = tmp_path / "local-locks"

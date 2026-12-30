@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W603: an original OAuth issuance's plan and credential reservations (PostgreSQL).
+"""An original OAuth issuance's plan and credential reservations (PostgreSQL).
 
 An authorization-code exchange mints its credentials before the Card decision
 that grants them commits. They are therefore RESERVED here, bound to that
@@ -609,7 +609,7 @@ class IssuanceReservationStore:
         """Record a planning attempt unless one exists; the FIRST writer's clock wins and is returned, so
         concurrent planners build the same candidate and name the same version file (no lock is held).
         None when the row is already gone again: a concurrent planner stored its plan and deleted the attempt
-        between the two statements (Infra, r10 HOLD); the caller replays that stored plan."""
+        between the two statements; the caller replays that stored plan."""
         async with self._pool.acquire() as connection:
             await connection.execute(
                 f"""INSERT INTO {self.schema}.{TABLE_ISSUANCE_PLAN_ATTEMPTS}
@@ -661,7 +661,7 @@ class IssuanceReservationStore:
                     WHERE tenant = $1 AND project = $2 AND decision_request_id = $3 AND planned_at = $4""",
                 self.tenant, self.project, decision_request_id, int(planned_at))
 
-    # W704: the bounded cleanup's reads and conditional claims. Each read is LIMITed and index-ordered by deadline;
+    # The bounded cleanup's reads and conditional claims. Each read is LIMITed and index-ordered by deadline;
     # each claim is ONE conditional statement, so a row that changed since it was read is never claimed.
     async def expired_plan_attempts(self, *, limit: int) -> list[dict[str, Any]]:
         async with self._pool.acquire() as connection:

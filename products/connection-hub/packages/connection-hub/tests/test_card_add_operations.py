@@ -1,4 +1,4 @@
-"""Add operations to a Card, keeping everything else (W371).
+"""Add operations to a Card, keeping everything else.
 
 Operator ruling, 2026-09-28: "Use GitHub" is on for every agent that works on
 a project, including one added to a project, and the person can still untick

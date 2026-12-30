@@ -13,18 +13,22 @@ import json
 import pathlib
 import re
 import time
+import traceback
 import uuid
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any, AsyncIterator, Awaitable, Callable, Dict, Mapping, Optional
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 
 from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.federated_tokens.data_bus import issue_federated_data_bus_token
 from kdcube_ai_app.apps.chat.emitters import ChatRelayCommunicator
+from kdcube_ai_app.apps.chat.sdk.integrations import file_staging
 from kdcube_ai_app.apps.chat.sdk.integrations.connections import settings as connections_settings
+from kdcube_ai_app.apps.middleware.token_extract import extract_auth_tokens_from_query_params
 from kdcube_ai_app.apps.chat.sdk.integrations.email import settings as email_settings
 from kdcube_ai_app.apps.chat.sdk.integrations.telegram import (
     extract_telegram_init_data_from_request,
@@ -49,7 +53,8 @@ from kdcube_ai_app.apps.chat.sdk.solutions.named_services_providers import (
     NamedServiceRegistry,
     dispatch_named_service_api_request,
 )
-from kdcube_ai_app.infra.plugin.bundle_loader import api, bundle_entrypoint, bundle_id, cron, mcp, ui_widget
+from kdcube_ai_app.infra.plugin.bundle_loader import api as platform_api
+from kdcube_ai_app.infra.plugin.bundle_loader import bundle_entrypoint, bundle_id, cron, mcp, start_bundle_background_task, ui_widget
 from kdcube_ai_app.infra.namespaces import ns_key
 from kdcube_ai_app.infra.redis.one_time_state import (
     OneTimeStateUnavailable,
@@ -168,14 +173,17 @@ from connection_hub.delegated_credentials.catalog.store import (
     BundleStorageDelegatedCatalogStore,
 )
 from connection_hub.remote_mcp import (
+    AUTH_OAUTH,
     EXTERNAL_MCP_GRANT,
     RemoteMCPConnectorConflict,
     RemoteMCPConnectorNotFound,
+    RemoteMCPCredential,
     RemoteMCPEndpointDenied,
     RemoteMCPOAuthStateError,
     RemoteMCPRecordError,
     remote_mcp_resource_rows,
 )
+from connection_hub.remote_mcp.address import holds_a_key, host_of
 from connection_hub.invocation_policy import (
     POLICY_ALWAYS,
     POLICY_CHANGE_COMMITTED,
@@ -203,10 +211,15 @@ from connection_hub.delegated_to_kdcube.public_base import (
 )
 from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.remote_mcp import (
     KDCubeRemoteMCPSecretStore,
+    KDCubeRemoteMCPTransport,
     RemoteMCPOAuthFlowError,
     build_remote_mcp_connector_service,
     build_remote_mcp_oauth_service,
     remote_mcp_endpoint_policy,
+)
+from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.remote_mcp.sign_in_addresses import (
+    origin_of as sign_in_origin,
+    own_hosts_of,
 )
 from app_foundation.a2a import A2AClient, A2AClientError
 from app_foundation.net import OutboundEndpointDenied, OutboundEndpointPolicy
@@ -227,14 +240,17 @@ from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.invocation_policy i
 )
 from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_to_kdcube import (
     RedisOAuthStateStore,
+    DelegatedToKdcubeClient,
     DelegatedToKdcubeStore,
     operations_for_user,
-    peek_state_payload,
     delegated_to_kdcube_config,
     state_digest,
 )
 import connection_hub.delegated_to_kdcube.providers  # noqa: F401
-from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore, sign_state
+from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore, consume_oauth_state, peek_state_payload
+from connection_hub.remote_mcp.oauth_state import BundleStorageRemoteMCPOAuthStateStore
+from connection_hub.connect_return import ConnectReturnRefused, require_person_who_started
+from connection_hub.delegated_to_kdcube.operations import NothingGranted
 from connection_hub.one_time_state import OneTimeStateError
 from connection_hub.delegated_to_kdcube.refresh_lock import RedisRefreshLock
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
@@ -268,6 +284,7 @@ from kdcube_ai_app.infra.redis.client import get_async_redis_client
 from .surfaces.card_bearer import authenticate_card_bearer, card_bearer, forget_card_bearer
 from .surfaces.delegated_admission import (
     AdmissionHostContext,
+    claim_admission_nonce,
     handle_delegated_admission,
 )
 from .surfaces.remote_mcp import build_remote_mcp_proxy_app
@@ -275,12 +292,50 @@ from .surfaces.delegated_gateway import (
     build_delegated_mcp_gateway_app,
     describe_delegated_gateway_access,
 )
-from .surfaces.delegated_gateway_host import build_hosted_gateway_binding
+from .surfaces.delegated_gateway_host import build_hosted_gateway_binding, managed_surface_locator, why_left_to_the_project
 from .services.durable_authority import ConnectionHubDurableAuthority
 from .services.agent_launch_consent import (
     ROTATE_SHARED, OwnerCardsUnavailable, agent_launch_consent, agent_launch_permission, agent_launch_pool, card_succession_store,
     launch_consent_store, launch_profile_change, launch_profile_within,
 )
+from .services import application_rights, other_mailbox, person_press, project_account_tools, project_accounts, project_servers, remote_mcp_names
+from .services.connector_rights_changes import ConnectorRightsChanges
+from .services.platform_servers import (
+    PlatformServers, ServersSay, account_of, allowed as allowed_by_project, allowed_files as files_by_project,
+    doors as decided_servers, shown_or_none,
+)
+from .services.project_account_documents import GoogleDocumentTool
+from .services.project_account_mail import MailMessageReferences, ReadMailTool, SearchMailTool
+from .services.project_account_loan import END_ACCOUNT
+from .services import each_time
+from .services.each_time import for_page
+from .services.file_scan import Scanner
+from .services.staged_files import StagedFiles, of_row as staged_of_row
+from .services.old_yeses import OldYeses
+from .services.project_account_use import ProjectAccountRefused, project_of, switched_on
+from .services.ended_access import says_when_an_access_did_not_end
+from .services.outside_limits import LimitReached, Numbers as OutsideNumbers, OutsideLimits, WithinA2ALimits, WithinLimits
+from .services.hour_reached import HourReached
+from .services.project_account_limit import AccountHourlyLimit
+from .services.mail_question import READS_AN_HOUR
+from .services.post_question import WRONG_NAMES_AN_HOUR
+from .services.project_mail_recipients import PostgresMailRecipients
+from .services.waiting_calls import PostgresWaitingCalls, WaitingCallsForPeople, channel_of
+from .services.files_beside import FilesBeside
+from .services.upload_act_execution import OwnerUpload
+from .services.upload_act_files import FETCH as UPLOAD_ACT_FETCH, STAGE as UPLOAD_ACT_STAGE, UploadFiles
+from .services.upload_act_store import PostgresUploadActs
+from .services.project_server_loan import PostgresProjectServerLoans, incarnation_of
+from .services.lent_apps import UNKNOWN as APP_UNKNOWN, LentAppRefused, LentApps, LentSecrets, NothingKept, PostgresLentApps, kept_return
+from .services.own_app_return import ReturnKept
+from .services.noted_services import NotedService
+from .services import server_traffic
+from .services.project_server_tools import ProjectServerTools
+from .services.platform_loans import (
+    LOAN_CLIENT_PREFIX, TOOLS_OF, LenderMayNot, LoanCards, PlatformConnector, PlatformLoans, client_of, is_platform, without_loan_cards,
+)
+from .services.project_yes import ProjectYes
+from .services.project_server_use import ProjectServerDoor, ServerRule, ServiceNames, address_for_others, refused_there
 from .services.issuer_authorities import (
     issuer_registry_from_connections, issuer_read_registry_from_connections,
     issuer_snapshot_registry_from_connections,
@@ -288,8 +343,10 @@ from .services.issuer_authorities import (
 from .services.project_invitation_binding import (
     descriptor_project_invitation_binding_resolver,
 )
+from connection_hub.authorities import AuthorityConfigError
 from .services.project_membership import (
     descriptor_agent_card_port,
+    credential_release_authority,
     descriptor_github_authorizer,
     descriptor_control_card_port,
     descriptor_project_authorization_port,
@@ -315,6 +372,21 @@ AGENT_GRANT_DEFAULT_TTL_SECONDS = 7 * 24 * 3600
 # POST adapters are explicit exemptions; bearer/internal callers are unaffected.
 CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "action_confirmation_decide",
+    "project_account_loan_open",
+    "project_account_loan_lower",
+    "project_account_loan_end",
+    "project_account_question_answer",
+    "project_account_switch_choose",
+    "project_server_loan_open",
+    "project_server_loan_lower",
+    "project_server_loan_describe",
+    "project_server_project_yes",
+    "project_server_loan_write_to",
+    "project_server_loan_end",
+    "project_server_app_lend",
+    "project_server_app_end",
+    "project_server_question_answer",
+    "waiting_call_answer",
     "authenticators_remove",
     "authenticators_upsert",
     "authority_provider_set",
@@ -322,7 +394,6 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "connection_edge_challenge_claim",
     "connection_edge_challenge_create",
     "connection_edge_remove",
-    "connection_edge_upsert",
     "connections_disconnect",
     "connections_start_oauth",
     "dcr_allowlist_set",
@@ -374,6 +445,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "delegated_access_add_operations",
     "delegated_agent_grant_create",
     "delegated_to_kdcube_connect_credential",
+    "mailbox_connect",
     "delegated_to_kdcube_disconnect",
     "delegated_to_kdcube_start_oauth",
     "email_connect_app_password",
@@ -383,6 +455,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "remote_mcp_connector_create",
     "remote_mcp_connector_delete",
     "remote_mcp_connector_refresh",
+    "remote_mcp_connector_rename",
     "remote_mcp_connector_set_enabled",
     "remote_mcp_connector_start_oauth",
     "remote_mcp_connector_update_credential",
@@ -399,13 +472,31 @@ CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
     "action_confirmation_poll",
     # Read-only: the named person reads what they are asked to confirm.
     "action_confirmation_read",
+    # Read-only: the project's accounts for its owners and admins, and a person's own.
+    "project_account_loans_read",
+    "project_account_loans_mine",
+    "project_account_loan_uses",
+    "project_account_question_read",
+    "project_server_loans_read",
+    "project_server_loans_shared",
+    "project_server_loans_mine",
+    "project_server_loans_before",
+    "project_server_loan_uses",
+    "project_server_question_read",
+    # Read-only: what waits for a person's own yes, and whether a call is the one that was asked about.
+    "waiting_calls_list",
+    "waiting_call_file",
+    "waiting_call_look",
+    "project_account_switch_read",
+    # Restricted to the configured services on this server.
+    "project_account_use",
     # Read-only, for the configured project host.
     "project_owner_github_link_state",
     # Restricted to the authenticated project host.
     "project_agent_launch_authorize",
     "project_agent_launch_pool",
     "project_agent_launch_approve",
-    # W319: read-only, asked by the project host under the person's session.
+    # Read-only, asked by the project host under the person's session.
     "agent_card_shared_with_me",
     "agent_capabilities",
     "agent_selection_update",
@@ -416,24 +507,26 @@ CSRF_EXEMPT_POST_OPERATION_ALIASES = frozenset({
     "delegated_to_kdcube_resolve",
     "economic_usage",
     "identity_family_resolve",
-    # W609: server-to-server, admission-proof-gated, read-only; no browser form.
+    # Server-to-server, admission-proof-gated, read-only; no browser form.
     "identity_provider_subject_resolve",
     "project_operation_authorize_for_person",
     "identity_resolve",
     "opex",
     "project_operation_authorize",
     "project_operations_authorize",
-    # W502 join: read-only, asked by the project host under the invitee's session.
+    # Read-only, asked by the project host under the invitee's session.
     "project_invitation_pending_revision",
     "react_context_preview",
 })
 # These public POSTs use their own protocol authentication/anti-forgery contract
 # or are read-only resolvers. They never inherit browser-operation CSRF.
 CSRF_EXEMPT_PUBLIC_POST_ALIASES = frozenset({
+    # A signed write grant and a single-use slot authorize staging from the relay.
+    UPLOAD_ACT_STAGE,
     "authority_provider_entrypoint_resolve",
-    # W502: authenticated only by the peer's admission proof and single-use
+    # Authenticated only by the peer's admission proof and single-use
     # nonce; the browser session is discarded (``del request``) and never
-    # establishes authority (test_w502_peer_endpoints_ignore_the_browser_session).
+    # establishes authority.
     "card_census_read",
     "card_candidate_set_register",
     "card_candidate_set_read_prepared",
@@ -453,6 +546,16 @@ CSRF_EXEMPT_PUBLIC_POST_ALIASES = frozenset({
 })
 
 
+api = person_press.guarded(platform_api, project_host=lambda app: _project_host_bundle_id(app))
+
+
+def _project_host_bundle_id(app: Any) -> str:
+    """The application this deployment names as the owner of its projects; empty when none is named."""
+    from .services.project_membership import project_membership_config
+
+    return str(project_membership_config(app).provider_bundle_id or "").strip()
+
+
 def _api_visibility(alias: str) -> Dict[str, str]:
     return {
         "user_types_config": f"surfaces.as_provider.api.operations.{alias}.visibility.user_types",
@@ -467,10 +570,19 @@ def _widget_visibility(alias: str) -> Dict[str, str]:
     }
 
 
-# The platform makes a peer call to these operations as the calling app, never with the surrounding Card, which the
-# change itself may have reserved. A platform older than the argument keeps checking that Card: the app still loads.
+# The platform makes these calls as the peer application. Card-transaction calls may run while the original Card is
+# reserved, and rights notices run after the lending application commits its change. Older platforms keep the Card check.
 _PROVED_BY_THE_PEERS_SIGNATURE = (
-    {"caller_proof": "service"} if "caller_proof" in inspect.signature(api).parameters else {}
+    {"caller_proof": "service"} if "caller_proof" in inspect.signature(platform_api).parameters else {}
+)
+
+# Keep the operation off direct HTTP and MCP even though the in-process SDK uses the public route name.
+# A runtime without both peer gates does not register it.
+_APPLICATION_RIGHTS_PEER = (
+    api(method="POST", alias=application_rights.OPERATION, route="public", caller_proof="service",
+        peer_callers_config=application_rights.PEER_CALLERS_CONFIG)
+    if _PROVED_BY_THE_PEERS_SIGNATURE and "peer_callers_config" in inspect.signature(platform_api).parameters
+    else lambda handler: handler
 )
 
 
@@ -534,13 +646,13 @@ def _control_card_changes(payload: Mapping[str, Any]) -> Dict[str, Any]:
             if "accepted_operations" in payload
             else None
         ),
-        # W918: the project's External MCP switch; the Control-Card writer refuses it on any other Card.
+        # The project's External MCP switch; the Control-Card writer refuses it on any other Card.
         "external_mcp_family": (
             str(payload.get("external_mcp_family") or "").strip()
             if "external_mcp_family" in payload
             else None
         ),
-        # W937: the project's A2A switch, the same rule.
+        # The project's A2A switch, the same rule.
         "a2a_family": (
             str(payload.get("a2a_family") or "").strip()
             if "a2a_family" in payload
@@ -550,7 +662,7 @@ def _control_card_changes(payload: Mapping[str, Any]) -> Dict[str, Any]:
 
 
 def _profile_resource_scope(payload: Mapping[str, Any]) -> list[str] | None:
-    """The optional ``resources`` scope of a profile apply (W420): declared
+    """The optional ``resources`` scope of a profile apply: declared
     selectors whose Card resources take the profile. Absent means unscoped."""
 
     if "resources" not in payload or payload.get("resources") is None:
@@ -800,7 +912,7 @@ def _contains_authenticator_secret_value(payload: Mapping[str, Any]) -> bool:
 
 
 def _account_lock(entrypoint: Any) -> Any:
-    """W578: the shared lock of one connected-account record, across every process and host (Redis).
+    """The shared lock of one connected-account record, across every process and host (Redis).
 
     The same key prefix as the SDK client's (``account_lock_prefix``), so the
     Hub app and every bundle writing account records serialize on one key per
@@ -814,8 +926,45 @@ def _account_lock(entrypoint: Any) -> Any:
     return RedisAccountLock(redis, prefix=account_lock_prefix(tenant, project))
 
 
+def _own_server_address(entrypoint: Any, resource: str) -> str:
+    """Where an app's own MCP server of this deployment is reached, "" for an entry that isn't one."""
+    base = public_base_url_from_hub_props(getattr(entrypoint, "bundle_props", None) or {})
+    locator = managed_surface_locator(resource)
+    if not base or locator is None or "*" in locator.bundle_id:
+        return ""
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return (f"{base.rstrip('/')}/api/integrations/bundles/{quote(tenant, safe='')}/{quote(project, safe='')}/"
+            f"{locator.bundle_id}/{locator.route}/mcp/{locator.endpoint_alias}")
+
+
+async def _own_server_says(resource: str) -> Any:
+    """What a server of this deployment says of its tools: asked inside this process, in nobody's name, and only while a
+    request runs. No address of the server, no Card and no person's access is used for it. It gives no right."""
+    from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import call_bundle_tool_list
+
+    locator = managed_surface_locator(resource)
+    if locator is None or "*" in locator.bundle_id:
+        raise ValueError("no_server_of_this_deployment")
+    return await call_bundle_tool_list(
+        bundle_id=locator.bundle_id, endpoint_alias=locator.endpoint_alias, route=locator.route)
+
+
+async def _platform_servers(entrypoint: Any, say: ServersSay | None = None) -> PlatformServers:
+    """This deployment's own servers a project may allow. Whoever needs them in more than one place of a request hands
+    ``say`` on, so that each server is asked once in it."""
+
+    async def accounts(owner: str) -> Any:
+        return await _delegated_to_kdcube_store(entrypoint, owner).list_accounts()
+
+    connections = _connections_config(entrypoint)
+    return PlatformServers(connections=connections, accounts=accounts,   # nothing marked: not even the secret is asked
+                           say=say or ServersSay(_own_server_says), any_mailbox=_other_mailbox_enabled(entrypoint),
+                           secret=await _delegated_to_kdcube_oauth_state_secret(entrypoint) if decided_servers(connections) else "",
+                           address=lambda resource: _own_server_address(entrypoint, resource))
+
+
 def _delegated_to_kdcube_store(entrypoint: Any, user_id: str) -> Any:
-    """A connected-account store for one user, bound to the shared account lock (W578)."""
+    """A connected-account store for one user, bound to the shared account lock."""
     store = DelegatedToKdcubeStore(user_id=user_id, bundle_id=BUNDLE_ID)
     lock = _account_lock(entrypoint)
     if lock is not None and callable(getattr(store, "bind_account_lock", None)):
@@ -1080,7 +1229,7 @@ def _lifecycle_lock_scope(entrypoint: Any) -> str:
     return scope if scope in ("same-host-flock", "shared-flock-verified") else ""
 
 
-# W661 option P (operator 21:50Z "R now, with P"): the PostgreSQL pointer/marker rows of each activated scope,
+# The PostgreSQL pointer/marker rows of each activated scope,
 # by its Card storage root (one root per tenant/project). Filled at bundle load; every Card store attaches them.
 # Process-scoped on purpose: every proc runs process-local on_bundle_load before admission
 # (docs/service/cicd/embedding-control-plane-frontend-README.md), while an entrypoint instance "may be cached as
@@ -1091,7 +1240,7 @@ CARD_ROWS_POSTGRESQL = "postgresql"
 
 
 def _guarded_card_store(storage_root: Any, *, entrypoint: Any = None, **kwargs: Any) -> BundleStorageDelegatedCardStore:
-    """W661 K1: every Card store the Hub builds is write-guarded: Card files are written only in chat-proc, and with
+    """Every Card store the Hub builds is write-guarded: Card files are written only in chat-proc, and with
     lock_backend "redis" (option R) only while this operation still owns its Card's Redis lock key.
 
     Option P: when the scope's Card rows are active, the store reads and writes its pointer and txn markers
@@ -1152,13 +1301,13 @@ def _card_lock_settings(entrypoint: Any) -> Mapping[str, Any]:
 
 
 def _card_lock_backend(entrypoint: Any) -> str:
-    """W661: "redis" selects option R (the per-Card KDCube Redis lock); anything else is the phase-1 local lock."""
+    """"redis" selects option R (the per-Card KDCube Redis lock); anything else is the phase-1 local lock."""
     return "redis" if _card_lock_settings(entrypoint).get("lock_backend") == "redis" else "local"
 
 
 def _card_lock_root(entrypoint: Any) -> str | None:
-    """W661: the Card file-lock root is this bundle's platform storage root plus "_card_locks" (operator, 10 Oct:
-    "read kdcube docs on bundle storage"; sdk/bundle/bundle-storage-and-cache-README.md). No host path, no config
+    """The Card file-lock root is this bundle's platform storage root plus "_card_locks" (see
+    sdk/bundle/bundle-storage-and-cache-README.md). No host path, no config
     root: a host path (/run) broke every Card write for the non-root app user. None when there is no storage root."""
     from connection_hub.delegated_credentials.cards.locks import card_lock_root
 
@@ -1180,7 +1329,7 @@ def _refusing_card_lock(code: str) -> Any:
 
 
 def _card_mutation_lock(entrypoint: Any) -> Any:
-    """W661 K1 phase 1 (EMain 18:40Z): the SDK flock on a container-local file, granted only in role proc.
+    """The SDK flock on a container-local file, granted only in role proc.
 
     K1 showed flock on the shared /bundle-storage bind is not exclusive; chat-ingress also loads this bundle.
     """
@@ -1193,7 +1342,7 @@ def _card_mutation_lock(entrypoint: Any) -> Any:
     if root is None:
         return _refusing_card_lock("card_lock_root_unavailable")  # fail closed: no storage root, no Card write
     if _card_lock_backend(entrypoint) == "redis":
-        # Option R (operator 10 Oct: "R now, with P"): critical-section-README "Git Bundle Materialization": the
+        # As critical-section-README "Git Bundle Materialization": the
         # shared Redis lock, then the observed file lock. Fail closed: no Redis client refuses every Card mutation.
         from connection_hub.delegated_credentials.cards.locks import hub_redis_card_mutation_lock
         from kdcube_ai_app.storage.observed_file_locks import make_lock_metadata
@@ -1203,7 +1352,7 @@ def _card_mutation_lock(entrypoint: Any) -> Any:
         overrides = {name: settings[key] for key, name in (("lock_ttl_seconds", "ttl_seconds"),
                                                             ("lock_renew_seconds", "renew_seconds"))
                      if isinstance(settings.get(key), (int, float)) and not isinstance(settings.get(key), bool)}
-        # R-5 (Mint N4): a configured TTL stays above PB's 60 s idle-in-transaction bound, renewal under TTL/2.
+        # R-5: a configured TTL stays above the project host's 60 s idle-in-transaction bound, renewal under TTL/2.
         ttl = overrides.get("ttl_seconds", 120)
         renew = overrides.get("renew_seconds", 20)
         if not (ttl > 60 and 0 < renew < ttl / 2):
@@ -1339,7 +1488,7 @@ def _identity_config(entrypoint: Any) -> Dict[str, Any]:
 
 
 def _control_saver_proof(connections: Mapping[str, Any]) -> bool:
-    """W941: ``connections.delegated_credentials.control_saver_proof``; only a literal true turns it on."""
+    """``connections.delegated_credentials.control_saver_proof``; only a literal true turns it on."""
 
     delegated = connections.get("delegated_credentials") if isinstance(connections, Mapping) else None
     return isinstance(delegated, Mapping) and delegated.get("control_saver_proof") is True
@@ -1356,7 +1505,7 @@ def _connections_config(entrypoint: Any) -> Dict[str, Any]:
 
 
 def _project_resource_families(connections: Mapping[str, Any]) -> ProjectFamilyPolicy:
-    """W918: this request's own External MCP family policy, an immutable value read from its descriptor.
+    """This request's own External MCP family policy, an immutable value read from its descriptor.
 
     Each service that composes Card chains receives it at construction; nothing is process-wide, so one
     tenant's or request's declaration never reaches another's. Absent or invalid is the empty policy, which
@@ -1469,7 +1618,7 @@ async def _bind_delegated_client_request_config(
         request.state.oauth_delegated_config = cfg
         request.state.oauth_delegated_issuer = str(cfg.get("issuer") or "").rstrip("/")
         request.state.oauth_grant_store_required = True
-        # W918: this request's own External MCP family policy, for the platform's
+        # This request's own External MCP family policy, for the platform's
         # OAuth surfaces that compose Card chains (MCP surface guard, token refresh).
         request.state.connection_hub_project_resource_families = _project_resource_families(
             _connections_config(entrypoint))
@@ -1572,19 +1721,19 @@ def _delegated_catalog_resolver(entrypoint: Any, redis: Any) -> Any:
 
 
 def _delegated_catalog_store(entrypoint: Any) -> Any:
-    """W502: the catalog store a Card transaction reserves its active version in, or None (fail closed)."""
+    """The catalog store a Card transaction reserves its active version in, or None (fail closed)."""
     storage_root = entrypoint.bundle_storage_root()
     return BundleStorageDelegatedCatalogStore(storage_root) if storage_root is not None else None
 
 
 async def _repair_legacy_project_bindings(entrypoint: Any) -> dict[str, int]:
-    """P0 (10 Oct 2026): legacy C under its project's one P, and My pointers, exactly as new Cards are bound."""
+    """Legacy C under its project's one P, and My pointers, exactly as new Cards are bound."""
     from connection_hub.delegated_credentials.cards.locks import CARD_WRITER_ROLE, current_process_role
     from connection_hub.delegated_credentials.legacy_binding_repair import repair_legacy_project_bindings
 
     role = current_process_role()
     if role != CARD_WRITER_ROLE:
-        # W661 K1 (EMain 18:40Z): Cards are written only in chat-proc. chat-ingress loads this bundle for
+        # Cards are written only in chat-proc. chat-ingress loads this bundle for
         # request_authenticate; it must not repair (the Card lock would refuse it there anyway).
         LOGGER.info("[connection-hub] legacy project binding repair skipped in process role=%s", role or "unset")
         return {}
@@ -1597,9 +1746,9 @@ async def _repair_legacy_project_bindings(entrypoint: Any) -> dict[str, int]:
 
 
 def _card_version_store(entrypoint: Any, persistence: Any) -> Any:
-    """W661: piece 1's Card version store over this deployment's Card service and catalog.
+    """Piece 1's Card version store over this deployment's Card service and catalog.
 
-    STAGE reads the active catalog under the Card locks (EMain D1), so the
+    STAGE reads the active catalog under the Card locks, so the
     store is bound with the catalog store; None when either is missing.
     """
     from connection_hub.delegated_credentials.cards.card_version_port import ServiceCardVersionStore
@@ -1647,22 +1796,90 @@ async def _admission_replay_claims(entrypoint: Any) -> Any:
     return durable.admission_replay
 
 
-def _remote_mcp_service(entrypoint: Any) -> Any:
-    return build_remote_mcp_connector_service(
+def _outside_limits(entrypoint: Any) -> OutsideLimits:
+    """How much one person's outside services take of this server."""
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return OutsideLimits(redis, f"connection-hub:{tenant}:{project}:outside", OutsideNumbers.read(_connections_config(entrypoint)))
+
+
+def _lent_app_store(entrypoint: Any) -> PostgresLentApps:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return PostgresLentApps(pool=entrypoint.pg_pool, tenant=tenant, project=project,
+                            application=_project_account_authority(entrypoint)[0] or "none")
+
+
+def _lent_apps(entrypoint: Any) -> Optional[LentApps]:
+    """Apps that people lend to their projects' members; None without the records of them."""
+    if getattr(entrypoint, "pg_pool", None) is None:
+        return None
+    lender = _project_account_lender(entrypoint)
+
+    async def role(project_ref: str, person: str, endpoint: str, *, member: bool) -> bool:
+        service = (await _service_naming(entrypoint)).at(endpoint)
+        return (await lender(project_ref, person, service=service, own_agents=member))["admin"]
+
+    async def withdraw(member: str, connector: Any, credential: str) -> bool:
+        return await KDCubeRemoteMCPTransport(
+            own_hosts=own_hosts_of(_connections_config(entrypoint)), endpoint_policy=remote_mcp_endpoint_policy(project_servers.strict_connections(_connections_config(entrypoint))),
+            secret_store=NothingKept()).revoke_credential(
+                connector_id=connector.connector_id, endpoint=connector.endpoint, transport=connector.transport,
+                credential=RemoteMCPCredential(mode=AUTH_OAUTH, value=credential), owner_subject=member,
+                credential_ref=connector.credential_ref)
+
+    return LentApps(store=_lent_app_store(entrypoint), role=role, withdraw=withdraw, address=address_for_others,
+                    accounts=build_remote_mcp_connector_service(   # past ``LentSecrets``: what is really kept
+                        storage_root=_storage_root_or_error(entrypoint), bundle_id=BUNDLE_ID, connections=_connections_config(entrypoint)))
+
+
+def _sign_in_secrets(entrypoint: Any, returned_to: str = "") -> LentSecrets:
+    """``returned_to``: the short address, when a sign-in just came back to it; an own app is kept together with it."""
+    return LentSecrets(ReturnKept(KDCubeRemoteMCPSecretStore(bundle_id=BUNDLE_ID), returned_to),
+                       lambda: _lent_apps(entrypoint), time.time)
+
+
+async def _with_lent_app(entrypoint: Any, owner: str, endpoint: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
+    """The request with the app a project lends in place of the project's name. Only this server says which loan that is."""
+    asked = dict(payload)
+    asked.pop("return_address", None)   # only this server says it, from what is kept with the app
+    if isinstance(asked.get("oauth_client"), Mapping):
+        asked["oauth_client"] = {name: value for name, value in asked["oauth_client"].items() if name != "client_loan"}
+    project_ref = asked.pop("app_of_project", None)
+    if not project_ref:
+        return asked
+    apps = _lent_apps(entrypoint)
+    if apps is None or not isinstance(project_ref, str) or _protected_lifecycle_actor(entrypoint) != owner \
+            or not _browser_session(entrypoint):
+        raise LentAppRefused("oauth_app_not_lent")   # nor for a Card: only a member in their own browser signs in with it
+    asked["oauth_client"] = client = await apps.for_sign_in(member=owner, project_ref=project_ref, endpoint=endpoint)
+    asked["oauth_client_mode"], asked["return_address"] = "provisioned", client.pop("return_address", "")
+    if origins := client.pop("agreed_sign_in_origins"):   # the app's owner agreed to exactly these for this service
+        asked["agreed_sign_in"] = {"gets_access": sign_in_origin(endpoint), "sign_in_origins": origins}
+    return asked
+
+
+def _remote_mcp_service(entrypoint: Any, returned_to: str = "") -> Any:
+    service = build_remote_mcp_connector_service(
         storage_root=_storage_root_or_error(entrypoint),
         bundle_id=BUNDLE_ID,
         connections=_connections_config(entrypoint),
+        secret_store=_sign_in_secrets(entrypoint, returned_to),
     )
+    if changes := _connector_rights_changes(entrypoint):
+        service.use_authority_changes(changes)
+    return WithinLimits(says_when_an_access_did_not_end(service), lambda: _outside_limits(entrypoint),
+        other_services=lambda owner: _remote_a2a_service(entrypoint).list(owner_subject=owner))
 
 
-def _remote_mcp_oauth_service(entrypoint: Any) -> Any:
+def _remote_mcp_oauth_service(entrypoint: Any, returned_to: str = "") -> Any:
     connections = _connections_config(entrypoint)
     return build_remote_mcp_oauth_service(
         storage_root=_storage_root_or_error(entrypoint),
         bundle_id=BUNDLE_ID,
         connections=connections,
-        connector_service=_remote_mcp_service(entrypoint),
+        connector_service=_remote_mcp_service(entrypoint, returned_to),
         endpoint_policy=remote_mcp_endpoint_policy(connections),
+        secret_store=_sign_in_secrets(entrypoint),
     )
 
 
@@ -1696,8 +1913,8 @@ async def _remote_a2a_mutation_lock(**kwargs: Any):
         raise RemoteA2AConnectorConflict("connector_mutation_lock_timeout") from exc
 
 
-def _remote_a2a_service(entrypoint: Any) -> RemoteA2AConnectorService:
-    """User-owned outbound A2A connectors (W937 phase 1).
+def _remote_a2a_service(entrypoint: Any) -> WithinA2ALimits:
+    """User-owned outbound A2A connectors.
 
     The protocol client and its outbound policy are App Foundation's; the
     connector registry, credential custody and drift are Connection Hub's.
@@ -1712,7 +1929,7 @@ def _remote_a2a_service(entrypoint: Any) -> RemoteA2AConnectorService:
         max_bytes = int(config.get("max_response_bytes") or 1024 * 1024)
     except (TypeError, ValueError):
         timeout, max_bytes = 30.0, 1024 * 1024
-    return RemoteA2AConnectorService(
+    service = RemoteA2AConnectorService(
         store=BundleStorageRemoteA2AConnectorStore(_storage_root_or_error(entrypoint)),
         secret_store=KDCubeRemoteMCPSecretStore(bundle_id=BUNDLE_ID),
         client=A2AClient(
@@ -1723,6 +1940,11 @@ def _remote_a2a_service(entrypoint: Any) -> RemoteA2AConnectorService:
         mutation_lock=_remote_a2a_mutation_lock,
         allow_cross_origin_endpoint=_bool(config.get("allow_cross_origin_endpoint"), False),
     )
+    return WithinA2ALimits(service, lambda: _outside_limits(entrypoint),
+                           other_services=lambda owner: _remote_mcp_service(entrypoint).list(owner_subject=owner))
+
+
+_REMOTE_MCP_OAUTH_CALLBACK_PATH = re.compile(r"(?:/[A-Za-z0-9_-]+)+")
 
 
 def _remote_mcp_oauth_public_url(
@@ -1744,12 +1966,27 @@ def _remote_mcp_oauth_public_url(
     )
 
 
-def _remote_mcp_oauth_callback_url(entrypoint: Any, request: Any) -> str:
-    return _remote_mcp_oauth_public_url(
-        entrypoint,
-        request,
-        operation="remote_mcp_oauth_callback",
-    )
+_REGISTRATION_REFUSED = frozenset({"oauth_dynamic_client_registration_failed", "oauth_dynamic_client_registration_invalid",
+                                   "oauth_dynamic_client_registration_unavailable"})
+
+
+async def _begin_remote_mcp_sign_in(entrypoint: Any, request: Any, **asked: Any) -> Dict[str, Any]:
+    """Registers at the service; hands over the address of our own description only where that is refused or not offered.
+
+    The other order would be the standard's. But a service that refuses a description says so in the person's browser,
+    where nobody here hears it; a refused registration is heard at once, and the same press goes on.
+    """
+    service = _remote_mcp_oauth_service(entrypoint)
+    try:
+        return await service.start(client_metadata_url="", **asked)
+    except RemoteMCPOAuthFlowError as exc:
+        if exc.reason not in _REGISTRATION_REFUSED:
+            raise
+        refused = exc
+    try:
+        return await service.start(client_metadata_url=_remote_mcp_oauth_client_metadata_url(entrypoint, request), **asked)
+    except RemoteMCPOAuthFlowError as exc:   # it reads no descriptions either: what counts is why it refused to register us
+        raise refused if exc.reason in _REGISTRATION_REFUSED else exc from None
 
 
 def _remote_mcp_oauth_client_metadata_url(entrypoint: Any, request: Any) -> str:
@@ -1758,6 +1995,131 @@ def _remote_mcp_oauth_client_metadata_url(entrypoint: Any, request: Any) -> str:
         request,
         operation="remote_mcp_oauth_client_metadata",
     )
+
+
+def _remote_mcp_oauth_callback_url(entrypoint: Any, request: Any) -> str:
+    return _remote_mcp_oauth_public_url(
+        entrypoint,
+        request,
+        operation="remote_mcp_oauth_callback",
+    )
+
+
+async def _own_app_callback_url(entrypoint: Any, request: Any, *, owner: str, connector_id: str) -> str:
+    """The address a person gives a server for their own app there, or "" when this deployment names no public address.
+
+    Exactly the one the sign-in with that app uses (``_remote_mcp_return_address``). It is written down at another server
+    and stays there, so it is told only out of the settings, never as this one request came in.
+    """
+    remote = _connections_config(entrypoint).get("remote_mcp")
+    oauth = remote.get("oauth") if isinstance(remote, Mapping) else None
+    if not isinstance(oauth, Mapping) or not str(oauth.get("public_base_url") or "").strip():
+        return ""
+    try:
+        return await _remote_mcp_return_address(entrypoint, request, owner=owner, connector_id=connector_id, payload={})
+    except Exception as exc:  # noqa: BLE001 - the refusal itself stays; an address nobody is sure of isn't told
+        LOGGER.warning("[connection-hub.remote_mcp] no return address to tell: %s", type(exc).__name__)
+        return ""
+
+
+async def _new_app_return(entrypoint: Any, request: Any) -> Dict[str, str]:
+    """For a page that shows the address before a sign-in is asked for. It never puts one together itself."""
+    try:
+        return {"oauth_callback_url": await _remote_mcp_return_address(entrypoint, request, owner="", connector_id="", payload={})}
+    except RemoteMCPOAuthFlowError:
+        return {}
+
+
+async def _describe_remote_mcp_sign_in(
+    entrypoint: Any, request: Any, *, owner: str, endpoint: str,
+) -> Dict[str, Any]:
+    await _outside_limits(entrypoint).described(owner)
+    callback = await _own_app_callback_url(entrypoint, request, owner=owner, connector_id="")
+    if not callback:
+        raise RemoteMCPOAuthFlowError("oauth_public_base_url_unavailable")
+    details = await _remote_mcp_oauth_service(entrypoint).describe(endpoint=endpoint)
+    return {"ok": True, "details": {**details, "oauth_callback_url": callback}}
+
+
+def _known_app_return(entrypoint: Any, request: Any, about: Mapping[str, Any]) -> Dict[str, Any]:
+    """What is told of an account, with the address its own app knows. Where nobody can say it, none is told."""
+    told = {name: value for name, value in about.items() if name != "return_address"}
+    if "return_address" in about:
+        try:
+            known = about["return_address"] if _remote_mcp_oauth_callback_path(entrypoint) else ""   # as the sign-in does it
+            told["oauth_callback_url"] = known or _remote_mcp_oauth_callback_url(entrypoint, request)
+        except RemoteMCPOAuthFlowError:
+            pass
+    return told
+
+
+def _remote_mcp_oauth_callback_path(entrypoint: Any) -> str:
+    """The deployment's own short path for the return of a sign-in, or "" without one.
+
+    ``connections.remote_mcp.oauth.callback_path`` names it: a path of this
+    server that a site serves for ``remote_mcp_oauth_callback``.
+    """
+
+    connections = _connections_config(entrypoint)
+    remote = connections.get("remote_mcp") if isinstance(connections, Mapping) else {}
+    oauth = remote.get("oauth") if isinstance(remote, Mapping) else {}
+    return _short_return_path(oauth)
+
+
+def _short_return_path(oauth: Any) -> str:
+    path = str(oauth.get("callback_path") or "").strip() if isinstance(oauth, Mapping) else ""
+    if path and not _REMOTE_MCP_OAUTH_CALLBACK_PATH.fullmatch(path):
+        raise RemoteMCPOAuthFlowError("oauth_callback_url_invalid")
+    return path
+
+
+def _returned_by_path(request: Any, short: str) -> bool:
+    path = str(getattr(getattr(request, "url", None), "path", "") or "").rstrip("/")
+    return bool(short) and path.endswith(short)
+
+
+def _remote_mcp_oauth_site_callback_url(entrypoint: Any, request: Any) -> str:
+    path = _remote_mcp_oauth_callback_path(entrypoint)
+    if not path:
+        return ""
+    full = _remote_mcp_oauth_callback_url(entrypoint, request)
+    return full[: full.index("/api/integrations/bundles/")] + path
+
+
+def _remote_mcp_returned_to_short_address(entrypoint: Any, request: Any) -> bool:
+    """Whether the browser came back by the short path that is set.
+
+    The site route keeps the end of the path. Every other path counts as the
+    full address, so a return under another site's name does not match.
+    """
+
+    return _returned_by_path(request, _remote_mcp_oauth_callback_path(entrypoint))
+
+
+async def _remote_mcp_return_address(
+    entrypoint: Any, request: Any, *, owner: str, connector_id: str, payload: Mapping[str, Any]
+) -> str:
+    """Where this sign-in comes back to: the short address when one is set, but for an own app the one that app knows.
+
+    A person registers their app at the outside server with the address they were shown, and only they can change it
+    there. So it is kept with the app (``services.own_app_return``). One that is new gets the address of today; one from
+    before the short address knows the full one. An app that is lent comes with its owner's address.
+    """
+
+    short, full = _remote_mcp_oauth_site_callback_url(entrypoint, request), _remote_mcp_oauth_callback_url(entrypoint, request)
+    if not short:
+        return full
+    if "return_address" in payload:
+        return str(payload["return_address"] or "") or full
+    if str(payload.get("oauth_client_mode") or "").strip().lower() == "automatic" or not connector_id:
+        return short
+    credential = await _remote_mcp_service(entrypoint).resolve_credential(owner_subject=owner, connector_id=connector_id)
+    try:
+        kept = json.loads(credential.value)
+    except (TypeError, ValueError):
+        return full
+    known = kept_return(kept)   # also when another app is typed in here: its person was shown this one address for it
+    return short if known is None else known or full
 
 
 def _invocation_policy_service(entrypoint: Any) -> Any:
@@ -2005,6 +2367,8 @@ async def _owner_connector_overlay(entrypoint: Any, owner_subject: str) -> tuple
 
 
 def _remote_a2a_failure(exc: Exception) -> Dict[str, Any]:
+    if isinstance(exc, LimitReached):
+        return _outside_limit_failure(exc)
     if isinstance(exc, RemoteA2AConnectorConflict):
         return {"ok": False, "error": exc.reason, "status": 409, "current_revision": exc.current_revision}
     if isinstance(exc, RemoteA2AConnectorNotFound):
@@ -2018,7 +2382,22 @@ def _remote_a2a_failure(exc: Exception) -> Dict[str, Any]:
     return {"ok": False, "error": "remote_a2a_connector_unavailable", "status": 503, "retryable": True}
 
 
+def _kind_and_place(exc: Exception) -> str:
+    """What a log may say of an error that can carry what a person typed: never its text."""
+    at = traceback.extract_tb(exc.__traceback__)[-1:]
+    return " at ".join([type(exc).__name__, *(f"{pathlib.PurePath(one.filename).name}:{one.lineno}" for one in at)])
+
+
+def _outside_limit_failure(exc: LimitReached) -> Dict[str, Any]:
+    return {"ok": False, "error": exc.reason, "message": exc.message, "status": 429,
+            **({"retry_after": exc.retry_after} if exc.retry_after else {}), **({"limit": exc.limit} if exc.limit else {})}
+
+
 def _remote_mcp_failure(exc: Exception) -> Dict[str, Any]:
+    if isinstance(exc, LimitReached):
+        return _outside_limit_failure(exc)
+    if isinstance(exc, LentAppRefused) and exc.reason == APP_UNKNOWN:
+        return {"ok": False, "error": exc.reason, "status": 503, "retryable": True}
     if isinstance(exc, RemoteMCPConnectorConflict):
         return {
             "ok": False,
@@ -2037,8 +2416,17 @@ def _remote_mcp_failure(exc: Exception) -> Dict[str, Any]:
             RemoteMCPRecordError,
         ),
     ):
-        return {"ok": False, "error": exc.reason, "status": 400}
-    LOGGER.exception("[connection-hub.remote_mcp] operation failed")
+        refused: Dict[str, Any] = {"ok": False, "error": exc.reason, "status": 400}
+        # A refusal a person can act on brings its sentence and what it is about.
+        if getattr(exc, "message", ""):
+            refused["message"] = str(exc.message)
+        if getattr(exc, "details", None):
+            refused["details"] = dict(exc.details)
+        return refused
+    if refused_there(exc):   # the server itself, to what it was shown: a mistyped key isn't a server that is away
+        return {"ok": False, "error": "remote_mcp_credential_refused", "status": 400}
+    # an error of the web library tells the address it called, and that can hold a person's key
+    LOGGER.error("[connection-hub.remote_mcp] operation failed: %s", _kind_and_place(exc))
     return {
         "ok": False,
         "error": "remote_mcp_connector_unavailable",
@@ -2108,6 +2496,8 @@ async def _project_invitation_binding_resolver(entrypoint: Any) -> Any | None:
 async def _automation_access_service_for(
     entrypoint: Any,
     config: Any,
+    *,
+    with_policies: bool = True,
 ) -> AutomationAccessService:
     """Build the service against an already-resolved delegated-client config.
 
@@ -2115,6 +2505,10 @@ async def _automation_access_service_for(
     caller rather than re-read here: bundle props are runtime-mutable, and a
     later rebuild could otherwise act under a config the handler never
     validated.
+
+    ``with_policies=False`` is for a caller that only reads which card this is:
+    a card's invocation policies are one stored file per operation, and a
+    service that knows them reads all of them with every card.
     """
     tenant, project = _runtime_tenant_project(entrypoint)
     redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
@@ -2149,14 +2543,15 @@ async def _automation_access_service_for(
         resource_overlay_provider=lambda owner_subject: _owner_connector_overlay(
             entrypoint, owner_subject
         ),
-        invocation_policy_service=_invocation_policy_service(entrypoint),
+        invocation_policy_service=_invocation_policy_service(entrypoint) if with_policies else None,
         project_resource_families=_project_resource_families(connections),
-        # W918 H1: dormant until the deployment sets it (no proof is issued, and an
+        # Dormant until the deployment sets it (no proof is issued, and an
         # addition only the owner can prove is refused card_grantor_inventory_unavailable).
         grantor_authority_secret=await _bundle_secret_value(
             entrypoint, secret_path="connections.delegated_credentials.grantor_authority_secret",
             trace_scope="delegated_credentials.grantor_authority", warn_missing=False),
-        # W941: issue the saver's proof for a managed Control's Save too; on only when set to true.
+        server_tools_provider=_own_server_says,   # rows that leave their tools to the server; asked when a Card is shown or saved
+        # Issue the saver's proof for a managed Control's Save too; on only when set to true.
         control_saver_proof=_control_saver_proof(connections),
     )
     service.bind_issuer_registry(issuers, actor_subject=_platform_user_id(entrypoint))
@@ -2206,7 +2601,7 @@ async def _card_decision_store(entrypoint: Any, pg_pool: Any) -> Any:
 
 
 async def _bind_card_transactions(entrypoint: Any, service: Any, *, persistence: Any, grant_store: Any) -> None:
-    """W502: Hub-initiated Card writes through the ONE protocol (W581 v2), only when enabled.
+    """Hub-initiated Card writes through the ONE protocol, only when enabled.
 
     Enabled without the PostgreSQL authority it refuses (fail closed); it
     never falls back to a direct Card write.
@@ -2216,7 +2611,7 @@ async def _bind_card_transactions(entrypoint: Any, service: Any, *, persistence:
     if not config.uses_postgresql or pg_pool is None:
         raise CardTransactionsUnavailable("card_transactions_unavailable")
     decisions = await _card_decision_store(entrypoint, pg_pool)
-    # W578: a project's Control Card in a scope a configured caller plans is
+    # A project's Control Card in a scope a configured caller plans is
     # written only through that caller's transaction (its plan_scope_prefix).
     # From the descriptors alone, so a caller whose secrets are incomplete
     # still protects its P (it fails closed rather than open).
@@ -2230,13 +2625,13 @@ async def _bind_card_transactions(entrypoint: Any, service: Any, *, persistence:
                            catalog_store=_delegated_catalog_store(entrypoint),
                            accounts_for=lambda owner: _delegated_to_kdcube_store(entrypoint, owner),
                            managed_control_scopes=managed_scopes,
-                           # W603: an original code exchange plans and activates its credentials in this
+                           # An original code exchange plans and activates its credentials in this
                            # authority; without it begin_oauth_issuance refuses card_transactions_unavailable.
                            issuance_store=authority.oauth,
                            credential_handles=credential_handles,
                            resident_credentials=(_resident_credential_provider()
                                                  if credential_handles is not None else None))
-    # W638: a managed Card edit is forwarded to the host that plans its scope,
+    # A managed Card edit is forwarded to the host that plans its scope,
     # signed with that caller's authority request signer. A caller whose
     # signer secret is unavailable gets no forwarder: its edits stay refused.
     service.bind_managed_card_edit(await _managed_card_edit_forwarders(entrypoint))
@@ -2276,7 +2671,7 @@ async def _managed_card_edit_forwarders(entrypoint: Any) -> dict[str, Any]:
 
 
 async def _card_participant_callers(entrypoint: Any, persistence: Any) -> Any:
-    """W502: each configured application allowed to drive the Hub's Card participant.
+    """Each configured application allowed to drive the Hub's Card participant.
 
     From connections.card_transactions.callers only (bundle props); secrets by
     reference. The same authorities bind every Card store decision port, so a
@@ -2285,7 +2680,7 @@ async def _card_participant_callers(entrypoint: Any, persistence: Any) -> Any:
     from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import call_bundle_operation
 
     async def resolve(reference: str) -> str:
-        request_counters.count("secret_resolve")  # W819: actual resolves, for W812's harness
+        request_counters.count("secret_resolve")  # Actual resolves, for a measurement
         return await _bundle_secret_value(entrypoint, secret_path=reference,
                                           trace_scope="card-transaction-participant", warn_missing=False)
 
@@ -2321,7 +2716,7 @@ async def _candidate_attestation_secret(entrypoint: Any) -> str:
 
 
 async def _project_authorization_service(entrypoint: Any) -> AutomationAccessService:
-    """W389: the service the project authorize operations read through, without the request-wide composition.
+    """The service the project authorize operations read through, without the request-wide composition.
 
     A decision reads only the person's Cards (Card persistence) and the ACTIVE catalog. The OAuth hosting,
     issuer registries and Card-transaction binding that ``_automation_access_service`` builds are for writes
@@ -2348,7 +2743,7 @@ _AUTHORIZE_OUTCOME = re.compile(r"[a-z][a-z0-9_]{0,79}")
 
 async def _timed_project_authorize(entrypoint: Any, operations: int,
                                    decide: Callable[[AutomationAccessService], Awaitable[Dict[str, Any]]]) -> Dict[str, Any]:
-    """One project authorize exchange, logged as its build and decide times (W389). Fixed codes only."""
+    """One project authorize exchange, logged as its build and decide times. Fixed codes only."""
     started = time.monotonic()
     service = await _project_authorization_service(entrypoint)
     built = time.monotonic()
@@ -2379,7 +2774,836 @@ async def _automation_access_service(
     )
 
 
-def _delegated_to_kdcube_operations(entrypoint: Any, platform_user_id: str) -> Any:
+def _project_accounts_config(entrypoint: Any) -> Any:
+    return project_accounts.ProjectAccountsConfig.read(_connections_config(entrypoint))
+
+
+def _other_mailbox_enabled(entrypoint: Any) -> bool:
+    config = _project_accounts_config(entrypoint)
+    return config.enabled and config.mail_enabled
+
+
+def _project_account_authority(entrypoint: Any) -> tuple[str, str]:
+    """The application whose projects these are, and where the secret shared with it stands."""
+    try:
+        return credential_release_authority(entrypoint)
+    except AuthorityConfigError as exc:   # nothing is lent through a configuration that can't be read
+        LOGGER.warning("[connection-hub.project-accounts] no application: %s", exc.reason)
+        return "", ""
+
+
+def _project_account_stores(entrypoint: Any) -> tuple[Any, Any, Any]:
+    """The records, the questions and the trace of the configured application."""
+    tenant, project = _runtime_tenant_project(entrypoint)
+    place = {"pool": entrypoint.pg_pool, "tenant": tenant, "project": project}
+    application = _project_account_authority(entrypoint)[0] or "none"
+    return (project_accounts.PostgresProjectAccountLoans(application=application, **place),
+            project_accounts.PostgresProjectAccountQuestions(application=application, **place),
+            project_accounts.PostgresProjectAccountTrace(**place))
+
+
+def _server_traffic_receipts(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return server_traffic.PostgresReceipts(pool=entrypoint.pg_pool, tenant=tenant, project=project,
+                                           application=_project_account_authority(entrypoint)[0] or "none")
+
+
+def _project_account_switch(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return project_accounts.PostgresProjectAccountSwitch(pool=entrypoint.pg_pool, tenant=tenant, project=project)
+
+
+def _service_names(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return remote_mcp_names.PostgresServiceNames(
+        pool=entrypoint.pg_pool, tenant=tenant, project=project,
+        secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint))
+
+
+async def _names_of_services(entrypoint: Any, owner: str) -> Dict[str, str]:
+    """A person's own names for services. Without them the list stays whole: each connection has its own name."""
+    if getattr(entrypoint, "pg_pool", None) is None:
+        return {}
+    try:
+        return await _service_names(entrypoint).of(owner)
+    except Exception as exc:  # noqa: BLE001 - its kind only
+        LOGGER.warning("[connection-hub.remote-mcp] names of services can't be read: %s", type(exc).__name__)
+        return {}
+
+
+async def _new_connection_named(entrypoint: Any, owner: str, payload: Mapping[str, Any]) -> tuple[str, Optional[str]]:
+    """The names of a connection to add, its own and its service's, before anybody is asked to sign in or a key is kept.
+
+    The service's is None where it keeps the name it has, because the person has a connection to it already. A name left
+    by a sign-in that was given up doesn't count.
+    """
+    label = remote_mcp_names.checked_name(payload.get("label"))
+    service = remote_mcp_names.checked_name(payload["service_label"]) if payload.get("service_label") else ""
+    endpoint = str(payload.get("endpoint") or "")
+    connectors = await _remote_mcp_service(entrypoint).list(owner_subject=owner)
+    remote_mcp_names.refuse_taken(connectors, endpoint=endpoint, label=label)
+    if any(remote_mcp_names.address_of(one.endpoint) == remote_mcp_names.address_of(endpoint) for one in connectors):
+        named = (await _names_of_services(entrypoint, owner)).get(remote_mcp_names.address_of(endpoint))
+        return label, None if named else service
+    return label, service
+
+
+async def _keep_service_name(entrypoint: Any, owner: str, endpoint: str, name: Optional[str]) -> None:
+    """None leaves the name as it is; an empty one takes it away."""
+    if name is None or getattr(entrypoint, "pg_pool", None) is None:
+        return
+    if name:
+        await _service_names(entrypoint).keep(owner=owner, endpoint=endpoint, name=name)
+    else:
+        await _service_names(entrypoint).forget(owner=owner, endpoint=endpoint)
+
+
+async def _keep_new_service_name(entrypoint: Any, owner: str, endpoint: str, name: Optional[str]) -> None:
+    """Beside a connection that is made already: without its service's name it stands under its own, and stays connected."""
+    try:
+        await _keep_service_name(entrypoint, owner, endpoint, name)
+    except Exception as exc:  # noqa: BLE001 - its kind only
+        LOGGER.warning("[connection-hub.remote-mcp] a service's name was not kept: %s", type(exc).__name__)
+
+
+async def _forget_service_name(entrypoint: Any, owner: str, removed: Any) -> None:
+    """With the last connection to a service its name goes. A failure leaves a word nobody sees, so the removal stands."""
+    if getattr(entrypoint, "pg_pool", None) is None:
+        return
+    try:
+        address = remote_mcp_names.address_of(removed.endpoint)
+        if all(remote_mcp_names.address_of(one.endpoint) != address
+               for one in await _remote_mcp_service(entrypoint).list(owner_subject=owner)):
+            await _service_names(entrypoint).forget(owner=owner, endpoint=removed.endpoint)
+    except Exception as exc:  # noqa: BLE001 - its kind only
+        LOGGER.warning("[connection-hub.remote-mcp] a service's name was not removed: %s", type(exc).__name__)
+
+
+async def _project_account_secret(entrypoint: Any) -> str:
+    _, secret_ref = _project_account_authority(entrypoint)
+    if not secret_ref:
+        return ""
+    return str(await _bundle_secret_value(entrypoint, secret_path=secret_ref,
+                                          trace_scope="project_membership.peer_proof", warn_missing=True) or "")
+
+
+def _project_account_lender(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    application, _ = _project_account_authority(entrypoint)
+    return project_accounts.LenderQuestion(application=application, secret=lambda: _project_account_secret(entrypoint),
+                                           tenant=tenant, project=project)
+
+
+def _project_accounts_for_people(entrypoint: Any) -> Any:
+    loans, questions, trace = _project_account_stores(entrypoint)
+    lender = _project_account_lender(entrypoint)
+    config = _project_accounts_config(entrypoint)
+    return project_accounts.ProjectAccounts(
+        loans=loans, questions=questions, trace=trace, lender=lender, tell=lender.tell,
+        accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject),
+        claim_of=project_accounts.claims_by_right(_connections_config(entrypoint)),
+        offered=config.rights, counts_for=config.counts_for, standing=lender.standing, changed=lender.changed,
+        own_agents_rights=config.own_agents_rights)
+
+
+def _agent_composition(entrypoint: Any) -> Any:
+    """An agent's Card with its Control as they are now, by the ids a call shows."""
+    from connection_hub.delegated_credentials.live_grant import resolve_live_grant_composition
+
+    tenant, project = _runtime_tenant_project(entrypoint)
+    connections, config = _connections_config(entrypoint), _project_accounts_config(entrypoint)
+
+    async def composition(access_id: str, client_id: str) -> Any:
+        redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+        return await resolve_live_grant_composition(
+            redis, tenant=tenant, project=project, access_id=access_id, expected_client_id=client_id,
+            project_families=_project_resource_families(connections))
+
+    return composition
+
+
+def _project_account_door(entrypoint: Any) -> Any:
+    from connection_hub.invocation_policy.models import POLICY_ONCE
+
+    loans, _questions, trace = _project_account_stores(entrypoint)
+    connections, config = _connections_config(entrypoint), _project_accounts_config(entrypoint)
+
+    async def asks_each_time(found: Any, right: str) -> bool:
+        places = {resource for resource, grants in found.control_card.resource_grants.items() if right in grants}
+        policies = _invocation_policy_service(entrypoint)
+        for card in (found.caller_card, found.control_card):
+            for policy in await policies.list_for_card(owner_subject=card.grantor_subject, access_id=card.access_id):
+                if policy.mode == POLICY_ONCE and policy.authority.resource in places:
+                    return True
+        return False
+
+    async def account(subject: str, _provider_id: str, account_id: str) -> Any:
+        return await _delegated_to_kdcube_store(entrypoint, subject).get_account(account_id)
+
+    return project_accounts.ProjectAccountDoor(
+        loans=loans, trace=trace, composition=_agent_composition(entrypoint), account=account, asks_each_time=asks_each_time,
+        chosen=lambda card: _project_account_choice(entrypoint, card),
+        lender_role=project_accounts.lender_role(_project_account_lender(entrypoint)),
+        claim_of=project_accounts.claims_by_right(connections), offered=config.rights, counts_for=config.counts_for,
+        own_agents_rights=config.own_agents_rights, settled=_old_yeses(entrypoint).settled)
+
+
+async def _project_account_choice(entrypoint: Any, card: Any) -> Any:
+    return await _project_account_switch(entrypoint).chosen(card)
+
+
+async def _keep_project_account_no(entrypoint: Any, request: Any, owner: str, access_id: str, user_code: str) -> None:
+    """Before the agent that signs in with ``user_code`` takes over from the one of this Card: its owner's no goes over.
+
+    Whoever never said no to one of their agents has nothing to carry, so nothing more is read for them.
+    """
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.http.device import (
+        get_device_grant_store,
+    )
+
+    switch = _project_account_switch(entrypoint)
+    if not await switch.said_no(owner=owner):
+        return
+    found = await get_device_grant_store(request).read_user_code(user_code, attempt_key=f"board-launch:{owner}")
+    if found.status == "not_found":
+        return   # decided already, by the call that this one repeats, or never asked: the approval says which
+    client_id = str((found.request or {}).get("client_id") or "")
+    if found.status != "found" or not client_id:
+        raise RuntimeError("agent_sign_in_unreadable")
+    service = await _automation_access_service(entrypoint, request)
+    held = await service.held_card(grantor_subject=owner, access_id=access_id)
+    await switch.keep_no(
+        owner=owner, earlier=held.card if held is not None else None, client_id=client_id)
+
+
+async def _keep_project_account_limit(entrypoint: Any, service: Any, user: Mapping[str, Any], access_id: str,
+                                      grants: Any) -> None:
+    """Before a Card is saved without the last right it had at a service of the project: its agent is switched off."""
+    from connection_hub.delegated_credentials.cards.model import authority_is_credentialless
+
+    if (getattr(entrypoint, "pg_pool", None) is None or not isinstance(grants, Mapping)
+            or not _project_accounts_config(entrypoint).enabled):
+        return
+    owner = str(user.get("user_id") or "").strip()
+    held = await service.held_card(grantor_subject=owner, access_id=access_id)
+    if held is None or not project_of(held.card) or authority_is_credentialless(held.card):
+        return   # such an account opens for no Card without a project, and for no Control: nothing to keep
+    if await _project_account_door(entrypoint).loses_a_service(
+            access_id=access_id, client_id=held.card.client_id, grants=grants):
+        await _project_account_switch(entrypoint).choose(owner=owner, client_id=held.card.client_id, on=False)
+
+
+def _project_account_tools(entrypoint: Any) -> Any:
+    """What an agent finds in its list of tools for the accounts its project may use; None while this is off."""
+    config = _project_accounts_config(entrypoint)
+    if (getattr(entrypoint, "pg_pool", None) is None or not config.enabled
+            or not (config.read_documents or config.mail_enabled)):
+        return None
+    door, connections = _project_account_door(entrypoint), _connections_config(entrypoint)
+
+    def client_of(subject: str) -> Any:
+        return DelegatedToKdcubeClient.from_entrypoint(
+            entrypoint, user_id=subject, store=_delegated_to_kdcube_store(entrypoint, subject))
+
+    tools = []
+    if config.read_documents:
+        tools.append(GoogleDocumentTool(door=door, client_of=client_of,
+                                        claim_of=project_accounts.claims_by_right(connections)))
+    if config.mail_enabled:
+        delegated = connections.get("delegated_to_kdcube") or {}
+        icloud = (delegated.get("providers") or {}).get("icloud_mail") or {}
+        settings = icloud.get("settings") or {}
+        references = MailMessageReferences(lambda: _project_account_secret(entrypoint))
+        other = _other_mailboxes(entrypoint)
+        tools.extend(tool(door=door, client_of=client_of, icloud_settings=settings, references=references, other=other)
+                     for tool in (SearchMailTool, ReadMailTool))
+    return project_account_tools.ProjectAccountTools(
+        door=door, chosen=lambda card: _project_account_choice(entrypoint, card),
+        accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject), tools=tools,
+        counts_for=config.counts_for)
+
+
+# For a page that shows the answer's own sentence; nothing here names what the person typed.
+_PASSWORD_CHECK_ANSWERS = {
+    "mailbox_password_refused": "The mail server didn't take this address and password. Many companies want a password for apps, made in the settings of the mailbox.",
+    "mailbox_too_many_tries": "Too many tries. Wait 15 minutes, then try again.",
+}
+
+
+def _mailbox_refusal(refusal: other_mailbox.MailboxRefused) -> Dict[str, Any]:
+    status = {"mailbox_too_many_tries": 429, "mailbox_busy": 429, "mailbox_unavailable": 503}.get(refusal.code, 409)
+    return {"ok": False, "error": refusal.code, "status": status}
+
+
+def _other_mailboxes(entrypoint: Any) -> other_mailbox.OtherMailboxes:
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    settings = _connections_config(entrypoint).get("project_accounts") or {}
+    test_hosts = settings.get("mailbox_allowed_hosts", ()) if isinstance(settings, Mapping) else ()
+    # This optional deployment allowlist is used only by the disposable test deployment.
+    hosts = frozenset(host for host in test_hosts if isinstance(host, str)) if isinstance(test_hosts, (list, tuple)) else frozenset()
+    return other_mailbox.OtherMailboxes(
+        accounts_of=lambda subject: _delegated_to_kdcube_store(entrypoint, subject),
+        policy=OutboundEndpointPolicy(allowed_hosts=hosts),
+        limits=other_mailbox.MailboxLimits(redis, f"connection-hub:{tenant}:{project}:mailbox"),
+        connects_new=lambda owner, account_id: _end_links_of_account(entrypoint, owner, other_mailbox.PROVIDER, account_id))
+
+
+def _project_question_page(entrypoint: Any, parameter: str, question: str) -> str:
+    """The address of this app's page that asks a person this one question."""
+    tenant, project = _runtime_tenant_project(entrypoint)
+    page = (f"{public_base_url_from_hub_props(getattr(entrypoint, 'bundle_props', None) or {})}/api/integrations/bundles/"
+            f"{quote(tenant, safe='')}/{quote(project, safe='')}/{quote(BUNDLE_ID, safe='')}/{ACTION_CONFIRMATION_PAGE}")
+    return _append_query(page, {parameter: question})
+
+
+def _project_servers_config(entrypoint: Any) -> Any:
+    """A project counts for servers only where it counts for accounts too: the owner's switch for both stands there."""
+    return project_servers.ProjectServersConfig.read(_connections_config(entrypoint))
+
+
+def _project_server_loans(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    config = _project_servers_config(entrypoint)
+    return PostgresProjectServerLoans(pool=entrypoint.pg_pool, tenant=tenant, project=project, services=config.services, tools=config.tools,
+                                      application=_project_account_authority(entrypoint)[0] or "none",
+                                      rights=_application_rights(entrypoint))
+
+
+def _application_rights(entrypoint: Any) -> application_rights.PostgresApplicationRights:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    try:
+        from kdcube_ai_app.apps.chat.sdk.runtime.data_bus.connection_rights import ConnectionRightChange
+    except ImportError:
+        change_factory = None
+    else:
+        change_factory = ConnectionRightChange.new
+    return application_rights.PostgresApplicationRights(
+        pool=entrypoint.pg_pool, tenant=tenant, project=project, new_change=change_factory,
+    )
+
+
+# What the start of this process accepted for each tenant and project. The platform makes a new entrypoint for each request, so
+# what the start keeps on its own object is missing on all others. Without an entry no access is given that may be kept.
+_ACCEPTED_ISSUANCE: dict[tuple[str, str], application_rights.IssuanceSettings] = {}
+
+
+def _application_rights_core(entrypoint: Any) -> tuple[Any, Any] | None:
+    application, _ = _project_account_authority(entrypoint)
+    if not application:
+        return None
+    try:
+        from kdcube_ai_app.apps.chat.sdk.runtime.data_bus.connection_rights import ConnectionRightChange, ConnectionRightsPublisher
+    except ImportError:
+        return None
+    tenant, project = _runtime_tenant_project(entrypoint)
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    return ConnectionRightsPublisher(redis, tenant=tenant, project=project, bundle_id=application), ConnectionRightChange
+
+
+def _connector_rights_changes(entrypoint: Any) -> ConnectorRightsChanges | None:
+    if getattr(entrypoint, "pg_pool", None) is None:
+        return None
+    application = _project_account_authority(entrypoint)[0]
+    if not application:
+        return None
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return ConnectorRightsChanges(pool=entrypoint.pg_pool, tenant=tenant, project=project,
+                                  application=application, rights=_application_rights(entrypoint))
+
+
+async def _recover_connector_rights_changes(entrypoint: Any) -> None:
+    if changes := _connector_rights_changes(entrypoint):
+        pending = await changes.pending()
+        if pending:
+            service = _remote_mcp_service(entrypoint)
+            for owner, connector_id in pending:
+                try:
+                    await service.recover_authority_change(owner, connector_id)
+                except Exception as exc:  # noqa: BLE001 - the marker survives for retry
+                    LOGGER.debug("[connection-hub.connector-rights] recovery deferred: %s", type(exc).__name__)
+
+
+def _mail_recipients(entrypoint: Any) -> Any:
+    """To whom each mailbox may write in a project."""
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return PostgresMailRecipients(pool=entrypoint.pg_pool, tenant=tenant, project=project,
+                                  application=_project_account_authority(entrypoint)[0] or "none",
+                                  rights=_application_rights(entrypoint))
+
+
+def _waiting_calls(entrypoint: Any) -> Any:
+    """The calls that wait for an account's owner, of the configured application."""
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return PostgresWaitingCalls(pool=entrypoint.pg_pool, tenant=tenant, project=project,
+                                application=_project_account_authority(entrypoint)[0] or "none")
+
+
+def _upload_acts(entrypoint: Any) -> PostgresUploadActs:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return PostgresUploadActs(pool=entrypoint.pg_pool, tenant=tenant, project=project,
+                              application=_project_account_authority(entrypoint)[0] or "none")
+
+
+def _upload_act_files(entrypoint: Any) -> UploadFiles:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return UploadFiles(root=lambda: file_staging.staging_root(str(getattr(get_settings(), "STORAGE_PATH", "") or "")),
+                       secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint), tenant=tenant, project=project, bundle=BUNDLE_ID)
+
+
+def _waiting_calls_for_people(entrypoint: Any) -> Any:
+    platform = _platform_loans(entrypoint)
+
+    async def outside(row: Mapping[str, Any], arguments: Mapping[str, Any], limit: bool = False) -> list[str] | None:
+        loan = await _project_server_loans(entrypoint).read(project_ref=row["project_ref"], loan_id=row["loan_id"])
+        if loan is None or not is_platform(loan["connector_id"]):
+            return []
+        return await platform.outside(loan, row["tool"], arguments, limit=limit, channel=channel_of(row))
+
+    async def files(row: Mapping[str, Any]) -> tuple[str, ...] | None:
+        """None: an outside server, which doesn't say which of its fields hold files."""
+        loan = await _project_server_loans(entrypoint).read(project_ref=row["project_ref"], loan_id=row["loan_id"])
+        return await platform.files_of(loan, row["tool"]) if loan is not None and is_platform(loan["connector_id"]) else None
+
+    async def opens(row: Mapping[str, Any], arguments: Mapping[str, Any]) -> dict[str, str]:
+        loan = await _project_server_loans(entrypoint).read(project_ref=row["project_ref"], loan_id=row["loan_id"])
+        return await platform.opens_in(loan, row["tool"], arguments) if loan is not None and is_platform(loan["connector_id"]) else {}
+
+    async def off(row: Mapping[str, Any]) -> bool:
+        tools = _project_server_tools(entrypoint)
+        return tools is None or await tools.is_off(row)   # None: no project uses any server here
+
+    return WaitingCallsForPeople(
+        calls=_waiting_calls(entrypoint), secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint),
+        tell=_project_account_lender(entrypoint).waiting_call, outside=outside, off=off, files=files,
+        limited=lambda row, arguments: outside(row, arguments, True), staged=_staged_files(entrypoint), opens=opens)
+
+
+def _staged_files(entrypoint: Any) -> StagedFiles:
+    """The platform's store for files on their way, which the services of this platform use too. Each belongs to one person here."""
+    tenant, project = _runtime_tenant_project(entrypoint)
+
+    def root() -> Any:
+        return file_staging.staging_root(str(getattr(get_settings(), "STORAGE_PATH", "") or ""))
+
+    def of(owner: str) -> dict[str, str]:
+        return {"user_id": owner, "tenant": tenant, "project": project}
+
+    async def load(owner: str, ref: str) -> tuple[str, bytes]:
+        return await file_staging.load_staged_a(root(), ref, owner=of(owner))
+
+    async def delete(owner: str, ref: str) -> None:
+        await file_staging.delete_staged_a(root(), ref, owner=of(owner))
+
+    longer = getattr(file_staging, "keep_staged_a", None)   # an older platform has no such thing
+
+    async def keep(owner: str, ref: str) -> None:
+        await longer(root(), ref, owner=of(owner))
+    return StagedFiles(load=load, delete=delete, keep=keep if longer is not None else None)
+
+
+async def _count_mail(entrypoint: Any, subject: str, account_id: str, *, project: str, most: int, agent: str = "", only_look: bool = False) -> int:
+    """One more draft or message of this mailbox in this project: 0, or the seconds until it may write again. ``only_look``: it is
+    asked about and doesn't leave yet, so it takes no place. ``agent``: the count of what this one sends without a question."""
+    limit, scope = _mail_counter(entrypoint, account_id, project=project, most=most, agent=agent)
+    wait = await limit(subject, scope, only_look=only_look)
+    if wait:
+        try:
+            await _hour_reached(entrypoint).note(subject, account_id, project, agent=agent, most=most, wait=wait)
+        except Exception as exc:  # noqa: BLE001 - its kind only: the refusal stands, only its owner doesn't see it on the page
+            LOGGER.warning("[connection-hub.project-servers] a reached limit can't be noted: %s", type(exc).__name__)
+    return wait
+
+
+def _mail_counter(entrypoint: Any, account_id: str, *, project: str, most: int, agent: str = "") -> tuple[AccountHourlyLimit, str]:
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    tenant, platform_project = _runtime_tenant_project(entrypoint)
+    name, whose = ("mailbox-unasked", [account_id, project, agent]) if agent else ("mailbox-writes", [account_id, project])
+    return AccountHourlyLimit(redis, f"connection-hub:{tenant}:{platform_project}:{name}", most), json.dumps(whose)
+
+
+async def _count_permitted_calls(entrypoint: Any, *, owner: str, connector: str, scope: str, card: str,
+                                 limits: Mapping[str, Any], recorded: Any) -> int:
+    from .services.an_hour import an_hour
+
+    hours = an_hour(limits)
+    counters = (
+        _mail_counter(entrypoint, connector, project=scope, most=hours["account"]),
+        _mail_counter(entrypoint, connector, project=scope, most=hours["agent"], agent=card),
+    )
+    for row in recorded:
+        call_id = "reported:" + hashlib.sha256(json.dumps([card, row["call"]]).encode()).hexdigest()
+        for counter, key in counters:
+            await counter.record(owner, key, call_id=call_id, at=int(row["called_at"].timestamp()))
+    return min(await asyncio.gather(*(counter.remaining(owner, key) for counter, key in counters)))
+
+
+def _hour_reached(entrypoint: Any) -> HourReached:
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    tenant, platform_project = _runtime_tenant_project(entrypoint)
+    return HourReached(redis, f"connection-hub:{tenant}:{platform_project}:hour-reached")
+
+
+async def _count_wrong_channels(entrypoint: Any, subject: str, account_id: str, *, only_look: bool = False) -> int:
+    """One more name that led to no channel of this account, over all projects: 0, or the seconds until another may be tried."""
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return await AccountHourlyLimit(redis, f"connection-hub:{tenant}:{project}:wrong-channels", WRONG_NAMES_AN_HOUR)(
+        subject, account_id, only_look=only_look)
+
+
+async def _count_mail_heads(entrypoint: Any, subject: str, account_id: str) -> int:
+    """One more mail of this account looked up for a question, over all projects: 0, or the seconds until another may be."""
+    redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
+    tenant, project = _runtime_tenant_project(entrypoint)
+    return await AccountHourlyLimit(redis, f"connection-hub:{tenant}:{project}:mail-heads", READS_AN_HOUR)(subject, account_id)
+
+
+def _lent_servers(entrypoint: Any) -> Any:
+    """The service for people's own servers, held to public addresses over ``https`` whatever else is set."""
+    return server_traffic.counts_calls(build_remote_mcp_connector_service(
+        storage_root=_storage_root_or_error(entrypoint), bundle_id=BUNDLE_ID,
+        connections=project_servers.strict_connections(_connections_config(entrypoint)),
+        secret_store=_sign_in_secrets(entrypoint)))
+
+
+def _platform_loans(entrypoint: Any, say: ServersSay | None = None) -> PlatformLoans:
+    """What a loan at one of this platform's own servers needs: the entry, the project's ceiling, its Card and the call."""
+    say = say or ServersSay(_own_server_says)
+
+    async def one(owner: str, connector_id: str, tools: Any) -> Any:
+        return await (await _platform_servers(entrypoint, say)).one(owner, connector_id, tools)
+
+    async def list_tools(url: str, _access: str) -> Any:
+        """The same for everybody. That the loan's Card still stands was looked at before; each call is checked with it."""
+        return await (await _platform_servers(entrypoint, say)).tools_at(url)
+
+    async def asks_each_time(found: Any, resource: str) -> bool:
+        from connection_hub.delegated_credentials.resource_operations import resource_matches
+        from connection_hub.invocation_policy.models import POLICY_ONCE
+
+        policies = _invocation_policy_service(entrypoint)
+        for card in (found.caller_card, found.control_card):
+            for policy in await policies.list_for_card(owner_subject=card.grantor_subject, access_id=card.access_id):
+                if policy.mode == POLICY_ONCE and (policy.authority.resource == resource
+                                                   or resource_matches(policy.authority.resource, resource)):
+                    return True
+        return False
+
+    async def send(url: str, access: str, tool: str, arguments: Mapping[str, Any]) -> Any:
+        return await _own_server(entrypoint).call_tool(
+            connector_id=TOOLS_OF, endpoint=_own_address(url), transport="streamable-http",
+            headers={"Authorization": f"Bearer {access}"}, tool_name=tool, arguments=arguments)
+
+    return PlatformLoans(
+        one=one, list_tools=list_tools, allowed=allowed_by_project, files_too=files_by_project,
+        asks_each_time=asks_each_time, send=send, recipients=_mail_recipients(entrypoint),
+        count=functools.partial(_count_mail, entrypoint), count_unasked=functools.partial(_count_mail, entrypoint),
+        count_wrong_channels=functools.partial(_count_wrong_channels, entrypoint),
+        count_mail_heads=functools.partial(_count_mail_heads, entrypoint),
+        mailboxes=_other_mailboxes(entrypoint) if _other_mailbox_enabled(entrypoint) else None, cards=LoanCards(
+            access=lambda: _automation_access_service(entrypoint, None),
+            person=lambda subject: _present_person(entrypoint, subject)))
+
+
+def _old_yeses(entrypoint: Any, say: ServersSay | None = None) -> OldYeses:
+    """What people allowed before the services of a project, and how it goes over to them."""
+    lender, say = _project_account_lender(entrypoint), say or ServersSay(_own_server_says)
+
+    async def successors() -> Any:
+        return await (await _platform_servers(entrypoint, say)).successors()
+
+    async def entry(owner: str, connector_id: str) -> Any:
+        found = await (await _platform_servers(entrypoint, say)).one(owner, connector_id)
+        if found is None:   # its provider doesn't give what the kind needs
+            raise ProjectAccountRefused("lender_must_allow_at_the_provider")
+        return PlatformConnector(owner_subject=owner, entry=found)
+
+    async def account(owner: str, account_id: str) -> Any:
+        return await _delegated_to_kdcube_store(entrypoint, owner).get_account(account_id)
+
+    return OldYeses(old=_project_account_stores(entrypoint)[0], new=_project_server_loans(entrypoint),
+                    cards=_platform_loans(entrypoint, say).cards, successors=successors, lender=lender, standing=lender.standing,
+                    entry=entry, account=account, secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint),
+                    changed=lender.changed, personal=project_accounts.personal_rights(_project_accounts_config(entrypoint).own_agents_rights),
+                    claim_of=project_accounts.claims_by_right(_connections_config(entrypoint)))
+
+
+async def _present_person(entrypoint: Any, subject: str) -> Dict[str, Any]:
+    """Somebody's roles as the platform has them now. The server a loan's Card is for reads the same at each call."""
+    from kdcube_ai_app.apps.chat.sdk.identity_authority import (
+        PlatformAuthorityResolutionError, resolve_native_platform_identity,
+    )
+
+    tenant, project = _runtime_tenant_project(entrypoint)
+    try:
+        person = await resolve_native_platform_identity(tenant=tenant, project=project, platform_user_id=subject)
+    except PlatformAuthorityResolutionError as exc:
+        if exc.status_code == 503:
+            raise ProjectAccountRefused("project_server_unavailable", retryable=True) from None
+        LOGGER.warning("[connection-hub.platform-loans] the lender's roles can't be read: %s", exc.reason)
+        if exc.reason == "target_authority_identity_disabled":
+            raise LenderMayNot("lender_may_not_lend_this") from None
+        # not known here, or a way of signing in whose people this platform can't look up: no Card, and nothing ends
+        raise ProjectAccountRefused("lender_may_not_lend_this") from None
+    return {"user_id": person.user_id, "sub": person.user_id, "roles": list(person.roles),
+            "permissions": list(person.permissions)}
+
+
+def _own_address(url: str) -> str:
+    """The same server on this machine, or an error: an access of a loan's Card goes to no other address."""
+    from urllib.parse import urlsplit
+
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_mcp import (
+        kdcube_runtime_local_base, self_hosted_url,
+    )
+
+    address, here = self_hosted_url({"self_hosted": True}, url), urlsplit(kdcube_runtime_local_base())
+    if urlsplit(address)[:2] != here[:2]:
+        raise ValueError("not_on_this_machine")
+    return address
+
+
+def _own_server(entrypoint: Any) -> Any:
+    """The connection to this machine and to nothing else, whatever is set for outside servers. Its servers run on this same
+    release: a call is one request, and counts once on the Card of its loan. A KDCube that can't be told so asks each server
+    for its protocol version first, as before: the call works there too, and counts twice."""
+    from inspect import signature
+    from urllib.parse import urlsplit
+
+    from connection_hub.remote_mcp import RemoteMCPEndpointPolicy
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_mcp import kdcube_runtime_local_base
+    from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.remote_mcp.host import KDCubeRemoteMCPTransport
+
+    here = str(urlsplit(kdcube_runtime_local_base()).hostname or "")
+    told = {"server_of_this_release": True} if "server_of_this_release" in signature(KDCubeRemoteMCPTransport).parameters else {}
+    return KDCubeRemoteMCPTransport(endpoint_policy=RemoteMCPEndpointPolicy(
+        allow_http=True, allowed_hosts=frozenset({here})), **told)
+
+
+async def _accounts_in_settings(entrypoint: Any, request: Any, owner: str) -> list[dict[str, str]] | None:
+    """Which accounts the settings of a project name. None: that can't be read now, and a page must not call an account unused."""
+    try:
+        named = await (await _automation_access_service(entrypoint, request)).accounts_in_settings(grantor_subject=owner)
+        return [{"project_ref": ref, "provider_id": provider, "account_id": account} for ref, provider, account in named]
+    except Exception as exc:  # noqa: BLE001 - its kind only; the rest of the answer stays
+        LOGGER.warning("[connection-hub.project-servers] accounts in settings can't be read: %s", type(exc).__name__)
+        return None
+
+
+async def _links_of_account(entrypoint: Any, owner: str, provider_id: str, account_id: str) -> tuple[str, ...]:
+    """Under which client ids projects use a person's account now, of both kinds of link."""
+    if project_accounts is None or getattr(entrypoint, "pg_pool", None) is None:
+        return ()
+    lent = await _project_account_stores(entrypoint)[0].open_of_lender(owner)
+    served = await _project_server_loans(entrypoint).open_of_lender(owner)
+    return (*(client_of(loan["loan_id"]) for loan in lent if (loan["provider_id"], loan["account_id"]) == (provider_id, account_id)),
+            *(client_of(loan["loan_id"]) for loan in served
+              if is_platform(loan["connector_id"]) and account_of(loan["connector_id"]) == (provider_id, account_id)))
+
+
+async def _end_links_of_account(entrypoint: Any, owner: str, provider_id: str, account_id: str) -> bool:
+    """After a person's account was removed, and before one that isn't there is connected: no project has a link to it any
+    more. False: one may still stand, also after three tries. What had ended by then stays ended, so each try only does the
+    rest."""
+    if project_accounts is None or getattr(entrypoint, "pg_pool", None) is None:
+        return True
+    for wait in (0.2, 1.0, None):
+        try:
+            await _project_account_stores(entrypoint)[0].end_account(
+                lender_subject=owner, provider_id=provider_id, account_id=account_id, ended_by=owner)
+            await _end_platform_loans(entrypoint, owner, provider_id, account_id)
+            return True
+        except Exception as exc:  # noqa: BLE001 - its kind only
+            LOGGER.warning("[connection-hub.delegated_to_kdcube] projects' links to a removed account not ended account=%s: %s",
+                           account_id, type(exc).__name__)
+            if wait is not None:
+                await asyncio.sleep(wait)
+    return False
+
+
+async def _end_links_left_behind(entrypoint: Any, owner: str) -> None:
+    """Before a person's list of links is shown: one to an account that is gone ends. It stayed when the Hub stopped between
+    the account's removal and the end of its links. An account that can't be read counts as there."""
+    try:
+        lent = await _project_account_stores(entrypoint)[0].open_of_lender(owner)
+        served = await _project_server_loans(entrypoint).open_of_lender(owner)
+        linked = {(loan["provider_id"], loan["account_id"]) for loan in lent} | {
+            account_of(loan["connector_id"]) for loan in served if is_platform(loan["connector_id"])}
+        store = _delegated_to_kdcube_operations(entrypoint, owner).store
+        for provider_id, account_id in sorted(linked - {("", "")}):
+            if await store.get_account(account_id, for_write=True) is None:   # the strict read: a failed one raises
+                await _end_links_of_account(entrypoint, owner, provider_id, account_id)
+    except Exception as exc:  # noqa: BLE001 - its kind only; the list is shown all the same
+        LOGGER.warning("[connection-hub.delegated_to_kdcube] links left behind not looked for: %s", type(exc).__name__)
+
+
+async def _end_platform_loans(entrypoint: Any, owner: str, provider_id: str, account_id: str) -> None:
+    """A person's account was removed: every project's use of it at this platform's own servers ends, record and Card.
+    An error is the caller's."""
+    loans, cards, used = _project_server_loans(entrypoint), _platform_loans(entrypoint).cards, set()
+    for loan in await loans.open_of_lender(owner):
+        if is_platform(loan["connector_id"]) and account_of(loan["connector_id"]) == (provider_id, account_id):
+            await loans.end(project_ref=loan["project_ref"], loan_id=loan["loan_id"], ended_by=owner, reason=END_ACCOUNT)
+            await cards.end(loan)
+            used.add((loan["project_ref"], loan["own_agents"]))
+    await _mail_recipients(entrypoint).forget_account(lender_subject=owner, provider_id=provider_id, account_id=account_id)
+    if used:
+        changed = _project_account_lender(entrypoint).changed
+        await asyncio.gather(*(changed(project_ref, owner, own_agents) for project_ref, own_agents in used))
+
+
+def _project_yes(entrypoint: Any, request: Any) -> ProjectYes:
+    """The project's own yes to this platform's services, for the signed-in person of this request."""
+    async def kinds() -> Any:
+        names = ServiceNames(await _delegated_to_kdcube_oauth_state_secret(entrypoint))   # as in the list of accounts
+        found = await (await _platform_servers(entrypoint)).ticked_kinds()
+        return [(names.at(service), resource, needs, said) for service, resource, needs, said in found]
+
+    async def personal_services(project_ref: str, services: tuple[str, ...]) -> set[str]:
+        # The application's current mode is authoritative even when this person has no loan yet.
+        owner = _protected_lifecycle_actor(entrypoint)
+        asked = [{"subject": owner, "service": service, "own_agents": True} for service in services]
+        try:
+            async with asyncio.timeout(project_servers.LOOK_SECONDS):
+                roles = await _project_account_lender(entrypoint).uses(project_ref, owner, asked)
+            return {service for service, role in zip(services, roles, strict=True) if role.chosen}
+        except Exception as exc:
+            raise project_accounts.ProjectAccountRefused("project_server_unavailable", retryable=True) from exc
+
+    return ProjectYes(user=_platform_user_payload(entrypoint) or {}, kinds=kinds, request_id=_audit_request_id(request),
+                      cards=lambda: entrypoint._project_control_card_access(request), personal_services=personal_services)
+
+
+def _project_servers_for_people(entrypoint: Any) -> Any:
+    tenant, project = _runtime_tenant_project(entrypoint)
+    application = _project_account_authority(entrypoint)[0] or "none"
+    lender, config = _project_account_lender(entrypoint), _project_servers_config(entrypoint)
+    say = ServersSay(_own_server_says)
+
+    async def seen_by(person: str, resource: str) -> Any:
+        return await (await _platform_servers(entrypoint, say)).seen_by(person, resource)
+
+    return project_servers.ProjectServers(
+        seen_by=seen_by,
+        loans=_project_server_loans(entrypoint), trace=_project_account_stores(entrypoint)[2],
+        questions=project_accounts.PostgresProjectAccountQuestions(
+            pool=entrypoint.pg_pool, tenant=tenant, project=project, application=project_servers.questions_of(application)),
+        servers=_lent_servers(entrypoint), rule=ServerRule(config.own_hosts), counts_for=config.counts_for,
+        lender=lender, tell=lender.tell, standing=lender.standing, changed=lender.changed, uses=lender.uses,
+        secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint), platform=_platform_loans(entrypoint, say),
+        old=_old_yeses(entrypoint, say), shared_connectors_on_machines=config.shared_connectors_on_machines,
+        rights=_application_rights(entrypoint), application=application,
+        reached=lambda accounts: _hour_reached(entrypoint).read(accounts))
+
+
+def _project_server_lists(entrypoint: Any) -> Any:
+    """None: every reader asks the outside server for its tools. The server keeps no copy (``project_server_lists.KeptLists`` could)."""
+    return None
+
+
+def _project_server_tools(entrypoint: Any) -> Any:
+    """The outside servers an agent's project may use, for its list of tools; None while this is off."""
+    from connection_hub.invocation_policy.models import POLICY_ONCE
+    from connection_hub.remote_mcp import connector_id_from_resource
+
+    config = _project_servers_config(entrypoint)
+    if getattr(entrypoint, "pg_pool", None) is None or not config.enabled or not config.own_hosts:
+        return None
+
+    async def asks_each_time(found: Any) -> bool:
+        """Whether the Card or the Control wants a person asked before any outside server is used."""
+        policies = _invocation_policy_service(entrypoint)
+        for card in (found.caller_card, found.control_card):
+            for policy in await policies.list_for_card(owner_subject=card.grantor_subject, access_id=card.access_id):
+                if policy.mode == POLICY_ONCE and connector_id_from_resource(policy.authority.resource):
+                    return True
+        return False
+
+    async def service_name(owner: str, endpoint: str) -> str:
+        return (await _service_names(entrypoint).of(owner)).get(remote_mcp_names.address_of(endpoint), "")
+
+    say = ServersSay(_own_server_says)
+
+    async def several_kinds() -> Any:
+        return await (await _platform_servers(entrypoint, say)).several_kinds()
+
+    issuance = _ACCEPTED_ISSUANCE.get(_runtime_tenant_project(entrypoint))
+    core = _application_rights_core(entrypoint) if issuance is not None else None
+    upload_acts = _upload_acts(entrypoint)
+    door = ProjectServerDoor(
+        loans=_project_server_loans(entrypoint), trace=_project_account_stores(entrypoint)[2],
+        composition=_agent_composition(entrypoint),
+        lender_role=project_accounts.lender_role(_project_account_lender(entrypoint)),
+        chosen=lambda card: _project_account_choice(entrypoint, card), asks_each_time=asks_each_time,
+        servers=_lent_servers(entrypoint), rule=ServerRule(config.own_hosts), counts_for=config.counts_for,
+        secret=lambda: _delegated_to_kdcube_oauth_state_secret(entrypoint), service_name=service_name,
+        lists=_project_server_lists(entrypoint), platform=_platform_loans(entrypoint, say), old=_old_yeses(entrypoint, say),
+        uses=_project_account_lender(entrypoint).uses, scan=Scanner.read(_connections_config(entrypoint).get("file_scan")),
+        staged=_staged_files(entrypoint), upload_slots=upload_acts,
+        beside=FilesBeside(files=_upload_act_files(entrypoint), slots=upload_acts, a_day=config.file_copies_a_day),
+        waiting=_waiting_calls(entrypoint),
+        told=_project_account_lender(entrypoint).waiting_call, places=_outside_limits(entrypoint).place,
+        all_calls_from_here=config.all_calls_from_here,
+        shared_connectors_on_machines=config.shared_connectors_on_machines, refuse_without_machine=config.refuse_without_machine,
+        rights_store=_application_rights(entrypoint) if getattr(entrypoint, "pg_pool", None) is not None else None,
+        rights_application=_project_account_authority(entrypoint)[0],
+        rights_publisher=core[0] if core is not None else None, issuance=issuance,
+        count_reported=functools.partial(_count_permitted_calls, entrypoint),
+        receipts=server_traffic.Receipts(store=_server_traffic_receipts(entrypoint), send=_project_account_lender(entrypoint).server_traffic))
+    return ProjectServerTools(several_kinds=several_kinds, door=door,
+                              uploads=OwnerUpload(door=door, files=_upload_act_files(entrypoint), records=upload_acts))
+
+
+def _noted(request: Any, service: Any, servers: Any) -> Any:
+    """A person's own services as their agent uses them straight. Where no project uses services nobody needs to know."""
+    if service is None or servers is None:
+        return service
+
+    async def note() -> None:
+        view = DelegatedCredentialView.from_request(request)
+        await servers.gave_others_text(access_id=view.registry_access_id, client_id=view.client_id)
+    return NotedService(service, note)
+
+
+async def _end_server_loans(entrypoint: Any, owner: str, connector_id: str) -> Dict[str, Any] | None:
+    """Before its owner removes a server: no project uses it any more. A failure is answered."""
+    if getattr(entrypoint, "pg_pool", None) is None:
+        return None
+    try:
+        loans = _project_server_loans(entrypoint)
+        used = {(loan["project_ref"], loan["own_agents"]) for loan in await loans.open_of_lender(owner)
+                if loan["connector_id"] == connector_id}
+        await loans.end_server(lender_subject=owner, connector_id=connector_id, ended_by=owner)
+    except Exception as exc:  # noqa: BLE001 - its kind only
+        LOGGER.warning("[connection-hub.project-servers] projects' use not ended: %s", type(exc).__name__)
+        return {"ok": False, "error": "project_use_not_ended", "status": 503, "retryable": True}
+    if used:
+        changed = _project_account_lender(entrypoint).changed
+        await asyncio.gather(*(changed(project_ref, owner, own_agents) for project_ref, own_agents in used))
+    return None
+
+
+async def _sign_ins_refused(entrypoint: Any, owner: str, connectors: Any) -> frozenset[str]:
+    """Which of this person's servers refused the sign-in they have now, as a project's use of them found out."""
+    if getattr(entrypoint, "pg_pool", None) is None or not _project_servers_config(entrypoint).enabled:
+        return frozenset()
+    now = {one.connector_id: incarnation_of(one) for one in connectors}
+    try:
+        loans = await _project_server_loans(entrypoint).open_of_lender(owner)
+    except Exception as exc:  # noqa: BLE001 - the person's list doesn't wait for this
+        LOGGER.warning("[connection-hub.project-servers] a sign-in's state can't be read: %s", type(exc).__name__)
+        return frozenset()
+    return frozenset(loan["connector_id"] for loan in loans if loan["sign_in_refused_at"] is not None
+                     and now.get(loan["connector_id"]) == loan["incarnation"])
+
+
+def _browser_session(entrypoint: Any) -> str:
+    routing = getattr(getattr(entrypoint, "comm_context", None), "routing", None)
+    return str(getattr(routing, "session_id", "") or "").strip()
+
+
+def _delegated_to_kdcube_operations(entrypoint: Any, platform_user_id: str, *, mailbox_catalog: bool = False) -> Any:
     async def _consent_granted_notifier(
         *, provider_id: str, connector_app_id: str, claims: list, account_id: str,
     ) -> None:
@@ -2403,13 +3627,21 @@ def _delegated_to_kdcube_operations(entrypoint: Any, platform_user_id: str) -> A
             connection_hub_bundle_id=BUNDLE_ID,
         )
 
-    return operations_for_user(
+    config = delegated_to_kdcube_config(getattr(entrypoint, "bundle_props", {}) or {})
+    if mailbox_catalog:
+        # Discovery for the browser only. The generic SDK broker's provider config stays unchanged.
+        mailbox = other_mailbox.catalog_provider(enabled=config.enabled and _other_mailbox_enabled(entrypoint))
+        config = replace(config, providers={**config.providers, other_mailbox.PROVIDER: mailbox})
+    operations = operations_for_user(
         user_id=platform_user_id,
-        config=delegated_to_kdcube_config(getattr(entrypoint, "bundle_props", {}) or {}),
+        config=config,
         bundle_id=BUNDLE_ID,
         store=_delegated_to_kdcube_store(entrypoint, platform_user_id),
         consent_granted_notifier=_consent_granted_notifier,
     )
+    operations.connects_new = lambda provider_id, account_id: _end_links_of_account(
+        entrypoint, platform_user_id, provider_id, account_id)
+    return operations
 
 
 def _incident_id() -> str:
@@ -2522,31 +3754,22 @@ def _account_connect_attempt_unavailable(state: str, *, why: str) -> OneTimeStat
     return OneTimeStateUnavailable(ACCOUNT_CONNECT_ATTEMPT_UNAVAILABLE, reason=_ACCOUNT_CONNECT_ATTEMPT_REASON)
 
 
-def _verified_account_connect_state(state: str, secret: str) -> dict[str, Any]:
-    """The callback state's payload, authenticated first, then checked for expiry.
+async def _consumed_account_connect_state(
+    state_store: OAuthStateStore, state: str, secret: str
+) -> dict[str, Any]:
+    """The connection context behind the callback state, consumed once.
 
-    Authenticity uses the package's own signer over the decoded payload (its
-    encoding is canonical: sorted keys, compact JSON), so only a state this
-    Hub signed passes. Only then is its ``exp`` read. Unreadable, inauthentic
-    and expired states are all ``account_connect_attempt_unavailable``: the
-    person starts again. The package verifies the state once more when it
-    consumes it; a state crossing its expiry in between is classified by the
-    caller from this verified payload.
+    The state is a random reference with this Hub's signature; its context is
+    only in the state store. The package checks the signature before it touches
+    the store, then the record's nonce and expiry. An unreadable, inauthentic
+    or expired state is ``account_connect_attempt_unavailable``: the person
+    starts again. The store's own coded outcomes pass through unchanged.
     """
     raw = str(state or "").strip()
     try:
-        payload = peek_state_payload(raw)
-        authentic = hmac.compare_digest(sign_state(payload, secret), raw)
-    except Exception:
-        raise _account_connect_attempt_unavailable(raw, why="unreadable") from None
-    if not authentic:
-        raise _account_connect_attempt_unavailable(raw, why="not_authentic")
-    try:
-        expires_at = int(payload.get("exp") or 0)
-    except (TypeError, ValueError):
-        expires_at = 0
-    if expires_at < int(time.time()):
-        raise _account_connect_attempt_unavailable(raw, why="expired")
+        payload = await consume_oauth_state(state_store, state=raw, secret=secret)
+    except ValueError:
+        raise _account_connect_attempt_unavailable(raw, why="not_valid") from None
     if not str(payload.get("user_id") or "").strip():
         raise _account_connect_attempt_unavailable(raw, why="no_user")
     return payload
@@ -2591,7 +3814,14 @@ async def _delegated_to_kdcube_oauth_state_secret(entrypoint: Any) -> str:
     )
 
 
-def _delegated_to_kdcube_oauth_callback_url(entrypoint: Any, request: Any) -> str:
+def _delegated_to_kdcube_oauth_callback_url(entrypoint: Any, request: Any, *, returned: bool = False) -> str:
+    """Where a sign-in at a configured provider comes back to: the short address when one is set, otherwise the full one.
+
+    ``connections.delegated_to_kdcube.oauth.callback_path`` names a path of this server that a site serves for
+    ``delegated_to_kdcube_oauth_callback``. With ``returned`` it is the address this very return came by, because the
+    provider wants the one the sign-in began with: one that began before the setting still ends.
+    """
+
     connections = entrypoint.bundle_prop("connections", {}) or {}
     raw = connections.get("delegated_to_kdcube") if isinstance(connections, Mapping) else {}
     cfg = dict(raw) if isinstance(raw, Mapping) else {}
@@ -2599,6 +3829,9 @@ def _delegated_to_kdcube_oauth_callback_url(entrypoint: Any, request: Any) -> st
     base = str(oauth.get("public_base_url") or "").strip().rstrip("/")
     if not base:
         base = _request_origin(request).rstrip("/")
+    short = _short_return_path(oauth)
+    if short and (not returned or _returned_by_path(request, short)):
+        return f"{base}{short}"
     tenant, project = _runtime_tenant_project(entrypoint)
     return (
         f"{base}/api/integrations/bundles/{tenant}/{project}/"
@@ -2627,7 +3860,7 @@ async def _delegated_to_kdcube_client_secret(
 
 
 def _delegated_to_kdcube_refresh_lock(entrypoint: Any) -> RedisRefreshLock:
-    """One provider-token refresh at a time per connected account, across processes (W371)."""
+    """One provider-token refresh at a time per connected account, across processes."""
 
     tenant, project = _runtime_tenant_project(entrypoint)
     redis = getattr(entrypoint, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
@@ -2667,6 +3900,7 @@ def _delegated_to_kdcube_html_done(
     body: str,
     link: str = "",
     notify: Mapping[str, Any] | None = None,
+    stays_open: bool = False,
 ) -> HTMLResponse:
     safe_title = html.escape(str(title or ""))
     safe_body = html.escape(str(body or ""))
@@ -2679,13 +3913,14 @@ def _delegated_to_kdcube_html_done(
         # plan/account cards already reflect the approval. Closing is
         # best-effort — browsers may refuse for a tab with history.
         payload = json.dumps(dict(notify))
+        closing = "" if stays_open else "setTimeout(function(){try{window.close()}catch(e){}},1200);"
         notify_html = (
             "<script>"
             "try{"
             f"new BroadcastChannel({json.dumps(DELEGATED_TO_KDCUBE_BROADCAST_CHANNEL)})"
             f".postMessage({payload});"
             "}catch(e){}"
-            "setTimeout(function(){try{window.close()}catch(e){}},1200);"
+            f"{closing}"
             "</script>"
         )
     content = (
@@ -2701,6 +3936,160 @@ def _delegated_to_kdcube_html_done(
         f"<h1>{safe_title}</h1><p>{safe_body}</p>{link_html}{notify_html}</body></html>"
     )
     return HTMLResponse(content=content)
+
+
+def _returning_session_user(entrypoint: Any, request: Any) -> str:
+    """The user of the session in the browser a provider sent back; "" when nobody is signed in.
+
+    The platform attaches the session it verified to a public call too. It also
+    takes a sign-in from the address; whoever made the link chose that one, so
+    here it counts as nobody.
+    """
+
+    if any(extract_auth_tokens_from_query_params(getattr(request, "query_params", None) or {})):
+        return ""
+    comm = getattr(entrypoint, "comm", None)
+    context_user = getattr(getattr(entrypoint, "comm_context", None), "user", None)
+    for holder in (comm, context_user):
+        user_type = getattr(holder, "user_type", None)
+        if str(getattr(user_type, "value", user_type) or "").strip().lower() == "anonymous":
+            return ""
+    user_id = str(getattr(comm, "user_id", None) or "").strip()
+    return "" if user_id == "anonymous" else user_id
+
+
+def _returning_person(entrypoint: Any, request: Any) -> str:
+    """The platform person of that session, as the start of a connection stored them."""
+
+    return _platform_user_id(entrypoint) if _returning_session_user(entrypoint, request) else ""
+
+
+def _signed_state_person(state: str) -> str:
+    """The person a readable signed state names, for the comparison only.
+
+    The callback that uses the state verifies its signature itself; a changed
+    name passes this comparison and fails there.
+    """
+
+    try:
+        return str(peek_state_payload(state).get("user_id") or "").strip()
+    except Exception:
+        return ""
+
+
+async def _require_remote_mcp_starter(entrypoint: Any, request: Any, state: str) -> bool:
+    """Refuse the return of an outside server's sign-in to anybody but its starter.
+
+    A refused attempt is used up. A missing state cannot identify a returning owner.
+    """
+
+    store = BundleStorageRemoteMCPOAuthStateStore(
+        _storage_root_or_error(entrypoint),
+        secret_store=KDCubeRemoteMCPSecretStore(bundle_id=BUNDLE_ID),
+    )
+    owner = await store.owner_of(state)
+    if not owner:
+        return False
+    try:
+        require_person_who_started(started_by=owner, signed_in=_returning_person(entrypoint, request))
+    except ConnectReturnRefused:
+        await store.consume(state=state)
+        raise
+    return True
+
+
+_SIGN_IN_IS_OVER = frozenset({"oauth_state_missing_or_used", "oauth_state_expired"})
+# What a server may name as its reason on the way back (RFC 6749, 8707). Anybody can write there: another word stays out of the log
+_SERVER_REASONS = frozenset({
+    "access_denied", "invalid_request", "invalid_scope", "invalid_target", "server_error", "temporarily_unavailable",
+    "unauthorized_client", "unsupported_response_type"})
+
+
+async def _service_naming(entrypoint: Any) -> ServiceNames:
+    return ServiceNames(await _delegated_to_kdcube_oauth_state_secret(entrypoint))
+
+
+def _named_projects(value: Any) -> list[str]:
+    """The projects a page names, as a list or with commas between them."""
+    named = value.split(",") if isinstance(value, str) else value if isinstance(value, (list, tuple)) else []
+    return [one.strip() for one in named if isinstance(one, str) and one.strip()][:200]
+
+
+async def _shown_connector(entrypoint: Any, connector: Any, naming: Optional[ServiceNames] = None) -> Dict[str, Any]:
+    """A connection as its owner's page gets it. An address that could hold a key stays here: the page gets the host, and
+    the name projects know the service by. Both say nothing for certain while the address can't be read."""
+    naming = naming or await _service_naming(entrypoint)
+    shown = connector.to_public_dict()
+    for tools in (shown.get("tools"), shown.get("pending_tools")):
+        for tool in tools or ():
+            tool.update(for_page(connector, tool["name"]))
+    return {**shown, "endpoint": address_for_others(connector.endpoint),
+            "service": naming.of(connector), "address_missing": connector.address_missing}
+
+
+_WANTS_OWN_APP = frozenset({"oauth_dynamic_client_registration_unavailable", "oauth_provisioned_client_required"})
+
+
+async def _remote_mcp_start_failed(
+    exc: Exception, *, endpoint: str, entrypoint: Any, request: Any, owner: str, connector_id: str
+) -> Dict[str, Any]:
+    """A sign-in that didn't begin. The log says at which server and why; the address's path and query stay out of it, and
+    so does a host whose name could be the key.
+
+    A server that lets us in only by an app its person makes there wants to know where the browser comes back. Without
+    that address nobody can make one, so the refusal names it.
+    """
+    failure = _remote_mcp_failure(exc)
+    if failure.get("error") in _WANTS_OWN_APP and (
+            back := await _own_app_callback_url(entrypoint, request, owner=owner, connector_id=connector_id)):
+        failure["details"] = {**failure.get("details", {}), "oauth_callback_url": back}
+    LOGGER.warning("[connection-hub.remote_mcp] sign-in not begun code=%s host=%.253r", failure.get("error"),
+                   urlsplit(host_of(endpoint)).hostname or "")
+    return failure
+
+
+def _remote_mcp_return_failed(
+    failure: Mapping[str, Any], *, request: Any, state: str, provider_error: str, notify_board: bool = False,
+) -> HTMLResponse:
+    """The page after a sign-in at an outside server that connected nothing. The reason's code stands in the log only."""
+    code = str(failure.get("error") or "remote_mcp_oauth_failed")
+    LOGGER.warning(
+        "[connection-hub.remote_mcp] sign-in not completed code=%s server_reason=%s state=%s", code,
+        provider_error if provider_error in _SERVER_REASONS or not provider_error else "other", state_digest(state) if state else "")
+    title = "Not connected"
+    if code == "oauth_provider_denied" and provider_error == "access_denied":
+        reason = "cancelled"
+        body = "You chose not to allow it. Nothing was connected."
+    elif code == "oauth_connected_service_refused":
+        reason = "refused"
+        body = "The service refused the connection."
+    elif code in _SIGN_IN_IS_OVER:
+        reason = "ended"
+        body = "This sign-in is over. Start it again where you began."
+    else:
+        reason = "failed"
+        title, body = "Connection failed", str(failure.get("message") or "It could not be connected. Try again.")
+    notify = {
+        "type": "remote_mcp.connector.not_connected",
+        "reason": reason,
+        "state_id": state_digest(state.strip()),
+    } if notify_board else None
+    return _delegated_to_kdcube_html_done(
+        title=title, body=body, link=_request_origin(request), notify=notify, stays_open=True,
+    )
+
+
+def _connect_return_refused(exc: ConnectReturnRefused, *, request: Any, state: str) -> HTMLResponse:
+    LOGGER.warning(
+        "[connection-hub.connect] return refused code=%s state=%s",
+        exc.code,
+        state_digest(state) if state else "",
+    )
+    return _delegated_to_kdcube_html_done(
+        title="Connection failed",
+        body=exc.reason,
+        link=_request_origin(request),
+    )
 
 
 def _delegated_client_capability_payload(request: Any, *, resource: str | None = None) -> list[dict[str, Any]]:
@@ -2855,9 +4244,9 @@ async def _bootstrap_descriptor_authenticators(entrypoint: Any) -> int:
 
 
 async def _ensure_request_authenticators(entrypoint: Any) -> int:
-    """The request-authenticator schema, then the descriptor's authenticators, on every Hub load (W880).
+    """The request-authenticator schema, then the descriptor's authenticators, on every Hub load.
 
-    A failed schema setup fails the load visibly (the platform retries it): before W880 it was only logged, and
+    A failed schema setup fails the load visibly (the platform retries it): before, it was only logged, and
     a Hub that lost a concurrent-load race served without bootstrapping its request authenticators. A failing
     descriptor bootstrap is logged, as before.
     """
@@ -3379,7 +4768,7 @@ _SERVING_APP_MODULES = ("kdcube_ai_app.apps.chat.proc.web_app", "kdcube_ai_app.a
 
 
 def _serving_process_app() -> Any:
-    """The web app of the process this code runs in, for an in-process carrier (W2437)."""
+    """The web app of the process this code runs in, for an in-process carrier."""
     import sys
     from starlette.datastructures import State
 
@@ -3760,7 +5149,7 @@ def _edge_subject(edge: Mapping[str, Any] | None, challenge: Mapping[str, Any] |
     return str(source.get("subject") or (challenge or {}).get("provider_subject") or "").strip()
 
 
-# W609: a service-only reverse lookup (platform user -> provider subject).
+# A service-only reverse lookup (platform user -> provider subject).
 # It discloses one provider subject per platform user, so it is open only to a
 # registered admission service whose resources name that provider, verified by
 # its HMAC peer proof; the request's user session is never consulted.
@@ -3869,7 +5258,7 @@ async def _identity_provider_subject_resolve(entrypoint: Any, payload: Mapping[s
     return {"ok": True, "provider": provider, "provider_subject": subjects[0]}
 
 
-# W1874: one person confirms one action on their own device, and Hub issues
+# One person confirms one action on their own device, and Hub issues
 # nothing (connection_hub.delegated_credentials.action_confirmation). A
 # registered admission service whose resources name the action-confirmation
 # resource creates and polls one, with its own one-use HMAC proof; only the
@@ -4016,8 +5405,8 @@ async def _action_confirmation_decide(entrypoint: Any, payload: Mapping[str, Any
     return {"ok": True, "state": decision}
 
 
-# W615: a project operation authorized for one PROVEN person, not the request's caller.
-# Problem Board's Telegram webhook runs under one bound caller, so the ordinary
+# A project operation authorized for one PROVEN person, not the request's caller.
+# the project host's Telegram webhook runs under one bound caller, so the ordinary
 # project_operation_authorize would decide for that caller, not the member who
 # wrote. This operation is open only to a registered admission service whose
 # resources name the provider, proven by its own HMAC (token-less, domain
@@ -4256,12 +5645,73 @@ _SLOW_LISTING_MS = 1000.0
 _INVOCATION_POLICY_READ_LIMIT = 50
 
 
+def _project_of_listed(item: Mapping[str, Any]) -> str:
+    """The project of an agent's Card as the list shows it: only an application's Control names one."""
+    linked = item.get("control_card")
+    binding = linked.get("binding") if isinstance(linked, Mapping) else None
+    named = isinstance(binding, Mapping) and binding.get("issuer_kind") == "application"
+    return str(binding.get("issuer_ref") or "") if named else ""
+
+
+async def _with_project_accounts_word(entrypoint: Any, shown: Any) -> Any:
+    """A waiting request, with what the person said before about this agent and what their projects share.
+
+    Only to read: an approval doesn't change that word, so a page that shows it makes no yes out of an earlier no. It is
+    left out while no project may use such accounts, and when it can't be read: then the page says nothing about it."""
+    if getattr(shown, "status_code", 0) != 200 or not _project_accounts_config(entrypoint).enabled:
+        return shown
+    try:
+        answer = json.loads(shown.body)
+        word = await _project_account_switch(entrypoint).said_about(
+            owner=answer["grantor"]["subject"], client_id=answer["client"]["client_id"])
+    except Exception as exc:  # noqa: BLE001 - the request itself is shown all the same
+        LOGGER.warning("[connection-hub.project-accounts] the earlier word can't be read: %s", type(exc).__name__)
+        return shown
+    return JSONResponse({**answer, "project_accounts": word},
+                        headers={name: value for name, value in shown.headers.items()
+                                 if name.lower() not in {"content-length", "content-type"}})
+
+
+async def _with_project_account_switches(entrypoint: Any, listing: Dict[str, Any]) -> None:
+    """Each of the owner's agents that works in a project, with their choice about its accounts.
+
+    The choice is there while accounts are used here at all. An earlier no to an agent without a project is told, so that
+    approving it again can't turn it into a yes.
+    """
+    config = _project_accounts_config(entrypoint)
+    if listing.get("ok") is not True or not config.enabled or getattr(entrypoint, "pg_pool", None) is None:
+        return
+    owner = str(listing.get("platform_user_id") or "").strip()
+    items = [item for item in listing.get("items") or []
+             if item.get("grantor_subject") == owner and item.get("source") != "control"]
+    switch = _project_account_switch(entrypoint)
+    try:
+        chosen = await switch.chosen_of(owner=owner, cards=[
+            (str(item.get("client_id") or ""), str(item.get("access_id") or ""), _project_of_listed(item))
+            for item in items])
+        taken_out = await switch.took_agents_out(owner=owner)
+    except Exception as exc:  # noqa: BLE001 - the page then shows no switch instead of a wrong one
+        LOGGER.warning("[connection-hub.project-accounts] the switches can't be read: %s", type(exc).__name__)
+        return
+    listing["project_accounts"] = True
+    listing["project_accounts_taken_out"] = taken_out
+    for item in items:
+        said = chosen.get(item.get("access_id"))
+        project_ref = _project_of_listed(item)
+        if project_ref:
+            item["project_accounts_on"] = switched_on(
+                card_kind=str(item.get("card_kind") or ""), source=str(item.get("source") or ""), chosen=said)
+        elif said is False:
+            item["project_accounts_no"] = True
+
+
 async def _delegated_access_listing(
     entrypoint: Any, request: Any, user: Mapping[str, Any], timer: Any, *, policies_omitted: bool = False
 ) -> Dict[str, Any]:
     service = await _automation_access_service(entrypoint, request)
     timer.lap("service")
-    response = await service.list_access(user)
+    response = without_loan_cards(await service.list_access(user))
+    await _with_project_account_switches(entrypoint, response)
     if response.get("ok") is not True or policies_omitted:
         return response
     owner = str(response.get("platform_user_id") or "").strip()
@@ -4400,6 +5850,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         # BaseEntrypoint.on_bundle_load (via super) publishes named-service
         # discovery from _named_service_providers().
         await super().on_bundle_load(**kwargs)
+        if _project_accounts_config(self).mail_settings_incomplete:
+            LOGGER.warning("[connection-hub] Project Mail is off. Set mail:read in both project account rights lists.")
         # Consent deep links ship absolute from every surface, including those
         # that never construct a delegated client. Seeding here binds the value
         # once per loaded bundle rather than as a side effect of an unrelated
@@ -4418,6 +5870,33 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             await launch_consent_store(self, *_runtime_tenant_project(self)).ensure_schema()
             if card_succession_store is not None:
                 await card_succession_store(self, *_runtime_tenant_project(self)).ensure_schema()
+            for store in (*_project_account_stores(self), _project_account_switch(self), _project_server_loans(self),
+                          _application_rights(self),
+                          _service_names(self), _mail_recipients(self), _waiting_calls(self), _upload_acts(self), _lent_app_store(self),
+                          _server_traffic_receipts(self)):
+                await store.ensure_schema()
+            rights_config = _project_servers_config(self)
+            issuance, (application, _) = rights_config.reusable_access, _project_account_authority(self)
+            if issuance is not None and rights_config.all_calls_from_here:
+                issuance = application_rights.IssuanceSettings(issuance.generation, False, False)
+            _ACCEPTED_ISSUANCE.pop(_runtime_tenant_project(self), None)
+            if application and await _application_rights(self).set_issuance(application=application, settings=issuance):
+                if issuance is not None:
+                    _ACCEPTED_ISSUANCE[_runtime_tenant_project(self)] = issuance
+            core = _application_rights_core(self)
+            existing_dispatcher = getattr(self, "_application_rights_dispatcher", None)
+            if core is not None and (existing_dispatcher is None or existing_dispatcher.done()):
+                publisher, change_from_record = core
+                deliveries = functools.partial(
+                    _application_rights(self).watch_deliveries,
+                    publisher=publisher, change_from_record=change_from_record, maximum_silence=45,
+                    empty_outcome_wait=rights_config.empty_rights_outcome_wait,
+                    recover=functools.partial(_recover_connector_rights_changes, self),
+                )
+                # It keeps a connection of the pool for as long as it runs: the platform ends it with this load, else each
+                # reload would leave one more behind, with the program of before still at work.
+                self._application_rights_dispatcher = start_bundle_background_task(
+                    lambda _scope: deliveries(), name="connection-hub.application-rights")
         authority_config = _delegated_authority_config(self)
         if authority_config.backend == AUTHORITY_BACKEND_POSTGRESQL:
             if pg_pool is None:
@@ -4439,10 +5918,10 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 "[connection-hub] Redis is explicitly selected as the "
                 "pre-cutover migration source"
             )
-        # W661 option P: the Card pointer/marker rows, before any Card store is built (fail closed if configured
+        # The Card pointer/marker rows, before any Card store is built (fail closed if configured
         # without pg_pool; one-way once activated).
         if await _activate_card_rows(self, pg_pool):
-            LOGGER.info("[connection-hub] on_bundle_load: Card pointer/marker rows active (W661 option P)")
+            LOGGER.info("[connection-hub] on_bundle_load: Card pointer/marker rows active")
         if pg_pool is not None:
             bootstrapped = await _ensure_request_authenticators(self)
             LOGGER.info(
@@ -4451,7 +5930,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             )
         else:
             LOGGER.warning("[connection-hub] on_bundle_load: no pg_pool; request authenticator metadata store unavailable")
-        # P0 (10 Oct 2026): bind legacy project Cards the way new Cards are bound, once, on reload.
+        # Bind legacy project Cards the way new Cards are bound, once, on reload.
         # Idempotent; logs counts only; a failure never blocks the bundle load.
         try:
             await _repair_legacy_project_bindings(self)
@@ -4470,7 +5949,6 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "connections_start_oauth": {"visibility": {"user_types": []}},
                             "connections_disconnect": {"visibility": {"user_types": []}},
                             "connection_edges_list": {"visibility": {"user_types": []}},
-                            "connection_edge_upsert": {"visibility": {"user_types": []}},
                             "connection_edge_remove": {"visibility": {"user_types": []}},
                             "connection_edge_challenge_create": {"visibility": {"user_types": []}},
                             "connection_edge_challenge_claim": {"visibility": {"user_types": []}},
@@ -4544,6 +6022,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "remote_mcp_connector_create": {"visibility": {"user_types": []}},
                             "remote_mcp_connector_refresh": {"visibility": {"user_types": []}},
                             "remote_mcp_connector_accept_descriptor": {"visibility": {"user_types": []}},
+                            "remote_mcp_connector_rename": {"visibility": {"user_types": []}},
                             "remote_mcp_connector_set_enabled": {"visibility": {"user_types": []}},
                             "remote_mcp_connector_start_oauth": {"visibility": {"user_types": []}},
                             "remote_mcp_connector_update_credential": {"visibility": {"user_types": []}},
@@ -4866,7 +6345,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             {
                                 "resource": "urn:kdcube:management:user-props:*:*",
                                 "label": "KDCube user props",
-                                "description": "Import exported user props into the deployment (W890).",
+                                "description": "Import exported user props into the deployment.",
                                 "admin_only": True,
                                 "resource_selection": True,
                                 "operations": {
@@ -4990,6 +6469,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 "remote_mcp": {
                     "read_timeout_seconds": 60.0,
                     "max_result_bytes": 2 * 1024 * 1024,
+                    # for each person, whatever service they add by its address
+                    "limits": {"services": 20, "tries_an_hour": 30, "calls_at_once": 15, "calls_at_once_in_a_project": 5},
                     "oauth": {
                         "enabled": True,
                         "client_name": "KDCube Connection Hub",
@@ -5132,12 +6613,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         span="system",
     )
     async def recover_card_transactions_cron(self) -> Dict[str, Any]:
-        """W502: finish or presume-abort Card transactions a crash left in doubt.
+        """Finish or presume-abort Card transactions a crash left in doubt.
 
         Why: after a crash between prepare and finish the Card reads
         card_transaction_undecided until its transaction is finished or its
         expiry passes and recovery records the ABORT; nothing else drives
-        that (EMain #599). A no-op unless connections.card_transactions.enabled.
+        that. A no-op unless connections.card_transactions.enabled.
         """
         if not card_transactions_enabled(_connections_config(self)):
             return {"ok": True, "enabled": False}
@@ -5164,7 +6645,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         stale_marker_age = None
         if catalog_store is not None:
             # A crashed publisher's marker would block every catalog reservation
-            # until the next publication run (EMain #609): clear it past the bound.
+            # until the next publication run: clear it past the bound.
             from connection_hub.delegated_credentials.catalog.reservations import CatalogReservations
             stale_marker_age = await CatalogReservations(catalog_store).clear_stale_publication()
             if stale_marker_age is not None:
@@ -5201,7 +6682,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         except Exception:
             report["ok"] = False
             LOGGER.warning("[connection-hub.card-transactions] resident original cleanup pending")
-        # W651 retention: after recovery finished what it could, delete the sealed read collections whose
+        # After recovery finished what it could, delete the sealed read collections whose
         # deadline passed and that no in-flight transaction names; bounded per tick.
         collections = None
         card_service = getattr(persistence, "card_service", None)
@@ -5254,6 +6735,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         **kwargs: Any,
     ):
         del kwargs
+        if state:
+            try:
+                require_person_who_started(started_by=_signed_state_person(state), signed_in=_returning_session_user(self, request))
+            except ConnectReturnRefused as exc:
+                return _connect_return_refused(exc, request=request, state=state)
         return await connections_settings.callback(
             self,
             request=request,
@@ -5366,7 +6852,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if path == "authorize":
             return await oauth_authorize(request)
         if path == "authorize/consent/draft":
-            return await oauth_authorize_consent_draft(request)
+            return await _with_project_accounts_word(self, await oauth_authorize_consent_draft(request))
         if path == "device":
             return await oauth_verify_device(request)
         if path == "device/complete":
@@ -5403,6 +6889,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             path or ".",
             str(cfg.get("issuer") or "").rstrip("/"),
         )
+        if path in {"authorize/consent", "authorize/consent/decision"} and person_press.by_an_application(f"oauth/{path}"):
+            return JSONResponse(status_code=403, content={"error": person_press.REFUSED})
         if path == "register":
             return await oauth_register_client(request)
         if path == "device_authorization":
@@ -5455,6 +6943,464 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             raise OwnerCardsUnavailable("card_unreadable")   # a Card nobody can read now is not a missing one
         return answer.get("ok") is True and answer.get("allowed") is True
 
+    # Accounts a project may use (services/project_accounts.py). Each operation takes the person from the session.
+    async def _project_accounts(self, act: Any, *, takes_back: bool = False) -> Dict[str, Any]:
+        """``act(operations, owner)`` for a signed-in person, while this is switched on; taking back works always."""
+        if not takes_back and not _project_accounts_config(self).enabled:
+            return {"ok": False, "error": "project_accounts_off", "status": 403}
+        owner = _protected_lifecycle_actor(self)
+        if not owner:
+            return project_accounts.refused("project_account_requires_person")
+        if self.pg_pool is None:
+            return project_accounts.unavailable("project_accounts_unavailable")
+        return await project_accounts.answered(act(_project_accounts_for_people(self), owner))
+
+    @api(method="POST", alias="project_account_loans_read", route="operations",
+         **_api_visibility("project_account_loans_read"))
+    async def project_account_loans_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(
+            lambda accounts, owner: accounts.read(owner=owner, project_ref=str(asked.get("project_ref") or "")),
+            takes_back=True)   # an owner or admin finds here what to end
+
+    @api(method="POST", alias="project_account_loans_mine", route="operations",
+         **_api_visibility("project_account_loans_mine"))
+    async def project_account_loans_mine(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        shown = await self._project_accounts(lambda accounts, owner: accounts.mine(owner=owner), takes_back=True)
+        if shown.get("ok") is True and not _project_accounts_config(self).enabled:
+            # Applications ask here whether accounts are switched on, so "off" stays the answer; the list comes with it.
+            return {**shown, "ok": False, "error": "project_accounts_off", "status": 403}
+        return shown
+
+    @api(method="POST", alias="project_account_loan_uses", route="operations",
+         **_api_visibility("project_account_loan_uses"))
+    async def project_account_loan_uses(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                        **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.trace(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")))
+
+    @api(method="POST", alias="project_account_loan_open", route="operations", csrf=True,
+         **_api_visibility("project_account_loan_open"))
+    async def project_account_loan_open(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                        **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+
+        async def open_question(accounts: Any, owner: str) -> Dict[str, Any]:
+            kept = await accounts.open(owner=owner, session=_browser_session(self), wanted=asked.get("loans"),
+                                       project_ref=str(asked.get("project_ref") or ""))
+            return {"ok": True, "url": _project_question_page(self, project_accounts.PAGE_PARAMETER, kept["question"])}
+
+        return await self._project_accounts(open_question)
+
+    @api(method="POST", alias="project_account_question_read", route="operations",
+         **_api_visibility("project_account_question_read"))
+    async def project_account_question_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                            **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.question(
+            owner=owner, session=_browser_session(self), name=str(asked.get("question") or "")))
+
+    @api(method="POST", alias="project_account_question_answer", route="operations", csrf=True,
+         **_api_visibility("project_account_question_answer"))
+    async def project_account_question_answer(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                              **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.answer(
+            owner=owner, session=_browser_session(self), name=str(asked.get("question") or ""),
+            allow=asked.get("allow") is True))
+
+    @api(method="POST", alias="project_account_loan_lower", route="operations", csrf=True,
+         **_api_visibility("project_account_loan_lower"))
+    async def project_account_loan_lower(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.lower(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or ""),
+            rights=asked.get("rights")), takes_back=True)
+
+    @api(method="POST", alias="project_account_loan_end", route="operations", csrf=True,
+         **_api_visibility("project_account_loan_end"))
+    async def project_account_loan_end(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                       **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_accounts(lambda accounts, owner: accounts.end(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")),
+            takes_back=True)
+
+    @api(method="POST", alias="project_account_switch_choose", route="operations", csrf=True,
+         **_api_visibility("project_account_switch_choose"))
+    async def project_account_switch_choose(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                            **kwargs: Any) -> Dict[str, Any]:
+        """One agent of this person (``client_id``), or all of theirs in a project (``project_ref``): in or out."""
+        asked = {**_payload(data, **kwargs)}
+        on, switch = asked.get("on"), _project_account_switch(self)
+        named = [name for name in ("client_id", "project_ref") if asked.get(name)]
+
+        async def choose(_accounts: Any, owner: str) -> Dict[str, Any]:
+            if (len(named) != 1 or type(on) is not bool or not isinstance(asked[named[0]], str)
+                    or len(asked[named[0]]) > 512):
+                return project_accounts.refused("project_account_switch_invalid")
+            save = switch.choose if named == ["client_id"] else switch.choose_for_project
+            await save(owner=owner, on=on, **{named[0]: asked[named[0]]})
+            return {"ok": True, "on": on}
+
+        return await self._project_accounts(choose, takes_back=on is False)
+
+    @api(method="POST", alias="project_account_switch_read", route="operations",
+         **_api_visibility("project_account_switch_read"))
+    async def project_account_switch_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                          **kwargs: Any) -> Dict[str, Any]:
+        """For a person with an agent in the project: what it may use, who allowed it, and whether they left it in."""
+        project_ref = str(_payload(data, **kwargs).get("project_ref") or "")
+
+        async def read(accounts: Any, owner: str) -> Dict[str, Any]:
+            service = await _automation_access_service(self, request)
+            listed = await service.list_access(_platform_user_payload(self))
+            if not project_ref or not any(item.get("grantor_subject") == owner and _project_of_listed(item) == project_ref
+                                          for item in listed.get("items") or []):
+                return project_accounts.refused("project_account_no_agent_here")
+            servers = (await _project_servers_for_people(self).for_agents_owner(project_ref=project_ref)
+                       if _project_servers_config(self).enabled else [])
+            return {"ok": True, "on": await _project_account_switch(self).of_project(owner=owner, project_ref=project_ref),
+                    "accounts": await accounts.for_agents_owner(project_ref=project_ref, owner=owner), "servers": servers}
+
+        return await self._project_accounts(read)
+
+    @api(method="POST", alias="project_account_use", route="operations")
+    async def project_account_use(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                  **kwargs: Any) -> Dict[str, Any]:
+        """For the configured services on this server: whose account a call opens, decided anew each time."""
+        if not _project_accounts_config(self).enabled or self.pg_pool is None:
+            return {"ok": False, "error": "project_accounts_off", "status": 403}
+        return await project_accounts.use_account(
+            _project_account_door(self), _project_accounts_config(self), _payload(data, **kwargs))
+
+    # Outside MCP servers a project may use (services/project_servers.py), the same way.
+    async def _project_servers(self, act: Any, *, takes_back: bool = False) -> Dict[str, Any]:
+        """``act(operations, owner)`` for a signed-in person, while this is switched on; taking back works always."""
+        if not takes_back and not _project_servers_config(self).enabled:
+            return {"ok": False, "error": "project_servers_off", "status": 403}
+        owner = _protected_lifecycle_actor(self)
+        if not owner:
+            return project_accounts.refused("project_account_requires_person")
+        if self.pg_pool is None:
+            return project_accounts.unavailable("project_servers_unavailable")
+        return await project_accounts.answered(act(_project_servers_for_people(self), owner))
+
+    @api(method="POST", alias="project_server_loan_open", route="operations", csrf=True,
+         **_api_visibility("project_server_loan_open"))
+    async def project_server_loan_open(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                       **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+
+        async def open_question(servers: Any, owner: str) -> Dict[str, Any]:
+            kept = await servers.open(
+                owner=owner, session=_browser_session(self), project_ref=str(asked.get("project_ref") or ""),
+                connector_id=asked.get("connector_id"), tools=asked.get("tools"),
+                own_agents=asked.get("own_agents") is True, replaces=str(asked.get("replaces") or ""),
+                purpose=asked.get("purpose"), always=asked.get("always"), may_write_to=asked.get("may_write_to"))
+            return {"ok": True, "url": _project_question_page(self, project_servers.PAGE_PARAMETER, kept["question"])}
+
+        return await self._project_servers(open_question)
+
+    @api(method="POST", alias="project_server_loans_read", route="operations",
+         **_api_visibility("project_server_loans_read"))
+    async def project_server_loans_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.read(
+            owner=owner, project_ref=str(asked.get("project_ref") or "")))
+
+    @api(method="POST", alias="project_server_loans_shared", route="operations",
+         **_api_visibility("project_server_loans_shared"))
+    async def project_server_loans_shared(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                          **kwargs: Any) -> Dict[str, Any]:
+        """For every member: what the project shares, to read."""
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, member: servers.shared(
+            member=member, project_ref=str(asked.get("project_ref") or "")))
+
+    @api(method="POST", alias="project_server_loans_mine", route="operations",
+         **_api_visibility("project_server_loans_mine"))
+    async def project_server_loans_mine(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+
+        async def mine(servers: Any, owner: str) -> Dict[str, Any]:
+            await _end_links_left_behind(self, owner)
+            project_ref = str(asked.get("project_ref") or "")
+            found = await servers.mine(owner=owner, project_ref=project_ref)
+            if not project_ref:
+                return {**found, "settings_uses": await _accounts_in_settings(self, request, owner)}
+            if not (project_ref and asked.get("control_id") and _project_servers_config(self).enabled):
+                return found   # a page from before names no Card, and while servers are off there is no yes to renew
+            old = await _project_yes(self, request).read(project_ref=project_ref, control_id=str(asked["control_id"]))
+            return found if old is None else {**found, "project_yes": old}
+
+        shown = await self._project_servers(mine, takes_back=True)
+        if shown.get("ok") is True and not _project_servers_config(self).enabled:   # as with accounts above
+            return {**shown, "ok": False, "error": "project_servers_off", "status": 403}
+        return shown
+
+    @api(method="POST", alias="project_server_loans_before", route="operations",
+         **_api_visibility("project_server_loans_before"))
+    async def project_server_loans_before(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        """For owners and admins: how many people's own accounts end when a kind is shared or switched off."""
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.used_before(
+            owner=owner, project_ref=str(asked.get("project_ref") or "")))
+
+    @api(method="POST", alias="project_server_loan_uses", route="operations",
+         **_api_visibility("project_server_loan_uses"))
+    async def project_server_loan_uses(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.trace(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")))
+
+    @_APPLICATION_RIGHTS_PEER
+    async def application_rights_changed(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        """Only the configured lending bundle can notify the Hub of a committed change."""
+        from kdcube_ai_app.apps.chat.sdk.infra.bundle_operations import current_peer_caller_bundle_id
+
+        unavailable = {"ok": False, "error": {"code": "application_rights_unavailable"}}
+        application, secret_ref = _project_account_authority(self)
+        if not application or not secret_ref or getattr(self, "pg_pool", None) is None:
+            return unavailable
+        if current_peer_caller_bundle_id() != application:
+            return {"ok": False, "error": {"code": "application_rights_peer_invalid"}}
+        tenant, project = _runtime_tenant_project(self)
+
+        async def claim_nonce(**proof: Any) -> bool:
+            claims = await _admission_replay_claims(self)
+            redis = None if claims is not None else (getattr(self, "redis", None) or get_async_redis_client(get_settings().REDIS_URL))
+            return await claim_admission_nonce(replay_claims=claims, redis=redis, tenant=tenant, project=project, **proof)
+
+        try:
+            # The lending application signs the request and its scope. Signature, time and nonce checks
+            # precede any change to rights or work sent to client machines.
+            return await application_rights.receive_changes(
+                _payload(data, **kwargs), store=_application_rights(self), application=application,
+                signer_id=application.partition("@")[0], bundle_id=BUNDLE_ID, tenant=tenant, project=project,
+                secret=await _project_account_secret(self), claim_nonce=claim_nonce,
+            )
+        except Exception as exc:  # noqa: BLE001 - a peer retries until its changes commit
+            LOGGER.warning("[connection-hub.application-rights] receiver unavailable: %s", type(exc).__name__)
+            return unavailable
+
+    @api(method="POST", alias="project_server_question_read", route="operations",
+         **_api_visibility("project_server_question_read"))
+    async def project_server_question_read(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+
+        async def read(servers: Any, owner: str) -> Dict[str, Any]:
+            said = await servers.question(
+                owner=owner, session=_browser_session(self), name=str(asked.get("question") or ""),
+                **({"project_yes": lambda project_ref, own_agents: _project_yes(self, request).read(
+                    project_ref=project_ref, control_id=str(asked["control_id"]), own_agents=own_agents)}
+                   if asked.get("control_id") else {}))
+            # The person's own name for the service, beside the one they gave the account
+            names = await _names_of_services(self, owner)
+            said["server"]["service"] = names.get(remote_mcp_names.address_of(said["server"].pop("known_as")), "")
+            return said
+
+        return await self._project_servers(read)
+
+    @api(method="POST", alias="project_server_question_answer", route="operations", csrf=True,
+         **_api_visibility("project_server_question_answer"))
+    async def project_server_question_answer(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+
+        async def renew(project_ref: str, service: str, own_agents: bool) -> None:
+            await _project_yes(self, request).renew(project_ref=project_ref, control_id=str(asked.get("control_id") or ""),
+                                                    service=service, tools=asked.get("project_tools"), own_agents=own_agents)
+
+        return await self._project_servers(lambda servers, owner: servers.answer(
+            owner=owner, session=_browser_session(self), name=str(asked.get("question") or ""),
+            allow=asked.get("allow") is True, ends=asked.get("ends"), renew=renew if asked.get("project_tools") else None))
+
+    @api(method="POST", alias="project_server_project_yes", route="operations", csrf=True,
+         **_api_visibility("project_server_project_yes"))
+    async def project_server_project_yes(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                         **kwargs: Any) -> Dict[str, Any]:
+        """An owner or admin says the project's own yes to a service again, for the tools the page showed. No account is touched."""
+        asked = _payload(data, **kwargs)
+
+        async def renew(_servers: Any, _owner: str) -> Dict[str, Any]:
+            if not _browser_session(self):   # never for a Card: an agent would say yes to itself
+                return project_accounts.refused("project_account_requires_person")
+            await _project_yes(self, request).renew(
+                project_ref=str(asked.get("project_ref") or ""), control_id=str(asked.get("control_id") or ""),
+                service=str(asked.get("service") or ""), tools=asked.get("tools"))
+            return {"ok": True}
+
+        return await self._project_servers(renew)
+
+    @api(method="POST", alias=UPLOAD_ACT_STAGE, route="public")
+    async def upload_act_stage_file(self, request: Any = None, **_: Any) -> Any:
+        if request is None or self.pg_pool is None or not _project_servers_config(self).enabled:
+            return JSONResponse(status_code=404, content={"error": "project_upload_act_unavailable"})
+        try:
+            said = await _upload_act_files(self).stage(request.query_params.get("object_ref", ""),
+                                                      request.query_params.get("upload_token", ""), request.stream(), _upload_acts(self).claim_slot)
+        except project_accounts.ProjectAccountRefused:
+            return JSONResponse(status_code=403, content={"error": "project_upload_act_invalid"})
+        return JSONResponse(content=said, headers={"Cache-Control": "no-store"})
+
+    @api(method="GET", alias=UPLOAD_ACT_FETCH, route="public")
+    async def upload_act_checked_file(self, request: Any = None, **_: Any) -> Any:
+        if request is None or self.pg_pool is None or not _project_servers_config(self).enabled:
+            return JSONResponse(status_code=404, content={"error": "project_upload_act_unavailable"})
+        ref = request.query_params.get("object_ref", "")
+        files = _upload_act_files(self)
+        try:
+            claim = await files.token_claims(ref, request.query_params.get("download_token", ""), writes=False)
+            owner, key = claim["user_id"], claim.get("conversation_id", "")
+            tools = _project_server_tools(self)
+            if not key or tools is None:
+                return JSONResponse(status_code=403, content={"error": "project_upload_act_over"})
+            _name, content = await file_staging.load_staged_a(files._root(), ref, owner=files.owner(owner))
+            await tools.claim_checked_upload(owner, ref, key, content)
+        except project_accounts.ProjectAccountRefused as refusal:
+            return JSONResponse(status_code=403, content={"error": refusal.reason})
+        except (FileNotFoundError, ValueError):
+            return JSONResponse(status_code=403, content={"error": "project_upload_act_invalid"})
+        return Response(content, media_type="application/octet-stream", headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
+
+    async def _waiting_calls_of(self, act: Any) -> Dict[str, Any]:
+        """``act(calls, owner)`` for the person in their own browser, never for a Card: that would say yes to itself."""
+        owner = _protected_lifecycle_actor(self)
+        if not owner or not _browser_session(self):
+            return project_accounts.refused("project_account_requires_person")
+        if self.pg_pool is None or not _project_servers_config(self).enabled:
+            return project_accounts.unavailable("project_waiting_unavailable")
+        return await project_accounts.answered(act(_waiting_calls_for_people(self), owner))
+
+    @api(method="POST", alias="waiting_calls_list", route="operations", **_api_visibility("waiting_calls_list"))
+    async def waiting_calls_list(self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any) -> Dict[str, Any]:
+        """Every agent's calls that wait for this person, over all projects, and what was answered within a day."""
+        return await self._waiting_calls_of(lambda calls, owner: calls.list(owner=owner))
+
+    @api(method="POST", alias="waiting_call_look", route="operations", **_api_visibility("waiting_call_look"))
+    async def waiting_call_look(self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._waiting_calls_of(lambda calls, owner: calls.look(
+            owner=owner, name=str(asked.get("id") or ""), arguments=asked.get("arguments")))
+
+    @api(method="POST", alias="waiting_call_file", route="operations", **_api_visibility("waiting_call_file"))
+    async def waiting_call_file(self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any) -> Dict[str, Any]:
+        """One file of a call that waits for this person, for the window in which they decide."""
+        asked = _payload(data, **kwargs)
+        return await self._waiting_calls_of(lambda calls, owner: calls.file(
+            owner=owner, name=str(asked.get("id") or ""), mark=asked.get("mark"), staged_ref=asked.get("staged_ref")))
+
+    @api(method="POST", alias="waiting_call_answer", route="operations", csrf=True, **_api_visibility("waiting_call_answer"))
+    async def waiting_call_answer(self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._waiting_calls_of(lambda calls, owner: calls.answer(
+            owner=owner, name=str(asked.get("id") or ""), answer=asked.get("answer"), mark=asked.get("mark"),
+            arguments=asked.get("arguments"), remember_upload=asked.get("remember_upload") is True))
+
+    @api(method="POST", alias="project_server_loan_lower", route="operations", csrf=True,
+         **_api_visibility("project_server_loan_lower"))
+    async def project_server_loan_lower(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.lower(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or ""),
+            tools=asked.get("tools")), takes_back=True)
+
+    @api(method="POST", alias="project_server_loan_end", route="operations", csrf=True,
+         **_api_visibility("project_server_loan_end"))
+    async def project_server_loan_end(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                 **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.end(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or "")),
+            takes_back=True)
+
+    async def _lent_app_act(self, act: Any, *, takes_back: bool = False) -> Dict[str, Any]:
+        """``act(apps, person)`` for a signed-in person, never for an agent's Card; taking back works always."""
+        if not takes_back and not _project_servers_config(self).enabled:
+            return {"ok": False, "error": "project_servers_off", "status": 403}
+        person = _protected_lifecycle_actor(self)
+        if not person:
+            return project_accounts.refused("project_account_requires_person")
+        apps = _lent_apps(self)
+        if apps is None:
+            return project_accounts.unavailable("project_servers_unavailable")
+        try:
+            return await act(apps, person)
+        except Exception as exc:
+            return _remote_mcp_failure(exc)
+
+    @api(method="POST", alias="project_server_app_lend", route="operations", csrf=True,
+         **_api_visibility("project_server_app_lend"))
+    async def project_server_app_lend(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                      **kwargs: Any) -> Dict[str, Any]:
+        """The app of this account, for the members of one project. Never the account."""
+        asked = _payload(data, **kwargs)
+        return await self._lent_app_act(lambda apps, person: apps.lend(
+            owner=person, project_ref=str(asked.get("project_ref") or ""), connector_id=str(asked.get("connector_id") or "")))
+
+    @api(method="POST", alias="project_server_app_end", route="operations", csrf=True,
+         **_api_visibility("project_server_app_end"))
+    async def project_server_app_end(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                     **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._lent_app_act(lambda apps, person: apps.take_back(
+            person=person, project_ref=str(asked.get("project_ref") or ""), endpoint=str(asked.get("endpoint") or "")), takes_back=True)
+
+    @api(method="POST", alias="project_server_loan_describe", route="operations", csrf=True,
+         **_api_visibility("project_server_loan_describe"))
+    async def project_server_loan_describe(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                           **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.describe(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or ""),
+            purpose=asked.get("purpose")))
+
+    @api(method="POST", alias="project_server_loan_write_to", route="operations", csrf=True,
+         **_api_visibility("project_server_loan_write_to"))
+    async def project_server_loan_write_to(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                                           **kwargs: Any) -> Dict[str, Any]:
+        asked = _payload(data, **kwargs)
+        return await self._project_servers(lambda servers, owner: servers.write_to(
+            owner=owner, project_ref=str(asked.get("project_ref") or ""), loan_id=str(asked.get("loan_id") or ""),
+            everyone=asked.get("everyone"), recipients=asked.get("recipients"), was=asked.get("was")))
+
+    @cron(alias="project-upload-file-retention", cron_expression="* * * * *", timezone="UTC", span="system")
+    async def prune_project_upload_files(self) -> Dict[str, Any]:
+        """Remove a copy when the act ends or the owner can no longer answer it."""
+        if self.pg_pool is None or not _project_servers_config(self).enabled:
+            return {"ok": True, "dropped": 0}
+        calls, uploads, files = _waiting_calls(self), _upload_acts(self), _staged_files(self)
+        count = 0
+        for row in await calls.expired_uploads():
+            if await files.drop(row["lender_subject"], staged_of_row(row)):
+                await calls.upload_files_dropped(row["id"], row["staged"])
+                count += 1
+        for row in await uploads.due():
+            if await files.drop(row["lender_subject"], [{"staged_ref": row["staged_ref"]}]):
+                await uploads.dropped(id=row["id"], access_id=row["access_id"])
+                count += 1
+        await uploads.prune()
+        return {"ok": True, "dropped": count}
+
+    @cron(alias="project-account-trace-prune", cron_expression="17 3 * * *", timezone="UTC", span="system")
+    async def prune_project_account_trace(self) -> Dict[str, Any]:
+        """Once a day: drop what the trace has kept long enough."""
+        if self.pg_pool is None:
+            return {"ok": True, "dropped": 0}
+        return {"ok": True, "dropped": await _project_account_stores(self)[2].prune()}
+
     @api(method="POST", alias="project_agent_launch_authorize", route="operations")
     async def project_agent_launch_authorize(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
@@ -5470,7 +7416,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     async def project_agent_launch_pool(
         self, data: Optional[Dict[str, Any]] = None, request: Any = None, **kwargs: Any,
     ) -> Dict[str, Any]:
-        """W2585: the launch consents in force for the people the project host names; read-only, for that host."""
+        """The launch consents in force for the people the project host names; read-only, for that host."""
         return await agent_launch_pool(self, _payload(data, **kwargs), tenant_project=_runtime_tenant_project(self))
 
     def _launch_peer_request(self, request: Any) -> Any:
@@ -5478,7 +7424,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return request
         # The local bundle bridge has a platform actor but no HTTP request. This
         # carrier supplies OAuth configuration and stores. It carries no credentials.
-        # W2437: the OAuth helpers read ``request.app.state`` for the services the
+        # The OAuth helpers read ``request.app.state`` for the services the
         # serving process installed (the delegated serving readers, the stores), and
         # Starlette's ``Request.app`` is ``scope["app"]``. The carrier names the app
         # of the process it runs in, so every such read finds what a real request
@@ -5495,7 +7441,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         })
 
     async def _bind_launch_serving_resolvers(self, request: Any) -> None:
-        """Give the in-process carrier the delegated serving readers (W2437).
+        """Give the in-process carrier the delegated serving readers.
 
         chat-proc installs these readers on its own web app's state; the carrier's
         empty app has none, so the approve read the active catalog as "" and refused
@@ -5552,7 +7498,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 return {"ok": True, "catalog_version": saved}
             baseline = await resolvers.catalog.resolve_version(saved)
         except Exception:  # noqa: BLE001 - an unreadable catalog decides nothing; the approve is not made
-            LOGGER.warning("W2478 launch consent catalog unreadable saved=%s", saved, exc_info=True)
+            LOGGER.warning("launch consent catalog unreadable saved=%s", saved, exc_info=True)
             return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
         change = launch_profile_change(
             saved=getattr(baseline, "connections", None) if baseline is not None else None,
@@ -5570,7 +7516,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 return {"ok": True, "catalog_version": str(active.version), "within": within}
             return {"ok": False, "error": "consent_catalog_changed", "status": 409, "change": change,
                     "saved_catalog_version": saved, "active_catalog_version": active.version}
-        LOGGER.info("W2478 launch consent kept across a wording-only catalog change saved=%s active=%s",
+        LOGGER.info("launch consent kept across a wording-only catalog change saved=%s active=%s",
                     saved, active.version)
         return {"ok": True, "catalog_version": str(active.version)}
 
@@ -5619,6 +7565,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
             approve = functools.partial(
                 approve, **succeeds, claims=card_succession_store(self, *_runtime_tenant_project(self)))
+        # The Card of the agent this one replaces, also where the new one starts like any other. It gives nothing: it can
+        # only carry the owner's no.
+        earlier = payload.get("replaces_access_id", "") if succeeds is None else succeeds["predecessor_access_id"]
+        if not isinstance(earlier, str) or len(earlier) > 256:
+            return {"ok": False, "error": "agent_launch_consent_request_invalid", "status": 400}
         owner, resource = payload["owner_subject"], payload["resource"]
         principal_ref = payload.get("actor_principal")
         if payload.get("delegated") is True:
@@ -5659,6 +7610,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             if profile.get("ok") is not True:
                 return profile
             grant_version, limit = "", {}
+        if earlier:
+            # Nobody approves the new Card by hand, so the owner's no to the old agent is written down for it first.
+            try:
+                await _keep_project_account_no(self, request, owner, earlier, payload["user_code"])
+            except Exception as exc:  # noqa: BLE001 - a choice that may be lost is no ground for a new Card
+                LOGGER.warning("[connection-hub.project-accounts] a no can't be kept: %s", type(exc).__name__)
+                return {"ok": False, "error": "agent_launch_approval_unavailable", "status": 503}
         response = await approve(
             request, owner=principal, board_bundle=provider.provider_bundle_id, resource=resource,
             catalog_version=str(profile.get("catalog_version") or ""),
@@ -5671,7 +7629,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     "status": response.status_code}
         return result
 
-    # ── an attending agent's GitHub token (W371) ────────────────────────────
+    # ── an attending agent's GitHub token ────────────────────────────
 
     @api(method="POST", alias="project_owner_github_link_state", route="operations")
     async def project_owner_github_link_state(
@@ -5726,7 +7684,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         view = DelegatedCredentialView.from_request(request)
         if not (view.present and view.grantor_user_id and view.registry_access_id and view.client_id):
             return {"ok": False, "error": "agent_credential_missing", "status": 401}
-        access = await _automation_access_service(self, request)
+        # Its own service, not the request's: that one reads the card's policies, and nothing here looks at them.
+        access = await _automation_access_service_for(self, oauth_delegated_config(request), with_policies=False)
         card = await access.card_for_access_id(
             grantor_subject=view.grantor_user_id,
             access_id=view.registry_access_id,
@@ -5783,7 +7742,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         request: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """W502: the Hub's Card participant, driven by another application's coordinator.
+        """The Hub's Card participant, driven by another application's coordinator.
 
         Platform and browser session values never establish this authority:
         the caller is the admission proof's service id, configured under
@@ -5811,7 +7770,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return unavailable
 
         async def compose_after_authentication() -> None:
-            # Only an authenticated, fresh request reaches the decision store (EMain #607 N1).
+            # Only an authenticated, fresh request reaches the decision store.
             try:
                 decisions = await _card_decision_store(self, pg_pool)
                 card_transaction_coordinator(
@@ -5842,7 +7801,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         request: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """W814: a signed read of ONE managed project's invitation Controls, enumerated by the Hub.
+        """A signed read of ONE managed project's invitation Controls, enumerated by the Hub.
 
         Same peer authentication and scope entitlement as card_census_read. The caller names only the
         scope; the Hub lists the project's partition and answers every invitation Control with its exact
@@ -5879,7 +7838,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         request: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """W502: a signed, optimistic read of one project's person Cards, chains and the active catalog.
+        """A signed, optimistic read of one project's person Cards, chains and the active catalog.
 
         Same peer authentication as card_transaction_participant (the caller
         descriptor under connections.card_transactions.callers). The answer is
@@ -5915,7 +7874,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         request: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """W502 lane D: seal a project-wide Card read collection; answer its bounded reference.
+        """Seal a project-wide Card read collection; answer its bounded reference.
 
         Same peer authentication and scope entitlement as card_census_read. The
         caller names the persons and owns completeness; the Hub derives their
@@ -5939,7 +7898,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         tenant, project = _runtime_tenant_project(self)
         card_service = getattr(persistence, "card_service", None)
         if not callable(getattr(card_service, "collection_section", None)):
-            return unavailable  # W651: never seal without the collection lock retention takes
+            return unavailable  # Never seal without the collection lock retention takes
         operation = CardReadCollectionOperation(
             callers=built.callers, card_store=persistence.card_store, catalog_store=_delegated_catalog_store(self),
             nonces=redis, clock=time.time, nonce_prefix=f"connection-hub:{tenant}:{project}:card-collection:nonce:",
@@ -6008,7 +7967,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         request: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """W578: a signed, non-writing plan of one Card lifecycle change for a peer.
+        """A signed, non-writing plan of one Card lifecycle change for a peer.
 
         Same peer authentication as card_census_read. The caller's own project
         host authorizes every step of the plan (its descriptor's
@@ -6035,7 +7994,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             host=await _automation_access_service(self, None), nonces=redis, clock=time.time,
             nonce_prefix=f"connection-hub:{tenant}:{project}:card-plan:nonce:",
             candidate_attestation_secret=await _candidate_attestation_secret(self))
-        # Operator, 10 Oct: the PLAN hop of a Card save is traced by the plan's own request id
+        # The PLAN hop of a Card save is traced by the plan's own request id
         # (the project logged its pairing with the save); a refusal names the Hub's fixed code.
         from connection_hub.card_save_trace import answer_outcome, hop, trace_scope
         started = time.monotonic()
@@ -6058,10 +8017,10 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         request: Any = None,
         **kwargs: Any,
     ) -> Any:
-        """W661: Problem Board's STAGE / PUBLISH / ROLLBACK of one Card save.
+        """The project host's STAGE / PUBLISH / ROLLBACK of one Card save.
 
         Same peer authentication and scope entitlement as card_lifecycle_plan.
-        PB authorized the save by role before STAGE; the Hub calls nothing
+        the project host authorized the save by role before STAGE; the Hub calls nothing
         back. The Card store (piece 1) writes each version once under the
         Card's lock. An opted-in STAGE can also carry Board drift evidence.
         """
@@ -6184,7 +8143,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         **_api_visibility("remote_mcp_connectors_list"),
     )
     async def remote_mcp_connectors_list(
-        self, user_id: Optional[str] = None, **kwargs: Any
+        self, user_id: Optional[str] = None, request: Any = None, project_refs: Any = None, **kwargs: Any
     ) -> Dict[str, Any]:
         del kwargs
         owner = _platform_user_id(self, user_id=user_id)
@@ -6192,9 +8151,31 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return {"ok": False, "error": "remote_mcp_requires_authenticated_user"}
         try:
             connectors = await _remote_mcp_service(self).list(owner_subject=owner)
+            refused = await _sign_ins_refused(self, owner, connectors)
+            names, naming = await _names_of_services(self, owner), await _service_naming(self)
+            say = ServersSay(_own_server_says)
+            own, kinds = await shown_or_none(owner, lambda: _platform_servers(self, say))   # This deployment's own
+            apps = _lent_apps(self)
+            of_app = dict(zip((one.connector_id for one in connectors), await asyncio.gather(
+                *(apps.about(owner, one) for one in connectors)))) if apps is not None else {}
+            project_servers = _project_servers_for_people(self) if (
+                getattr(self, "pg_pool", None) is not None and _project_servers_config(self).shared_connectors_on_machines
+            ) else None
             return {
                 "ok": True,
-                "items": [connector.to_public_dict() for connector in connectors],
+                # its services can't be named then: without this word the page would show them as if they weren't there
+                **({"services_not_answering": True} if say.silent or kinds is None else {}),
+                "lent_apps": await apps.shown(owner, _named_projects(project_refs)) if apps is not None else [],
+                **await _new_app_return(self, request),
+                "describes_sign_in": True,
+                "own_services": kinds or [],   # what "Manage project access" and a new project offer: said by the servers too
+                "items": [
+                    {**await _shown_connector(self, connector, naming), "sign_in_refused": connector.connector_id in refused,
+                     **(await project_servers.teammates_hours(owner, connector) if project_servers is not None else {}),
+                     **_known_app_return(self, request, of_app.get(connector.connector_id, {})),
+                     "service_label": names.get(remote_mcp_names.address_of(connector.endpoint), "")}
+                    for connector in connectors
+                ] + own,
             }
         except Exception as exc:
             return _remote_mcp_failure(exc)
@@ -6224,15 +8205,43 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 raise RemoteMCPOAuthFlowError(
                     "remote_mcp_oauth_requires_browser_flow"
                 )
+            await _outside_limits(self).tried(owner)
+            label, service_label = await _new_connection_named(self, owner, payload)
             connector = await _remote_mcp_service(self).create(
                 owner_subject=owner,
-                label=str(payload.get("label") or ""),
+                label=label,
                 endpoint=str(payload.get("endpoint") or ""),
                 credential_mode=credential_mode,
                 credential_header=str(payload.get("credential_header") or ""),
                 credential_value=str(payload.get("credential_value") or ""),
             )
-            return {"ok": True, "connector": connector.to_public_dict()}
+            await _keep_new_service_name(self, owner, connector.endpoint, service_label)
+            return {"ok": True, "connector": await _shown_connector(self, connector)}
+        except Exception as exc:
+            return _remote_mcp_failure(exc)
+
+    @api(method="POST", alias="remote_mcp_connector_rename", route="operations", csrf=True,
+         **_api_visibility("remote_mcp_connector_rename"))
+    async def remote_mcp_connector_rename(self, data: Optional[Dict[str, Any]] = None, user_id: Optional[str] = None,
+                                          **kwargs: Any) -> Dict[str, Any]:
+        """Another name for one connection (``label``), for its service with all connections to it (``service_label``), or both."""
+        owner = _platform_user_id(self, user_id=user_id)
+        if not owner:
+            return {"ok": False, "error": "remote_mcp_requires_authenticated_user"}
+        payload = _payload(data, **kwargs)
+        try:
+            service, connector_id = _remote_mcp_service(self), str(payload.get("connector_id") or "")
+            label = remote_mcp_names.checked_name(payload["label"]) if "label" in payload else ""
+            service_label = remote_mcp_names.checked_name(payload["service_label"]) if "service_label" in payload else None
+            connector = await service.get(owner_subject=owner, connector_id=connector_id)
+            if label and label != connector.label:
+                connector = await remote_mcp_names.rename(
+                    service, owner=owner, connector_id=connector_id, label=label,
+                    expected_revision=_expected_remote_mcp_revision(payload))
+            await _keep_service_name(self, owner, connector.endpoint, service_label)
+            names = await _names_of_services(self, owner)
+            return {"ok": True, "connector": {
+                **await _shown_connector(self, connector), "service_label": names.get(remote_mcp_names.address_of(connector.endpoint), "")}}
         except Exception as exc:
             return _remote_mcp_failure(exc)
 
@@ -6257,26 +8266,60 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         # The revision precondition guards a connector mutation. Starting OAuth
         # without a connector id creates one, so no revision applies.
         connector_id = str(payload.get("connector_id") or "")
+        describe_only = payload.get("describe_only", False)
+        if type(describe_only) is not bool:
+            return {"ok": False, "error": "oauth_describe_only_invalid", "status": 400}
+        if describe_only and (_protected_lifecycle_actor(self) != owner or not _browser_session(self)):
+            return {"ok": False, "error": "oauth_description_requires_person", "status": 403}
+        # Refused here, before the shared catch: that one writes the address's host into the log, and the host can hold the key.
+        if describe_only and connector_id:
+            return {"ok": False, "error": "oauth_description_requires_new_address", "status": 400}
+        if describe_only and holds_a_key(str(payload.get("endpoint") or "")):
+            return {"ok": False, "error": "oauth_description_requires_public_address", "status": 400}
+        agreed = payload.get("agreed_sign_in")
+        if agreed is not None and (_protected_lifecycle_actor(self) != owner or not _browser_session(self)):
+            # Never for a Card: an agent would agree in its person's place to who gets their access.
+            return {"ok": False, "error": "oauth_sign_in_agreement_requires_person", "status": 403}
         try:
-            started = await _remote_mcp_oauth_service(self).start(
+            if describe_only:
+                return await _describe_remote_mcp_sign_in(
+                    self, request, owner=owner, endpoint=str(payload.get("endpoint") or ""),
+                )
+            expected = _expected_remote_mcp_revision(payload) if connector_id else 0   # refused before anything is read
+            await (limits := _outside_limits(self)).tried(owner)
+            if not connector_id:   # before they are sent to sign in for nothing
+                await limits.has_room(lambda: _remote_mcp_service(self).count(owner))
+            label, service_label = (str(payload.get("label") or ""), None) if connector_id else (
+                await _new_connection_named(self, owner, payload))
+            endpoint = str(payload.get("endpoint") or "")
+            if connector_id:
+                kept = await _remote_mcp_service(self).get(owner_subject=owner, connector_id=connector_id)
+                if kept.address_missing:   # never a sign-in at the host alone
+                    raise RemoteMCPConnectorConflict("connector_address_unavailable")
+                if endpoint in {"", address_for_others(kept.endpoint), (await _service_naming(self)).of(kept)}:
+                    endpoint = kept.endpoint   # the page was told no more of it than this
+            # a connection that is there keeps its address, whatever the request says: the app is for exactly that service
+            payload = await _with_lent_app(self, owner, kept.endpoint if connector_id else endpoint, payload)
+            agreed = payload.get("agreed_sign_in")
+            started = await _begin_remote_mcp_sign_in(
+                self, request,
                 owner_subject=owner,
-                label=str(payload.get("label") or ""),
-                endpoint=str(payload.get("endpoint") or ""),
-                callback_url=_remote_mcp_oauth_callback_url(self, request),
-                client_metadata_url=_remote_mcp_oauth_client_metadata_url(
-                    self, request
-                ),
+                label=label,
+                endpoint=endpoint,
+                callback_url=await _remote_mcp_return_address(
+                    self, request, owner=owner, connector_id=connector_id, payload=payload),
                 return_hint=str(payload.get("return_hint") or ""),
                 connector_id=connector_id,
-                expected_revision=(
-                    _expected_remote_mcp_revision(payload) if connector_id else 0
-                ),
+                expected_revision=expected,
                 oauth_client_mode=str(payload.get("oauth_client_mode") or ""),
                 oauth_client=payload.get("oauth_client"),
+                **({"agreed_sign_in": agreed} if agreed is not None else {}),
             )
-            return {"ok": True, **started}
+            await _keep_new_service_name(self, owner, str(payload.get("endpoint") or ""), service_label)
+            return {"ok": True, **started, **({"endpoint": address_for_others(started["endpoint"])} if "endpoint" in started else {})}
         except Exception as exc:
-            return _remote_mcp_failure(exc)
+            return await _remote_mcp_start_failed(exc, endpoint=str(payload.get("endpoint") or ""), entrypoint=self, request=request,
+                                                  owner=owner, connector_id=connector_id)
 
     @api(
         method="GET",
@@ -6287,11 +8330,16 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         self,
         request: Any = None,
         **kwargs: Any,
-    ) -> Dict[str, Any]:
+    ) -> JSONResponse:
+        """Who we are, for services that read it instead of registering us. Its own address is our client ID there.
+
+        A response of its own: the usual answer would wrap it, and a service finds nothing in the wrapping.
+        """
         del kwargs
-        return _remote_mcp_oauth_service(self).client_metadata(
-            callback_url=_remote_mcp_oauth_callback_url(self, request)
+        described = _remote_mcp_oauth_service(self).client_metadata(
+            callback_url=_remote_mcp_oauth_site_callback_url(self, request) or _remote_mcp_oauth_callback_url(self, request)
         )
+        return JSONResponse({"client_id": _remote_mcp_oauth_client_metadata_url(self, request), **described})
 
     @api(method="GET", alias="remote_mcp_oauth_callback", route="public")
     async def remote_mcp_oauth_callback(
@@ -6305,16 +8353,15 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     ) -> Any:
         del kwargs
         if not state:
-            return _delegated_to_kdcube_html_done(
-                title="Connection failed",
-                body="The OAuth callback is missing its state.",
-                link=_request_origin(request),
-            )
+            return _remote_mcp_return_failed({"error": "oauth_state_absent"}, request=request, state="", provider_error=error)
+        returning_owner = False
         try:
-            completed = await _remote_mcp_oauth_service(self).complete(
+            returning_owner = await _require_remote_mcp_starter(self, request, state)
+            short = _remote_mcp_returned_to_short_address(self, request) and _remote_mcp_oauth_site_callback_url(self, request)
+            completed = await _remote_mcp_oauth_service(self, **({"returned_to": short} if short else {})).complete(
                 state=state,
                 code=code,
-                callback_url=_remote_mcp_oauth_callback_url(self, request),
+                callback_url=short or _remote_mcp_oauth_callback_url(self, request),
                 issuer=iss,
                 provider_error=error,
             )
@@ -6326,22 +8373,20 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             )
             return _delegated_to_kdcube_html_done(
                 title="Connection complete",
-                body=(
-                    f"Connected {connector.label}. You can close this tab and "
-                    "return to Connection Hub."
-                ),
+                body=f"Connected {connector.label}. You can close this tab.",
                 link=return_link or origin,
                 notify={
                     "type": "remote_mcp.connector.connected",
                     "connector_id": str(connector.connector_id),
                 },
             )
+        except ConnectReturnRefused as exc:
+            return _connect_return_refused(exc, request=request, state=state)
         except Exception as exc:
-            failure = _remote_mcp_failure(exc)
-            return _delegated_to_kdcube_html_done(
-                title="Connection failed",
-                body=str(failure.get("error") or "remote_mcp_oauth_failed"),
-                link=_request_origin(request),
+            # The same return loaded twice: the one that came too late says nothing to the board, the other may still connect it.
+            claimed = getattr(exc, "reason", "") != "oauth_state_missing_or_used"
+            return _remote_mcp_return_failed(
+                _remote_mcp_failure(exc), request=request, state=state, provider_error=error, notify_board=returning_owner and claimed,
             )
 
     @api(
@@ -6362,12 +8407,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return {"ok": False, "error": "remote_mcp_requires_authenticated_user"}
         payload = _payload(data, **kwargs)
         try:
+            await _outside_limits(self).tried(owner)
             connector = await _remote_mcp_service(self).refresh(
                 owner_subject=owner,
                 connector_id=str(payload.get("connector_id") or ""),
                 expected_revision=_expected_remote_mcp_revision(payload),
             )
-            return {"ok": True, "connector": connector.to_public_dict()}
+            return {"ok": True, "connector": await _shown_connector(self, connector)}
         except Exception as exc:
             return _remote_mcp_failure(exc)
 
@@ -6394,7 +8440,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 connector_id=str(payload.get("connector_id") or ""),
                 expected_revision=_expected_remote_mcp_revision(payload),
             )
-            return {"ok": True, "connector": connector.to_public_dict()}
+            return {"ok": True, "connector": await _shown_connector(self, connector)}
         except Exception as exc:
             return _remote_mcp_failure(exc)
 
@@ -6422,7 +8468,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 enabled=_bool(payload.get("enabled"), True),
                 expected_revision=_expected_remote_mcp_revision(payload),
             )
-            return {"ok": True, "connector": connector.to_public_dict()}
+            return {"ok": True, "connector": await _shown_connector(self, connector)}
         except Exception as exc:
             return _remote_mcp_failure(exc)
 
@@ -6451,6 +8497,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 raise RemoteMCPOAuthFlowError(
                     "remote_mcp_oauth_requires_browser_flow"
                 )
+            await _outside_limits(self).tried(owner)   # another key is another sign-in
             connector = await _remote_mcp_service(self).replace_credential(
                 owner_subject=owner,
                 connector_id=str(payload.get("connector_id") or ""),
@@ -6459,7 +8506,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 credential_header=str(payload.get("credential_header") or ""),
                 credential_value=str(payload.get("credential_value") or ""),
             )
-            return {"ok": True, "connector": connector.to_public_dict()}
+            return {"ok": True, "connector": await _shown_connector(self, connector)}
         except Exception as exc:
             return _remote_mcp_failure(exc)
 
@@ -6480,13 +8527,25 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if not owner:
             return {"ok": False, "error": "remote_mcp_requires_authenticated_user"}
         payload = _payload(data, **kwargs)
+        kept = await _end_server_loans(self, owner, str(payload.get("connector_id") or ""))
+        if kept is not None:
+            return kept
+        apps = _lent_apps(self)
+        if apps is not None:   # an app lent from here ends first, while its secret can still withdraw what it was given
+            try:
+                await apps.end_of_account(owner, str(payload.get("connector_id") or ""))
+            except Exception as exc:  # noqa: BLE001 - its kind only
+                LOGGER.warning("[connection-hub.lent-apps] an app's loan not ended: %s", type(exc).__name__)
+                return {"ok": False, "error": "project_use_not_ended", "status": 503, "retryable": True}
         try:
-            connector = await _remote_mcp_service(self).delete(
+            connector, access = await _remote_mcp_service(self).remove(
                 owner_subject=owner,
                 connector_id=str(payload.get("connector_id") or ""),
                 expected_revision=_expected_remote_mcp_revision(payload),
             )
-            return {"ok": True, "removed": True, "connector": connector.to_public_dict()}
+            await _forget_service_name(self, owner, connector)
+            return {"ok": True, "removed": True, "connector": await _shown_connector(self, connector),
+                    **({"provider_access": access} if access else {})}
         except Exception as exc:
             return _remote_mcp_failure(exc)
 
@@ -6691,9 +8750,16 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     async def remote_mcp_proxy(self, request: Any = None, **kwargs: Any) -> Any:
         del kwargs
         tenant, project = _runtime_tenant_project(self)
+        service = _remote_mcp_service(self)
+
+        async def why_not(view: DelegatedCredentialView) -> str:
+            return await why_left_to_the_project(
+                view=view, access_service=await _automation_access_service(self, request), connections=_connections_config(self))
         return await build_remote_mcp_proxy_app(
             request=request,
-            service=_remote_mcp_service(self),
+            service=_noted(request, service, _project_server_tools(self)),
+            one_call=service.one_call,
+            why_not=why_not,
             invocation_policies=_invocation_policy_service(self),
             recovery_url_builder=lambda view, decision: (
                 connection_hub_invocation_policy_url(
@@ -6729,17 +8795,24 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     async def delegated_mcp_gateway(
         self, request: Any = None, **kwargs: Any
     ) -> Any:
+        started = asyncio.get_running_loop().time()
         del kwargs
         tenant, project = _runtime_tenant_project(self)
+        servers, service = _project_server_tools(self), _remote_mcp_service(self)
+        if servers is not None:
+            servers.request_started_at = started
+        a2a = _remote_a2a_service(self)
         binding = await build_hosted_gateway_binding(
             request=request,
             access_service=await _automation_access_service(self, request),
-            remote_mcp_service=_remote_mcp_service(self),
-            remote_a2a_service=_remote_a2a_service(self),
+            remote_mcp_service=_noted(request, service, servers), one_call=service.one_call,
+            remote_a2a_service=_noted(request, a2a, servers), a2a_limits=a2a,
             invocation_policy_service=_invocation_policy_service(self),
             tenant=tenant,
             project=project,
             connections=_connections_config(self),
+            project_accounts=_project_account_tools(self),
+            project_servers=servers,
         )
         return await build_delegated_mcp_gateway_app(
             request=request,
@@ -6769,15 +8842,18 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if denial is not None:
             return denial
         tenant, project = _runtime_tenant_project(self)
+        a2a = _remote_a2a_service(self)
         binding = await build_hosted_gateway_binding(
             request=request,
             access_service=await _automation_access_service(self, request),
             remote_mcp_service=_remote_mcp_service(self),
-            remote_a2a_service=_remote_a2a_service(self),
+            remote_a2a_service=a2a, a2a_limits=a2a,
             invocation_policy_service=_invocation_policy_service(self),
             tenant=tenant,
             project=project,
             connections=_connections_config(self),
+            project_accounts=_project_account_tools(self),
+            project_servers=_project_server_tools(self),
         )
         return await describe_delegated_gateway_access(
             request=request,
@@ -7071,7 +9147,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         )
 
     async def _project_control_card_access(self, request: Any) -> ProjectControlCardAccess:
-        """The project path to a project's Control Card (W260): the project host authorizes."""
+        """The project path to a project's Control Card: the project host authorizes."""
 
         port = getattr(self, "control_card_authorization_port", None)
         host = await _automation_access_service(self, request)
@@ -7079,7 +9155,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         return ProjectControlCardAccess(
             host,
             port if port is not None else descriptor_control_card_port(self),
-            # W260: an attach also asks W319's agent question.
+            # An attach also asks the agent question.
             agent_access=ProjectAgentCardAccess(
                 host,
                 agent_port if agent_port is not None else descriptor_agent_card_port(self),
@@ -7128,7 +9204,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Attach a project's Control Card to an agent's Card through the project (W260)."""
+        """Attach a project's Control Card to an agent's Card through the project."""
 
         del fingerprint
         return await self._project_control_card_binding("attach", data, request, user_id, kwargs)
@@ -7148,7 +9224,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Detach a project's Control Card from an agent's Card through the project (W260)."""
+        """Detach a project's Control Card from an agent's Card through the project."""
 
         del fingerprint
         return await self._project_control_card_binding("detach", data, request, user_id, kwargs)
@@ -7168,7 +9244,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Open a project's Control Card as its owner, an editor or a member (read), W260."""
+        """Open a project's Control Card as its owner, an editor or a member (read)."""
 
         del fingerprint
         payload = _payload(data, **kwargs)
@@ -7196,7 +9272,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Change a project's Control Card under its creator's key, audited and bounded by the actor (W260)."""
+        """Change a project's Control Card under its creator's key, audited and bounded by the actor."""
 
         del fingerprint
         payload = _payload(data, **kwargs)
@@ -7262,7 +9338,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """W2203: several live people's project Control Cards in one read, against one read of the catalog."""
+        """Several live people's project Control Cards in one read, against one read of the catalog."""
 
         del fingerprint
         payload = _payload(data, **kwargs)
@@ -7282,7 +9358,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         )
 
     async def _project_agent_card_access(self, request: Any) -> ProjectAgentCardAccess:
-        """The project path to an agent's Card (W319): the project host authorizes."""
+        """The project path to an agent's Card: the project host authorizes."""
 
         port = getattr(self, "agent_card_authorization_port", None)
         return ProjectAgentCardAccess(
@@ -7292,7 +9368,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         )
 
     def _agent_card_shares(self) -> AgentCardShares | None:
-        """An owner's shares of agent Cards, stored next to the Cards (W319 slice 2)."""
+        """An owner's shares of agent Cards, stored next to the Cards."""
 
         storage_root = self.bundle_storage_root()
         if storage_root is None:
@@ -7314,7 +9390,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     async def agent_card_share(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
                                user_id: Optional[str] = None, fingerprint: Optional[str] = None,
                                **kwargs: Any) -> Dict[str, Any]:
-        """The owner shares an agent with a named person, at view or edit (W319)."""
+        """The owner shares an agent with a named person, at view or edit."""
 
         del request, fingerprint
         payload = _payload(data, **kwargs)
@@ -7330,7 +9406,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     async def agent_card_unshare(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
                                  user_id: Optional[str] = None, fingerprint: Optional[str] = None,
                                  **kwargs: Any) -> Dict[str, Any]:
-        """The owner stops sharing an agent; it takes effect at once (W319)."""
+        """The owner stops sharing an agent; it takes effect at once."""
 
         del request, fingerprint
         payload = _payload(data, **kwargs)
@@ -7345,7 +9421,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     async def agent_card_shares(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
                                 user_id: Optional[str] = None, fingerprint: Optional[str] = None,
                                 **kwargs: Any) -> Dict[str, Any]:
-        """The owner lists who an agent is shared with (W319)."""
+        """The owner lists who an agent is shared with."""
 
         del request, fingerprint
         payload = _payload(data, **kwargs)
@@ -7358,7 +9434,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     async def agent_card_shared_with_me(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
                                         user_id: Optional[str] = None, fingerprint: Optional[str] = None,
                                         **kwargs: Any) -> Dict[str, Any]:
-        """The agents shared with this person, and the shares their owners revoked (W319)."""
+        """The agents shared with this person, and the shares their owners revoked."""
 
         del data, request, fingerprint, kwargs
         return await self._agent_card_share_call(user_id, lambda shares, user: shares.shared_with_me(user))
@@ -7406,7 +9482,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Change an agent's Card as a project admin, under the owner's key, audited (W319)."""
+        """Change an agent's Card as a project admin, under the owner's key, audited."""
 
         del fingerprint
         payload = _payload(data, **kwargs)
@@ -7415,7 +9491,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
         try:
             changes: Dict[str, Any] = {
-                # W737: omitted stays omitted (an Accept-only save changes no selection).
+                # Omitted stays omitted (an Accept-only save changes no selection).
                 "resource_grants": (
                     dict(payload.get("resource_grants") or {})
                     if "resource_grants" in payload
@@ -7482,7 +9558,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Add operations to an agent's Card as an admin of its project, keeping the rest (W371)."""
+        """Add operations to an agent's Card as an admin of its project, keeping the rest."""
 
         del fingerprint
         payload = _payload(data, **kwargs)
@@ -7517,7 +9593,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Apply an authorization profile to an agent's Card as a project admin (W319, W313)."""
+        """Apply an authorization profile to an agent's Card as a project admin."""
 
         del fingerprint
         payload = _payload(data, **kwargs)
@@ -7626,7 +9702,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         user = _platform_user_payload(self, user_id=user_id)
         if not user:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
-        # Operator, 10 Oct: one trace id for the whole Card save (the UI request's own audit id); the
+        # One trace id for the whole Card save (the UI request's own audit id); the
         # forward to the project carries it, so every later hop logs under the same id.
         from connection_hub.card_save_trace import answer_outcome, hop, trace_scope
         started = time.monotonic()
@@ -7753,7 +9829,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """W502 repair: bind one person's project Control under the project's Control Card.
+        """Bind one person's project Control under the project's Control Card.
 
         The project host decides and names the Control Card; the request names
         only the project and the person.
@@ -7788,7 +9864,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """W502 join: the signed-in invitee's pending invitation Card revision and state."""
+        """The signed-in invitee's pending invitation Card revision and state."""
 
         del fingerprint
         payload = _payload(data, **kwargs)
@@ -7886,7 +9962,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Link the signed-in person's GitHub connection to their My Card for a project (W371)."""
+        """Link the signed-in person's GitHub connection to their My Card for a project."""
 
         del fingerprint
         payload = _payload(data, **kwargs)
@@ -8132,7 +10208,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             control_id=str(payload.get("control_id") or "").strip(),
         )
 
-    # Compatibility operations for Problem Board bundles staged before the
+    # Compatibility operations for the project host bundles staged before the
     # generic Control Card API shipped.
     @api(
         method="POST",
@@ -8519,7 +10595,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     holder_subject="", save=_selection_save)
             else:
                 async def authorize_agent_card(access_id: str, project_ref: str) -> Any:
-                    # W727: the owner's Save of a bound agent Card changes it only as its project allows.
+                    # The owner's Save of a bound agent Card changes it only as its project allows.
                     agent_cards = await self._project_agent_card_access(request)
                     return await agent_cards.authorize_write(user, access_id=access_id, project_ref=project_ref)
 
@@ -8529,6 +10605,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 if _publication is not None and _publication.changed:
                     # The Save would edit the older descriptor: the administrator reviews the new Control first.
                     return descriptor_control_changed_refusal(_publication)
+                try:
+                    await _keep_project_account_limit(self, access_service, user, _access_id_for_log,
+                                                      payload.get("resource_grants"))
+                except Exception as exc:  # noqa: BLE001 - a limit that can't be kept is not saved as if it were
+                    LOGGER.warning("[connection-hub.project-accounts] a limit was not kept: %s", type(exc).__name__)
+                    return project_accounts.unavailable("project_accounts_unavailable")
+
                 async def _owner_save() -> Any:
                     return await access_service.update_access(
                         user,
@@ -8539,7 +10622,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                         # granted, so older conversations keep their choices; with
                         # ``revoke`` it withdraws every permission left unticked.
                         _keep_grants=not _revoke_requested(payload),
-                        # W737: omitted stays omitted (an Accept-only save changes no selection).
+                        # Omitted stays omitted (an Accept-only save changes no selection).
                         resource_grants=(
                             dict(payload.get("resource_grants") or {})
                             if "resource_grants" in payload
@@ -8632,7 +10715,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         fingerprint: Optional[str] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """Add operations to the owner's OAuth Card in place, keeping everything else (W371)."""
+        """Add operations to the owner's OAuth Card in place, keeping everything else."""
 
         del fingerprint
         payload = _payload(data, **kwargs)
@@ -8669,7 +10752,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     ) -> Dict[str, Any]:
         """Re-apply a descriptor authorization profile to an OAuth Card in place.
 
-        The Card lever (W313 step 2): ``profile`` names a profile the Card's
+        The Card lever: ``profile`` names a profile the Card's
         resource declares (``coordinator`` raises an agent to the coordinator
         set, ``worker`` returns it to the default worker set). The Card keeps
         its access id and credential; the change applies on its next call, and
@@ -8794,7 +10877,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         raw_scope = payload.get("account_scope")
         account_scope = dict(raw_scope) if isinstance(raw_scope, Mapping) else None
         try:
-            # W727: the Card revision the screen last saw; required only when the Card is project-managed.
+            # The Card revision the screen last saw; required only when the Card is project-managed.
             expected_card_revision = _expected_card_revision(payload)
         except ValueError as exc:
             return {"ok": False, "error": "invalid_delegated_access_request", "message": str(exc), "status": 400}
@@ -8879,7 +10962,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 None,
             )
             if resource not in dict(card.get("resource_grants") or {}):
-                # W929: a resource the Card does not hold yet (the admission's
+                # A resource the Card does not hold yet (the admission's
                 # resource_not_consented consent, e.g. one concrete secret) is
                 # added by this same focused grant when a catalog row offers
                 # it, so the grant and its policy still commit together. The
@@ -9016,12 +11099,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 return _invocation_policy_failure(exc)
 
         async def authorize_agent_card(access_id: str, project_ref: str) -> Any:
-            # W727: a bound agent Card changes only as its project's policy allows this person.
+            # A bound agent Card changes only as its project's policy allows this person.
             agent_cards = await self._project_agent_card_access(request)
             return await agent_cards.authorize_write(user, access_id=access_id, project_ref=project_ref)
 
         async def release_prepared_change() -> None:
-            # W749: a Card write that did not happen leaves no PREPARED marker behind, so this
+            # A Card write that did not happen leaves no PREPARED marker behind, so this
             # attempt never blocks the next one. Only this exact change's PREPARED marker goes.
             if invocation_change is None or invocation_change.state != POLICY_CHANGE_PREPARED:
                 return
@@ -9029,11 +11112,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 await invocation_policy_service.release_policy_change(
                     owner_subject=invocation_owner, authority=invocation_authority,
                     change_id=invocation_change_id)
-            except Exception:  # noqa: BLE001 - best effort; a later change supersedes it (W749)
+            except Exception:  # noqa: BLE001 - best effort; a later change supersedes it
                 LOGGER.warning("[delegated_agent_grant] prepared policy change release failed", exc_info=True)
 
         try:
-            if client_id and not client_id.startswith("kdcube-agent:"):
+            if client_id and not client_id.startswith(("kdcube-agent:", LOAN_CLIENT_PREFIX)):   # a link's Card changes with its link
                 # An EXTERNAL delegated client (an OAuth app — Claude Code): the
                 # user EDITS its existing card here (born at its own OAuth consent;
                 # never created from this operation). `replace: true` is the
@@ -9120,7 +11203,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                     authority=invocation_authority,
                     change_id=invocation_change_id,
                 )
-                # W929: which policy a consent committed, so the chosen Once or Always can be checked afterwards.
+                # Which policy a consent committed, so the chosen Once or Always can be checked afterwards.
                 LOGGER.info(
                     "[delegated_agent_grant] policy committed access_id=%s resource=%s operation=%s mode=%s "
                     "revision=%s change_id=%s",
@@ -9148,7 +11231,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             except Exception as exc:
                 # The prepared marker remains. The card write committed, so
                 # invocation enforcement stays closed until this exact change
-                # is retried and the policy commit completes. W727: the answer
+                # is retried and the policy commit completes. The answer
                 # says so, never a plain failure the screen reads as "nothing saved".
                 access = result.get("access")
                 return {
@@ -9219,13 +11302,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             ) or _resource_operations_for_resource(
                 fallback_resource_operations, resource
             )
-            # W1018 A: the account binding the grant left on the Card. A demand for a
+            # The account binding the grant left on the Card. A demand for a
             # per-account claim closes only when that account is covered; the matcher
             # decides from this scope. `account_id` names a provider account only:
             # the Card's own id is not one (it closed account-binding demands that
             # were still unbound). An SDK whose matcher cannot take the scope is
             # not called at all: its scope-blind match is the false completion
-            # W1018 closes. The approval itself has already committed.
+            # this avoids. The approval itself has already committed.
             if not _accepts_keyword(author_consent_granted_events, "granted_account_scope"):
                 LOGGER.warning(
                     "[connection-hub.agent_grant] granted event not authored: "
@@ -9497,7 +11580,31 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             platform_user_id,
             provider or "*",
         )
-        return await _delegated_to_kdcube_operations(self, platform_user_id).catalog(provider_id=provider)
+        catalog = await _delegated_to_kdcube_operations(self, platform_user_id, mailbox_catalog=True).catalog(
+            provider_id=provider)
+        mailbox = catalog["providers"].get(other_mailbox.PROVIDER)
+        if mailbox is not None:
+            mailbox.update(dedicated_connection=True, sign_in="form")   # typed in a window of the app itself
+        return catalog
+
+    @api(method="POST", alias="mailbox_connect", route="operations", csrf=True, **_api_visibility("mailbox_connect"))
+    async def mailbox_connect(self, data: Optional[Dict[str, Any]] = None, request: Any = None,
+                              **kwargs: Any) -> Dict[str, Any]:
+        owner = _protected_lifecycle_actor(self)
+        if not owner:
+            return {"ok": False, "error": "delegated_to_kdcube_requires_authenticated_user", "status": 403}
+        if (not _other_mailbox_enabled(self)
+                or not delegated_to_kdcube_config(getattr(self, "bundle_props", {}) or {}).enabled):
+            return {"ok": False, "error": "mailbox_unavailable", "status": 503}
+        try:
+            account = await _other_mailboxes(self).connect(owner, _payload(data, **kwargs))
+        except other_mailbox.MailboxRefused as exc:
+            LOGGER.info("[connection-hub.mailbox] connection refused: %s", exc.code)
+            return _mailbox_refusal(exc)
+        except Exception as exc:  # noqa: BLE001 - a provider or storage error may include the credentials
+            LOGGER.warning("[connection-hub.mailbox] connection unavailable: %s", type(exc).__name__)
+            return {"ok": False, "error": "mailbox_unavailable", "status": 503}
+        return {"ok": True, "account": account.public_dict()}
 
     @api(
         method="POST",
@@ -9584,7 +11691,11 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         verified: dict[str, Any] = {}
         try:
             state_secret = await _account_connect_state_secret(self)
-            verified = _verified_account_connect_state(state, state_secret)
+            state_store = _delegated_to_kdcube_oauth_state_store(self)
+            # The state names nothing: the callback consumes it (one use) to
+            # learn whose store to open, and hands what it consumed to the
+            # completion, which must not consume it again.
+            verified = await _consumed_account_connect_state(state_store, state, state_secret)
             preview = verified
             platform_user_id = str(verified.get("user_id") or "").strip()
             LOGGER.info(
@@ -9607,10 +11718,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             result = await _delegated_to_kdcube_operations(self, platform_user_id).complete_oauth(
                 code=code,
                 state=state,
-                callback_url=_delegated_to_kdcube_oauth_callback_url(self, request),
-                state_store=_delegated_to_kdcube_oauth_state_store(self),
+                callback_url=_delegated_to_kdcube_oauth_callback_url(self, request, returned=True),
+                state_store=state_store,
                 state_secret=state_secret,
                 client_secret_resolver=_client_secret_resolver,
+                signed_in_user_id=_returning_person(self, request),
+                consumed_state=verified,
                 refresh_lock=_delegated_to_kdcube_refresh_lock(self),
             )
             account = result.get("account") or {}
@@ -9628,15 +11741,28 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 origin=origin,
                 candidate=str(result.get("return_hint") or ""),
             )
+            left_out = [str(item) for item in result.get("left_out") or ()]
             return _delegated_to_kdcube_html_done(
-                title="Connection complete",
-                body=f"Connected {label}. You can close this tab and return to KDCube.",
+                title="Connected, but not everything was allowed" if left_out else "Connection complete",
+                body=(f"Connected {label}, without: {', '.join(left_out)}. To add it, start the connection once more and "
+                      f"allow it at {result.get('provider_label')}." if left_out
+                      else f"Connected {label}. You can close this tab and return to KDCube."),
+                stays_open=bool(left_out),
                 link=return_link or origin,
                 notify={
                     "type": "delegated_to_kdcube.account.connected",
                     "account_id": str(account.get("account_id") or ""),
                     "provider_id": str(account.get("provider_id") or ""),
                 },
+            )
+        except ConnectReturnRefused as exc:
+            return _connect_return_refused(exc, request=request, state=state)
+        except NothingGranted as exc:
+            return _delegated_to_kdcube_html_done(
+                title="Nothing was connected",
+                body=(f"Not allowed at {exc.provider_label}: {', '.join(exc.left_out)}. To connect the account, start "
+                      "again and allow it there."),
+                link=_request_origin(request),
             )
         except OneTimeStateUnavailable as exc:
             return _delegated_to_kdcube_html_done(
@@ -9692,6 +11818,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         payload = _payload(data, **kwargs)
         if provider and "provider_id" not in payload:
             payload["provider_id"] = provider
+        if payload.get("provider_id") == other_mailbox.PROVIDER:
+            return {"ok": False, "error": "mailbox_use_connect", "status": 409}
         try:
             LOGGER.info(
                 "[connection-hub.delegated_to_kdcube] connect credential route user=%s provider=%s connector=%s claims=%s",
@@ -9700,10 +11828,24 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 payload.get("connector_app_id") or "",
                 len(payload.get("claims") or []) if isinstance(payload.get("claims"), list) else 0,
             )
-            return await _delegated_to_kdcube_operations(self, platform_user_id).connect_credential(payload)
+            operations = _delegated_to_kdcube_operations(self, platform_user_id)
+            if operations.config.enabled:
+                await _other_mailboxes(self).check(
+                    platform_user_id, operations.config.provider(payload.get("provider_id")), payload)
+            return await operations.connect_credential(payload)
+        except other_mailbox.MailboxRefused as exc:
+            LOGGER.info("[connection-hub.delegated_to_kdcube] connect credential refused: %s", exc.code)
+            return {**_mailbox_refusal(exc),
+                    "message": _PASSWORD_CHECK_ANSWERS.get(exc.code, "It could not be connected. Try again.")}
         except ValueError as exc:
-            LOGGER.warning("[connection-hub.delegated_to_kdcube] connect credential failed: %s", exc, exc_info=True)
-            return {"ok": False, "error": "invalid_delegated_to_kdcube_request", "message": str(exc)}
+            LOGGER.warning("[connection-hub.delegated_to_kdcube] connect credential failed: %s", _kind_and_place(exc))
+            # every plain ValueError on this way is a sentence of our own; a reader's error is one by its kind only
+            return {"ok": False, "error": "invalid_delegated_to_kdcube_request",
+                    "message": str(exc) if type(exc) is ValueError else _ACCOUNT_CONNECT_FAILED_REASON}
+        except Exception as exc:  # noqa: BLE001 - the platform would log its text and trace, and answer with the text
+            LOGGER.error("[connection-hub.delegated_to_kdcube] connect credential failed: %s", _kind_and_place(exc))
+            return {"ok": False, "error": ACCOUNT_CONNECT_FAILED, "status": 503, "retryable": True,
+                    "message": _ACCOUNT_CONNECT_FAILED_REASON}
 
     @api(
         method="POST",
@@ -9727,7 +11869,9 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             LOGGER.warning("[connection-hub.delegated_to_kdcube] disconnect rejected anonymous account=%s", account_id)
             return {"ok": False, "error": "delegated_to_kdcube_requires_authenticated_user"}
         payload = _payload(data, **kwargs)
-        resolved_account_id = str(account_id or payload.get("account_id") or "").strip()
+        # A page that only looks names the account here and nowhere else: a version that doesn't know the word then removes nothing.
+        look = payload.get("look")
+        resolved_account_id = str((look if isinstance(look, str) else "") or account_id or payload.get("account_id") or "").strip()
         if not resolved_account_id:
             return {"ok": False, "error": "account_id_required"}
         LOGGER.info(
@@ -9762,17 +11906,49 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if not isinstance(provider_id, str) or not provider_id.strip():
             return {**refusal, "reason": "account_provider_unavailable"}
         provider_id = provider_id.strip()
+        # The list the person looked at before they pressed: with its mark the account leaves their bound connections too.
+        confirmed = {"uses": payload["uses"]} if isinstance(payload.get("uses"), str) else {}
+        if look:   # whatever stands there, with a look nothing is removed
+            try:
+                access = await _automation_access_service(self, request)
+                links = await _links_of_account(self, platform_user_id, provider_id, resolved_account_id)
+                return {"ok": True, "look": True, "account_id": resolved_account_id, **await access.account_uses(
+                    grantor_subject=platform_user_id, provider_id=provider_id, account_id=resolved_account_id, links=links)}
+            except Exception as exc:  # noqa: BLE001 - its kind only
+                LOGGER.warning("[connection-hub.delegated_to_kdcube] what uses the account can't be read account=%s: %s",
+                               resolved_account_id, type(exc).__name__)
+                return {**refusal, "reason": "account_transaction_unavailable", "status": 503}
 
         async def _remove() -> Dict[str, Any]:
-            # W578: with Card transactions on, the bindings and the account go
+            # The account goes first and its links to projects after it: a person whose Remove is refused or fails loses
+            # nothing. When it can't be said whether it went, they end too: then no project uses what may be gone.
+            result = await _take_account()
+            if result.get("removed") is True or result.get("error") == "card_transaction_pending":
+                if not await _end_links_of_account(self, platform_user_id, provider_id, resolved_account_id):
+                    result = {**result, "links_left": True}
+            return result
+
+        async def _take_account() -> Dict[str, Any]:
+            try:
+                access = await _automation_access_service(self, request)
+                if links := await _links_of_account(self, platform_user_id, provider_id, resolved_account_id):
+                    confirmed["links"] = links
+                kept = await access.account_disconnect_refusal(
+                    grantor_subject=platform_user_id, provider_id=provider_id, account_id=resolved_account_id, **confirmed)
+            except Exception as exc:  # noqa: BLE001 - its kind only
+                LOGGER.warning("[connection-hub.delegated_to_kdcube] disconnect refused: what keeps the account can't be read "
+                               "account=%s: %s", resolved_account_id, type(exc).__name__)
+                return {**refusal, "reason": "account_transaction_unavailable", "status": 503}
+            if kept is not None:
+                return {**kept, "account_id": resolved_account_id}
+            # With Card transactions on, the bindings and the account go
             # under ONE durable decision (a Card group, or the effects-only input
             # when no Card binds the account); None keeps this ordered path, only
             # while transactions are off.
             try:
-                access = await _automation_access_service(self, request)
                 in_transaction = getattr(access, "disconnect_account_in_transaction", None)
                 transactional = (await in_transaction(grantor_subject=platform_user_id, provider_id=provider_id,
-                                                      account_id=resolved_account_id)
+                                                      account_id=resolved_account_id, **confirmed)
                                  if callable(in_transaction) else None)
             except Exception:
                 LOGGER.warning(
@@ -9815,7 +11991,12 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return result
 
         if not operations.ends_access(account):
-            return await _remove()
+            from connection_hub.delegated_to_kdcube.store import AccountLockUnavailable
+
+            try:
+                return await _remove()
+            except AccountLockUnavailable:
+                return operations.disconnect_not_now()
 
         async def _client_secret_resolver(*, provider_id: str, connector_app_id: str, connector_app: Any) -> str:
             return await _delegated_to_kdcube_client_secret(
@@ -10053,68 +12234,6 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             "platform_user_id": requested_user,
             "edges": _edge_store(self).list_edges(target_user_id=requested_user),
         }
-
-    @api(
-        method="POST",
-        alias="connection_edge_upsert",
-        route="operations",
-        csrf=True,
-        **_api_visibility("connection_edge_upsert"),
-    )
-    async def connection_edge_upsert(
-        self,
-        data: Optional[Dict[str, Any]] = None,
-        provider: str = "",
-        authority_id: str = "",
-        provider_subject: str = "",
-        subject: str = "",
-        platform_user_id: str = "",
-        label: str = "",
-        metadata: Optional[Mapping[str, Any]] = None,
-        user_id: Optional[str] = None,
-        fingerprint: Optional[str] = None,
-        **kwargs: Any,
-    ) -> Dict[str, Any]:
-        payload = _payload(
-            data,
-            provider=provider,
-            authority_id=authority_id,
-            provider_subject=provider_subject or subject,
-            platform_user_id=platform_user_id,
-            label=label,
-            metadata=metadata,
-            **kwargs,
-        )
-        current_user = _platform_user_id(self, user_id=user_id)
-        if not current_user or current_user == "anonymous":
-            return {"ok": False, "error": "connection_edge_requires_authenticated_user"}
-        requested_user = str(payload.get("platform_user_id") or current_user).strip()
-        if not requested_user or requested_user == "anonymous":
-            return {"ok": False, "error": "connection_edge_requires_authenticated_user"}
-        if requested_user != current_user:
-            return {"ok": False, "error": "connection_edge_requires_admin_or_trusted_context"}
-        try:
-            async with _edge_mutation(self):
-                row = _edge_store(self).upsert_edge(
-                    from_authority_id=str(payload.get("authority_id") or ""),
-                    from_provider=str(payload.get("provider") or ""),
-                    from_subject=str(payload.get("provider_subject") or payload.get("subject") or ""),
-                    to_user_id=requested_user,
-                    label=str(payload.get("label") or ""),
-                    created_by=current_user,
-                    grants=payload.get("grants") if isinstance(payload.get("grants"), (list, tuple)) else None,
-                    metadata=payload.get("metadata") if isinstance(payload.get("metadata"), Mapping) else None,
-                )
-                await _project_connection_edge(self, row)
-        except ConnectionEdgeRuntimeCacheError as exc:
-            return _edge_coordination_unavailable(exc)
-        except ValueError as exc:
-            return {"ok": False, "error": "invalid_connection_edge", "message": str(exc)}
-        principal = resolve_principal_roles(
-            platform_user_id=requested_user,
-            identity_config=_identity_config(self),
-        )
-        return {"ok": True, "edge": row, "principal": principal}
 
     @api(
         method="POST",
@@ -10879,7 +12998,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         service_proof: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """W609: one provider subject of a platform user, for a proven admission service only."""
+        """One provider subject of a platform user, for a proven admission service only."""
         payload = _payload(data, platform_user_id=platform_user_id, provider=provider,
                            service_proof=service_proof, **kwargs)
         return await _identity_provider_subject_resolve(self, payload)
@@ -10887,27 +13006,27 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
     @api(method="POST", alias="action_confirmation_create", route="operations",
          **_api_visibility("action_confirmation_create"))
     async def action_confirmation_create(self, data: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
-        """W1874: a proven service asks one named person to confirm its sentences; Hub issues nothing."""
+        """A proven service asks one named person to confirm its sentences; Hub issues nothing."""
         return await _action_confirmation_create(self, _payload(data, **kwargs))
 
     @api(method="POST", alias="action_confirmation_poll", route="operations",
          **_api_visibility("action_confirmation_poll"))
     async def action_confirmation_poll(self, data: Optional[Dict[str, Any]] = None, **kwargs: Any) -> Dict[str, Any]:
-        """W1874: the asking service reads the person's decision, once."""
+        """The asking service reads the person's decision, once."""
         return await _action_confirmation_poll(self, _payload(data, **kwargs))
 
     @api(method="POST", alias="action_confirmation_read", route="operations",
          **_api_visibility("action_confirmation_read"))
     async def action_confirmation_read(self, data: Optional[Dict[str, Any]] = None, user_id: Optional[str] = None,
                                        **kwargs: Any) -> Dict[str, Any]:
-        """W1874: the named person, signed in, reads what they are asked to confirm."""
+        """The named person, signed in, reads what they are asked to confirm."""
         return await _action_confirmation_read(self, _payload(data, **kwargs), user_id=user_id)
 
     @api(method="POST", alias="action_confirmation_decide", route="operations", csrf=True,
          **_api_visibility("action_confirmation_decide"))
     async def action_confirmation_decide(self, data: Optional[Dict[str, Any]] = None, user_id: Optional[str] = None,
                                          **kwargs: Any) -> Dict[str, Any]:
-        """W1874: the named person, signed in, approves or denies, once."""
+        """The named person, signed in, approves or denies, once."""
         return await _action_confirmation_decide(self, _payload(data, **kwargs), user_id=user_id)
 
     @api(method="POST", alias="project_operation_authorize_for_person", route="operations",
@@ -10919,7 +13038,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         request: Any = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
-        """W615: one project operation for a person a registered service proves through their provider edge."""
+        """One project operation for a person a registered service proves through their provider edge."""
         payload = _payload(data, **kwargs)
         return await _project_operation_authorize_for_person(self, payload, request=request)
 

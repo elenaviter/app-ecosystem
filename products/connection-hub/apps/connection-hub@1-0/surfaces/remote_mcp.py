@@ -15,6 +15,8 @@ from connection_hub.remote_mcp import (
     connector_id_from_resource,
 )
 
+from .delegated_gateway_host import ONLY_THE_PROJECTS, ONLY_THE_PROJECTS_SAYS
+
 
 def _request_message(body: bytes) -> Mapping[str, Any]:
     try:
@@ -135,7 +137,11 @@ async def build_remote_mcp_proxy_app(
     invocation_policies: Any = None,
     recovery_url_builder: Any = None,
     grant_url_builder: Any = None,
+    one_call: Any = None,
+    why_not: Callable[[DelegatedCredentialView], Awaitable[str]] | None = None,
 ) -> Any:
+    """``one_call``: runs a whole call under one place (``services.outside_limits``). ``why_not``: why this caller uses none
+    of these services now, or "". Then none is listed, none is asked anything, and a call hears the reason."""
     try:
         from kdcube_ai_app.apps.chat.sdk.runtime.mcp.server import KDCubeMCPServer
     except Exception as exc:  # pragma: no cover - runtime dependency
@@ -150,12 +156,26 @@ async def build_remote_mcp_proxy_app(
         recovery_url_builder=recovery_url_builder,
         grant_url_builder=grant_url_builder,
     )
+
+    async def call(proxy_name: str, arguments: Mapping[str, Any]) -> Any:
+        if closed:
+            raise RemoteMCPProxyError(closed, proxy_name=proxy_name, retryable=closed != ONLY_THE_PROJECTS,
+                                      details={"message": ONLY_THE_PROJECTS_SAYS} if closed == ONLY_THE_PROJECTS else {})
+
+        def work() -> Any:
+            return proxy.call(view=view, proxy_name=proxy_name, arguments=arguments, invocation_id=invocation_id)
+
+        def busy(code: str, message: str) -> Exception:
+            return RemoteMCPProxyError(code, proxy_name=proxy_name, retryable=True, details={"message": message})
+        return await (work() if one_call is None else one_call(work, busy))
+
     message = _request_message(await request.body())
     method = str(message.get("method") or "").strip()
     invocation_id = _invocation_id(message) if method == "tools/call" else ""
+    closed = await why_not(view) if why_not is not None and method in ("tools/list", "tools/call") else ""
 
     selected_tools: dict[str, Any] = {}
-    if method == "tools/list":
+    if method == "tools/list" and not closed:
         for decision in await proxy.list_authorized(view):
             selected_tools[decision.tool.proxy_name] = decision.tool
     elif method == "tools/call":
@@ -171,12 +191,7 @@ async def build_remote_mcp_proxy_app(
     tools = [
         _proxy_tool(
             tool=tool,
-            callback=lambda arguments, proxy_name=tool.proxy_name: proxy.call(
-                view=view,
-                proxy_name=proxy_name,
-                arguments=arguments,
-                invocation_id=invocation_id,
-            ),
+            callback=lambda arguments, proxy_name=tool.proxy_name: call(proxy_name, arguments),
         )
         for tool in selected_tools.values()
     ]

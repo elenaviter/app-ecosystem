@@ -1,4 +1,4 @@
-// W1150 part 2 (UX lead's spec on W1150, 5 Dec 2026): a card's face in plain words. Its title is a name, never a
+// A card's face in plain words. Its title is a name, never a
 // reference; one kind word; the reference, runtime session and reach go into Details; the panel learns the
 // person's project names from the board's open and never asks for them.
 import assert from 'node:assert/strict'
