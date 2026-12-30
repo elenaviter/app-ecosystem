@@ -70,6 +70,11 @@ def world(tmp_path, monkeypatch):
         return {"identity.lookup_secret": SECRET, "identity.other_service_secret": OTHER_SECRET}.get(secret_path, "")
 
     monkeypatch.setattr(module, "_bundle_secret_value", secret)
+
+    async def active(_e, _person):
+        return True  # what a switched-off account gets: test_linked_identity_account.py
+
+    monkeypatch.setattr(module, "_may_sign_in", active)
     return module, instance, store, state
 
 

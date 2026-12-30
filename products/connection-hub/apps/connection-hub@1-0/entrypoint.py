@@ -5034,6 +5034,57 @@ def _auth_selector_hints_from_request_payload(request: Any, payload: Mapping[str
     return hints
 
 
+async def _may_sign_in(entrypoint: Any, platform_user_id: str) -> bool | None:
+    """Whether the platform's own account record lets this person in now; None when it can't be read.
+
+    An outside identity stays linked when its person's account is switched off, so whoever takes a link for a person asks
+    this first, each time. A way of signing in whose people the platform keeps no records of has no such switch.
+    """
+    from kdcube_ai_app.apps.chat.sdk.identity_authority import (
+        PlatformAuthorityResolutionError, resolve_native_platform_identity,
+    )
+    from kdcube_ai_app.apps.middleware.platform_auth import platform_authenticator_descriptor
+
+    tenant, project = _runtime_tenant_project(entrypoint)
+    try:
+        if dict(platform_authenticator_descriptor(get_settings()) or {}).get("provider") != "bundle":
+            return True
+        await resolve_native_platform_identity(tenant=tenant, project=project, platform_user_id=platform_user_id)
+    except PlatformAuthorityResolutionError as exc:
+        return None if exc.status_code == 503 else False
+    except Exception as exc:  # noqa: BLE001 - whatever it is, nobody knows, and then nobody is let through
+        LOGGER.warning("[connection-hub.identity] account lookup failed error=%s", type(exc).__name__)
+        return None
+    return True
+
+
+def _linked_person_refused(may: bool | None, **about: Any) -> Dict[str, Any]:
+    """The answer for a link whose person may not sign in (False), or of whom nobody can tell (None)."""
+    if may is None:
+        return {"ok": False, "error": "identity_check_unavailable", "retryable": True, "status": 503,
+                "message": "Whether this person may sign in can't be checked right now. Try again in a minute.", **about}
+    return {"ok": False, "error": "identity_not_linked", "reason": "account_not_active", **about}
+
+
+async def _authenticate_linked_request(entrypoint: Any, **kwargs: Any) -> Dict[str, Any]:
+    """Every request signed by an outside identity comes through here. A linked identity acts as its person, so without
+    an active account it is refused as a whole, never let in as an identity without a person."""
+    result = dict(await authenticate_request_with_authenticators(entrypoint, **kwargs) or {})
+    person = str(result.get("platform_user_id") or "").strip()
+    if not result.get("ok") or not person:
+        return result
+    may = await _may_sign_in(entrypoint, person)
+    if may:
+        return result
+    provider = result.get("provider") or ""
+    refused = _linked_person_refused(may, authenticated=False, provider=provider,
+                                     authority_id=result.get("authority_id") or "")
+    if may is False:
+        refused.update(error="linked_account_not_active", message="This person can't sign in here now.")
+    LOGGER.info("[connection-hub.request_authenticate] declined provider=%s error=%s", provider, refused["error"])
+    return refused
+
+
 async def _authenticate_request_context(
     entrypoint: Any,
     *,
@@ -5050,7 +5101,7 @@ async def _authenticate_request_context(
         envelope_data = dict(payload.get("request") or {})
     else:
         envelope_data = dict(payload or {})
-    result = await authenticate_request_with_authenticators(
+    return await _authenticate_linked_request(
         entrypoint,
         request_envelope=envelope_data,
         edge_store=_edge_store(entrypoint),
@@ -5062,7 +5113,6 @@ async def _authenticate_request_context(
             **kw,
         ),
     )
-    return dict(result or {})
 
 
 def _authenticated_platform_request_context(entrypoint: Any) -> Dict[str, Any]:
@@ -5254,6 +5304,10 @@ async def _identity_provider_subject_resolve(entrypoint: Any, payload: Mapping[s
     if len(subjects) > 1:
         _identity_subject_audit(service_id, platform_user, provider, "ambiguous")
         return {"ok": False, "error": "identity_lookup_ambiguous", "provider": provider}
+    may = await _may_sign_in(entrypoint, platform_user)
+    if not may:
+        _identity_subject_audit(service_id, platform_user, provider, "account_unread" if may is None else "account_not_active")
+        return _linked_person_refused(may, provider=provider)
     _identity_subject_audit(service_id, platform_user, provider, "resolved")
     return {"ok": True, "provider": provider, "provider_subject": subjects[0]}
 
@@ -12976,6 +13030,9 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 "provider": provider_value,
                 "provider_subject": subject_value,
             }
+        may = await _may_sign_in(self, _edge_platform_user_id(edge))
+        if not may:
+            return _linked_person_refused(may, provider=provider_value, provider_subject=subject_value)
         principal = resolve_principal_roles(
             platform_user_id=_edge_platform_user_id(edge),
             identity_config=_identity_config(self),
@@ -13513,7 +13570,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             envelope = payload.get("request")
         else:
             envelope = payload
-        return await authenticate_request_with_authenticators(
+        return await _authenticate_linked_request(
             self,
             request_envelope=envelope,
             edge_store=_edge_store(self),
