@@ -262,7 +262,7 @@ class OwnerUpload:
     async def _access(self, request: Request, loan: Mapping[str, Any], connector: Any) -> call_permit.Access:
         found, _ = await self._door._agent(**request.scope)
         access = await self._door._access(loan, connector, disconnect_discard=request.long_access,
-                                          owner_endless=request.endless and self._door._owns(found, loan))
+                                          endless=request.endless and self._door._owns(found, loan))
         if access is None:
             raise ProjectAccountRefused(upload_act.NEEDS_ACCESS)
         return access

@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""With the third word the owner's own machine calls every kind of added service: a typed-in key, none, a key in the address."""
+"""With the third word a machine calls every kind of added service: a typed-in key, none, a key in the address. The owner's own, and
+a teammate's for a shared account while the setting for shared connectors is on (``test_shared_on_a_teammates_machine``)."""
 
 import pytest
 from connection_hub.remote_mcp import AUTH_BEARER, AUTH_HEADER, AUTH_NONE, AUTH_OAUTH
@@ -49,9 +50,8 @@ def test_without_the_third_word_nothing_of_it_leaves(world, kind):
 
 
 @pytest.mark.parametrize("kind", KINDS)
-def test_a_teammate_never_gets_it(world, kind):
+def test_a_teammate_gets_none_while_the_shared_switch_is_off(world, kind):
     async def body():
-        world.shared_connectors_on_machines = True
         world.modes["https://notes.example/mcp"] = "project"
         world.person = "ben"
         tool = await world.ready(own_agents=False, **KINDS[kind][0])
@@ -80,8 +80,8 @@ WHY = [
     ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(0)}, EVERY[:1], "ana", "machine_needs_update"),
     ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(8 * 3600)}, [], "ana", "machine_needs_update"),
     ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(48 * 3600)}, EVERY, "ana", "access_lasts_too_long"),
-    ({"credential_mode": AUTH_BEARER, "credential_value": TYPED}, EVERY, "ben", "only_the_owners_machine"),
-    ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(0)}, EVERY, "ben", "only_the_owners_machine"),
+    ({"credential_mode": AUTH_BEARER, "credential_value": TYPED}, EVERY[:2], "ben", "machine_needs_update"),
+    ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(0)}, EVERY[:1], "ben", "machine_needs_update"),
 ]
 
 

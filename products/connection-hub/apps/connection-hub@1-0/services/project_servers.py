@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from connection_hub.delegated_gateway.models import canonical_digest
-from connection_hub.remote_mcp import DESCRIPTOR_DRIFTED, RemoteMCPConnectorNotFound
+from connection_hub.remote_mcp import AUTH_NONE, DESCRIPTOR_DRIFTED, RemoteMCPConnectorNotFound
 from connection_hub.remote_mcp.models import CONNECTOR_ACTIVE, RemoteMCPTool
 
 from . import application_rights, call_permit
@@ -39,7 +39,7 @@ from .project_account_use import LenderRole, ProjectAccountRefused
 from .project_accounts import ProjectAccountsConfig, still_given
 from .project_mail_recipients import MayWriteTo, checked_list, shown_before
 from .project_server_loan import HIGHEST_TOOLS, MAX_SERVERS, MOST_TOOLS, PostgresProjectServerLoans, ServerMarks, checked_tools, incarnation_of, kept_purpose
-from .project_server_use import ServerRule, ServiceNames, _may_be_called_elsewhere, address_for_others, same_service, sign_in_in
+from .project_server_use import ServerRule, ServiceNames, _may_be_a_machines, _may_be_called_elsewhere, _secret_address, address_for_others, same_service, sign_in_in
 from .said_yeses import access_of, agreed, agreed_to_files, yes_digest
 
 LOGGER = logging.getLogger("kdcube.connection_hub.project_servers")
@@ -172,11 +172,17 @@ class ProjectServers:
             return []
         return await self._rights.ending_accounts(application=self._application, owner=owner, project_ref=project_ref)
 
-    async def teammates_hours(self, owner: str, connector: Any) -> dict[str, int]:
-        if not self._shared_connectors_on_machines or not _may_be_called_elsewhere(connector):
+    async def teammates_hours(self, owner: str, connector: Any) -> dict[str, int | bool]:
+        """What whoever shares this account should know, while teammates' machines may call it: how many hours one access lives, or
+        that it has no end (``teammates_no_end``) and works until they change it at the service."""
+        if not self._shared_connectors_on_machines or not _may_be_a_machines(connector):
             return {}
+        if not _may_be_called_elsewhere(connector):   # a key, typed in or in the address; or no sign-in, and then there is nothing to tell
+            return {"teammates_no_end": True} if connector.credential_mode != AUTH_NONE or _secret_address(connector) else {}
         try:
             credential = await self._servers.resolve_credential(owner_subject=owner, connector_id=connector.connector_id)
+            if call_permit.names_no_end(credential):
+                return {"teammates_no_end": True}
             hours = call_permit.lifetime_hours(credential)
         except Exception as exc:  # noqa: BLE001 - an unknown lifetime is left out
             LOGGER.warning("[connection-hub.project-servers] sign-in lifetime unavailable: %s", type(exc).__name__)

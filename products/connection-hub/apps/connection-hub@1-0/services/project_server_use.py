@@ -89,13 +89,13 @@ _CALLED_A_KEY = re.compile(r"key|token|secret|auth|sig|pass|pwd|credential|sessi
 
 
 def _may_be_called_elsewhere(connector: Any) -> bool:
-    """Whether a permit may name this service at all (``call_permit``). A permit carries the whole address, and a key in an address
-    has no end: such a service is the owner's own machine's only, and only when it said that it can (``_may_be_the_owners``)."""
-    return _may_be_the_owners(connector) and connector.credential_mode == AUTH_OAUTH and not _secret_address(connector)
+    """Whether a machine that said none of the words for other kinds may call this service (``call_permit``): a sign-in, and no key
+    in the address, which has no end. Every other kind: ``_may_be_a_machines``."""
+    return _may_be_a_machines(connector) and connector.credential_mode == AUTH_OAUTH and not _secret_address(connector)
 
 
-def _may_be_the_owners(connector: Any) -> bool:
-    """Every service a person added, whatever its sign-in: with ``every_connector_v1`` its owner's own machine can call it."""
+def _may_be_a_machines(connector: Any) -> bool:
+    """Every service a person added, whatever its sign-in: a machine that said ``every_connector_v1`` can call it."""
     return not isinstance(connector, PlatformConnector) and connector.transport == "streamable-http"
 
 
@@ -356,7 +356,7 @@ class ProjectServerDoor(ProjectAccountDoor):
         self._receipts = receipts   # None: no call can run through this server by its owner's choice
         self._not_there: dict[str, str] = {}   # by record, for this request: why its access isn't the machine's
         self._server_only: set[str] = set()   # by record, for this request: its owner chose that
-        self._ends_here: set[str] = set()   # the same: accounts of the agent's own person with an access that ends
+        self._ends_here: set[str] = set()   # the same: accounts whose calls the agent's own machine makes, or asks to make
         self._uses = uses   # the same as ``lender_role`` for many services of a project at once; None: each is asked for alone
         self._waiting, self._told = waiting, told   # ``PostgresWaitingCalls``, and who hears of a change; None: what has to ask is refused
         self._places = places   # ``OutsideLimits.place``: how many calls to outside services run at once; None: no limit
@@ -582,16 +582,17 @@ class ProjectServerDoor(ProjectAccountDoor):
             raise ProjectAccountRefused("project_server_switched_off")
         credential = await self._credential(loan)
         self._rule.check(connector, credential)
-        if (not self._from_here and self._caller and (self._caller == loan["lender_subject"]
-                or self._shared_connectors_on_machines and not loan["own_agents"])
-                and _may_be_called_elsewhere(connector) and call_permit.ends(credential)):
-            self._ends_here.add(loan["loan_id"])
-        elif (not self._from_here and self._caller and self._caller == loan["lender_subject"]
-              and _may_be_the_owners(connector)):
-            self._ends_here.add(loan["loan_id"])   # the owner's own machine, when it says the words for this kind
+        if not self._from_here and self._goes_to_the_machine_of(self._caller, loan) and _may_be_a_machines(connector):
+            self._ends_here.add(loan["loan_id"])   # whatever its sign-in: the machine says the words for its kind
         elif self._refuse_without_machine and not self._from_here and self._caller:
             self._ends_here.add(loan["loan_id"])   # it asks for a permit, and hears why there is none
         return connector
+
+    def _goes_to_the_machine_of(self, person: str, loan: Mapping[str, Any]) -> bool:
+        """Whether this account's access may go to a machine of ``person``: its owner's always, a teammate's while the setting for
+        shared connectors is on and the account is lent to the project, not to its owner's own agents."""
+        return bool(person) and (person == loan["lender_subject"]
+                                 or self._shared_connectors_on_machines and not loan["own_agents"])
 
     def machine_calls(self, loan_id: str) -> bool:
         return loan_id in self._ends_here and loan_id not in self._server_only
@@ -860,8 +861,7 @@ class ProjectServerDoor(ProjectAccountDoor):
             goes, only_there = not asks or bool(kept.waiting_id), self._only_a_machine_calls(loan, connector)
             if loan["machine_key"] and (goes or only_there):
                 access = await self._access(loan, connector, disconnect_discard=kept.makes_call.disconnect_discard,
-                                            owner_endless=kept.makes_call.endless and self._owns(found, loan),
-                                            owner_every=kept.makes_call.every and self._owns(found, loan),
+                                            endless=kept.makes_call.endless, every=kept.makes_call.every,
                                             owns=self._owns(found, loan))
             if only_there and access is None:   # before anybody is asked: their yes couldn't be carried out
                 raise self._no_machine(found, loan, asked=bool(kept.makes_call))
@@ -1326,21 +1326,23 @@ class ProjectServerDoor(ProjectAccountDoor):
                 await self._platform.recipients.forget(loan)
 
     async def _access(self, loan: Mapping[str, Any], connector: Any, *, disconnect_discard: bool,
-                      owner_endless: bool = False, owner_every: bool = False, owns: bool = True) -> call_permit.Access | None:
+                      endless: bool = False, every: bool = False, owns: bool = True) -> call_permit.Access | None:
         """The account's access for a permit, renewed here when it was about to end. None: this server makes the call.
 
-        ``owner_endless``: the caller is the owner and said both words; an access that names no end is then the machine's.
-        ``owner_every``: they said the third one too; then also a typed-in key, no sign-in at all, and an address that holds a key.
+        Asked only for a machine that may have it: ``_decide_server`` gave its key.
+        ``endless``: it said both words; an access that names no end is then the machine's.
+        ``every``: it said the third one too; then also a typed-in key, no sign-in at all, and an address that holds a key.
+        ``owns``: the machine is the owner's. A teammate's gets only the access that was shared, never one its owner saved since.
         ``why_not_there`` says afterwards why it gave none."""
         self._not_there.pop(loan["loan_id"], None)
 
         def none(why: str) -> None:
             self._not_there[loan["loan_id"]] = why
 
-        if not _may_be_the_owners(connector):
+        if not _may_be_a_machines(connector):
             return none(call_permit.NO_WAY)
-        if not owner_every and not _may_be_called_elsewhere(connector):
-            return none(call_permit.NEEDS_NEWER_CLIENT if owns else call_permit.OWNER_ONLY)
+        if not every and not _may_be_called_elsewhere(connector):
+            return none(call_permit.NEEDS_NEWER_CLIENT)
         secret = _secret_address(connector)
         try:
             # the same step as before a call from here: the one place that renews an access, under the account's lock
@@ -1353,18 +1355,20 @@ class ProjectServerDoor(ProjectAccountDoor):
             raise _away(exc) from None
         credential = await self._credential(loan)
         kind = call_permit.without_a_sign_in(credential)
-        if kind and not owner_every:   # the owner changed the sign-in since this call was looked at
-            return none(call_permit.NEEDS_NEWER_CLIENT if owns else call_permit.OWNER_ONLY)
+        if not owns and (credential.mode != connector.credential_mode or not await self._still_as_shared(loan)):
+            return none(call_permit.CHANGED)
+        if kind and not every:   # the owner changed the sign-in since this call was looked at
+            return none(call_permit.NEEDS_NEWER_CLIENT)
         if kind:   # only what the person typed in, whatever else was prepared
             typed = credential.request_headers()
             if any(headers.get(name) != value for name, value in typed.items()):
                 return none(call_permit.CHANGED)
             return call_permit.Access(typed, 0, 0, True, kind, secret)
-        endless = owner_endless and call_permit.names_no_end(credential)
+        endless = endless and call_permit.names_no_end(credential)
         ends = 0 if endless else call_permit.ends_soon(credential, disconnect_discard=disconnect_discard)
         if not endless and not ends:
             if call_permit.names_no_end(credential):
-                return none(call_permit.NEEDS_NEWER_CLIENT if owns else call_permit.OWNER_ONLY)
+                return none(call_permit.NEEDS_NEWER_CLIENT)
             return none(call_permit.why_not_soon(credential, disconnect_discard=disconnect_discard))
         # Header preparation can refresh a sign-in. Use the lifetime only for the same access it returned.
         authorization = next((value for name, value in headers.items() if name.lower() == "authorization"), None)
@@ -1372,6 +1376,15 @@ class ProjectServerDoor(ProjectAccountDoor):
         if authorization is None or authorization != expected:
             return none(call_permit.CHANGED)
         return call_permit.Access(headers, ends, 0 if endless else call_permit.lifetime_hours(credential), endless, "", secret)
+
+    async def _still_as_shared(self, loan: Mapping[str, Any]) -> bool:
+        """Read after the access itself: each new sign-in or key is kept under a name of its own that never comes back, so an access
+        read before this is the one that was shared. A renewal keeps its name. "No sign-in" has none: there the kind is compared too."""
+        try:
+            now = await self._connector(loan)
+        except Exception as exc:  # noqa: BLE001 - its kind only
+            raise _away(exc) from None
+        return now.state == CONNECTOR_ACTIVE and incarnation_of(now) == loan["incarnation"]
 
     def why_not_there(self, loan_id: str) -> str:
         """Why the last ``_access`` of this request gave nothing for the machine, "" when it gave something or wasn't asked."""
@@ -1575,10 +1588,8 @@ class ProjectServerDoor(ProjectAccountDoor):
                 raise ProjectAccountRefused("project_server_tool_changed")
             connector = files_as_agreed({**loan, **self._platform.files_too(found.control_card, connector)}, connector)
         caller = str(found.caller_card.grantor_subject or "")
-        machine = (makes and not self._from_here and bool(caller) and not isinstance(connector, PlatformConnector)
-                   and (caller == loan["lender_subject"] or (
-                       shared_machine and self._shared_connectors_on_machines and not loan["own_agents"]
-                   )))
+        machine = (makes and not self._from_here and not isinstance(connector, PlatformConnector)
+                   and self._goes_to_the_machine_of(caller, loan) and (shared_machine or caller == loan["lender_subject"]))
         role = await self._lender_still_may(loan, found.caller_card,
                                             service=await self._name(connector), own_agents=loan["own_agents"])
         most = most_of(connector, role.allowed_tools, role.without_asking)

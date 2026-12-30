@@ -6,17 +6,20 @@ comes here.
 
 The permit holds the account's access as it is now, for this one call. It is locked to the lasting key of that machine, which
 only the program in its background has: what the agent itself could ask for with its Card is nothing it can open. Which key that
-is says the application, and only of a machine that is the person's own.
+is says the application, and only of a machine that is the calling agent's person's own.
 
-Given only for a person's own account that signed in, with a known access expiry. Clients with disconnect clearing support
+Whose machine: the account's owner's, and a teammate's for an account shared with the project, while the setting
+``shared_connectors_on_machines`` is on. What a machine had can't be called back: after the sharing ends it gets no further permit,
+but a key it was given works at the service until its owner changes it there.
+
+Given for an account that signed in, with a known access expiry. Clients with disconnect clearing support
 can receive access with a longer remaining lifetime. Renewal and the app secret stay at the server.
 
-The one exception is an access whose service names no end. It may still have an end that was not told; it is given to the machine only when the caller is the owner of
-the account, the client names both ``disconnect_discard_v1`` and ``endless_access_v1``, and the access is the owner's own. Such a
-permit (version 4) carries no end and no reusable part: one permit, one call. A teammate's access and an access with an end stay as
-they were.
+The one exception is an access whose service names no end. It may still have an end that was not told; it is given to the machine
+only when the client names both ``disconnect_discard_v1`` and ``endless_access_v1``. Such a permit (version 4) carries no end and no
+reusable part: one permit, one call. An access with an end stays as it was.
 
-With a third word, ``every_connector_v1``, the owner's machine also calls a service whose key the person typed in, one that needs no
+With a third word, ``every_connector_v1``, the machine also calls a service whose key the person typed in, one that needs no
 sign-in (the permit says so plainly), and one whose address holds a key. Such an address is marked as a secret. None of them is
 ever kept for a reusable permit.
 
@@ -56,7 +59,7 @@ KEEPS_ACCESS_V1 = "keeps_access_v1"
 # why an account's access isn't given to a machine
 LASTS_TOO_LONG, ENDS_TOO_SOON = "access_lasts_too_long", "access_ends_too_soon"
 NEEDS_NEWER_CLIENT = "machine_needs_update"   # the calling program didn't say the word for this kind
-OWNER_ONLY = "only_the_owners_machine"        # this kind goes to the owner's own machine alone
+OWNER_ONLY = "only_the_owners_machine"        # a teammate's gets none: the setting for shared connectors is off
 CHANGED = "access_changed"                    # renewed by somebody else meanwhile
 NO_WAY = "no_way_for_this_service"            # not a service a person added, or not over https streaming
 NOT_KNOWN = "machine_not_known"               # the application names no machine of the caller's person that could call it now
@@ -117,10 +120,6 @@ def machine_key(value: Any) -> str:
 def _point(key: str) -> Any:
     from cryptography.hazmat.primitives.asymmetric import ec
     return ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), base64.b64decode(key, validate=True))
-
-
-def ends(credential: Any) -> bool:
-    return credential.mode == AUTH_OAUTH and int(RemoteMCPOAuthCredential.from_json(credential.value).expires_at or 0) > 0
 
 
 def ends_soon(credential: Any, *, disconnect_discard: bool = False, now: float | None = None) -> int:
@@ -262,5 +261,5 @@ def until_at(at: float) -> str:
     return datetime.fromtimestamp(int(at), timezone.utc).isoformat()
 
 
-__all__ = ["ALREADY", "Access", "ENDLESS_ACCESS_V1", "EVERY_CONNECTOR_V1", "INVALID", "KEY", "MakesCall", "NO_SIGN_IN", "Permit", "WORDS_NEEDED", "ends", "ends_soon", "locked",
+__all__ = ["ALREADY", "Access", "ENDLESS_ACCESS_V1", "EVERY_CONNECTOR_V1", "INVALID", "KEY", "MakesCall", "NO_SIGN_IN", "Permit", "WORDS_NEEDED", "ends_soon", "locked",
            "machine_key", "makes_call", "names_no_end", "permit", "report_hash", "report_of", "until_at", "without_a_sign_in"]

@@ -23,7 +23,8 @@ def oauth(ends_in):
 UPDATE, OWNER = "project_server_machine_needs_update", "project_server_owners_machine_only"
 LONG, SOON = "project_server_access_lasts_too_long", "project_server_access_ends_too_soon"
 WHY = [(KEY, EVERY[:2], "ana", UPDATE), (NONE, EVERY[:2], "ana", UPDATE), (oauth(0), EVERY[:1], "ana", UPDATE), (oauth(8 * 3600), [], "ana", UPDATE),
-       (oauth(48 * 3600), EVERY, "ana", LONG), (KEY, EVERY, "ben", OWNER), (oauth(0), EVERY, "ben", OWNER)]
+       (oauth(48 * 3600), EVERY, "ana", LONG), (KEY, EVERY, "ben", OWNER), (oauth(0), EVERY, "ben", OWNER),
+       (oauth(3000), EVERY, "ben", OWNER)]
 
 
 async def ready(world, sign_in, person="ana", always=(TOOL,)):
@@ -43,6 +44,7 @@ def nothing_happened(world):
 def test_the_agent_hears_why_and_nobody_is_asked(world, sign_in, words, person, why, always):
     async def body():
         tool = await ready(world, sign_in, person, always)
+        world.shared_connectors_on_machines = why != OWNER   # off: a teammate's machine gets none, of whatever kind
         assert (await world.listed())[0].gateway.machine_calls(tool.route), "the machine asks, and so it hears why"
         for arguments in (None, {"text": "hello"}):
             answer = await world.ask(tool, arguments, capabilities=words)

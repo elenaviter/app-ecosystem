@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""An access that the service names no end for: given to the owner's own machine only, with both words, for one call."""
+"""An access that the service names no end for: given to a machine only with both words, for one call: the owner's, and a
+teammate's for a shared account while the setting for shared connectors is on."""
 
 import pytest
 from connection_hub.remote_mcp import AUTH_BEARER, AUTH_OAUTH
@@ -56,9 +57,8 @@ def test_the_endless_word_alone_is_not_enough(world):
     go(body())
 
 
-def test_a_teammate_never_gets_it_even_with_the_shared_switch_on(world):
+def test_a_teammate_gets_none_while_the_shared_switch_is_off(world):
     async def body():
-        world.shared_connectors_on_machines = True
         world.modes["https://notes.example/mcp"] = "project"
         world.person = "ben"
         tool = await world.ready(own_agents=False, **NO_END)
