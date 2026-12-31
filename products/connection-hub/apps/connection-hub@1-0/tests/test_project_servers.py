@@ -2294,6 +2294,33 @@ def test_whoever_runs_the_server_sets_how_many_and_each_limit_has_its_own_refusa
     run(test)
 
 
+@pytest.mark.parametrize("own_agents", [False, True])
+def test_a_yes_that_is_over_leaves_its_place_and_takes_one_again_only_with_a_new_yes(run, own_agents):
+    async def test(_records, where):
+        wrong = accounts_loan.ProjectAccountLoanError
+        records = loans.PostgresProjectServerLoans(**where, application="board", services=2, tools=5)
+
+        def allow(number, **more):
+            return records.allow(project_ref=LIBRARY, tools={"search": D1}, own_agents=own_agents, **{
+                **LOAN, "connector_id": f"mcp_{number}", "endpoint": f"https://n{number}.example/mcp", **more})
+
+        async def used():
+            return (await records.room(LIBRARY, own_of="ana" if own_agents else ""))["services"]["used"]
+        first = await allow(1)
+        await allow(2)
+        await refuses("project_server_limit_reached", allow(3), wrong)
+        await records.say_over(first, True)
+        assert await used() == 1
+        await allow(3)
+        assert await used() == 2
+        await refuses("project_server_limit_reached", allow(1, expected_revision=1, lender_term="term-2"), wrong)
+        third = (await records.open_of_lender("ana"))[-1]
+        await records.end(project_ref=LIBRARY, loan_id=third["loan_id"], ended_by="ana", reason=accounts_loan.END_LENDER)
+        again = await allow(1, expected_revision=1, lender_term="term-2")
+        assert (again["loan_id"], again["over_at"]) == (first["loan_id"], None) and await used() == 2
+    run(test)
+
+
 def test_a_version_that_knows_nothing_of_own_agents_does_not_find_such_a_row(run):
     """Going back must not open a person's own server to the whole project. These are the questions of the version before,
     word for word: what a project's agents find, one record, and its end."""
