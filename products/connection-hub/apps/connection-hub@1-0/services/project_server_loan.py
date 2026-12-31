@@ -235,7 +235,7 @@ class PostgresProjectServerLoans:
                     project_ref, ends, lender_subject, END_LENDER, END_ADMIN, self._names)
             beside = await self._beside(connection, project_ref=project_ref, lender_subject=lender_subject,
                                         connector_id=connector_id, own_agents=own_agents)
-            if row is None or row["application"] != application:
+            if row is None or row["application"] != application or row["over_at"] is not None:   # one that is over wasn't counted
                 # what one agent finds at most: the project's services, and as many of its own person's
                 if len(beside.keys() | {_service(mark)}) > self._services:
                     raise ProjectAccountLoanError("project_server_limit_reached")
@@ -281,7 +281,7 @@ class PostgresProjectServerLoans:
         """How many other accounts of this service the person has in this project, for whichever agents."""
         rows = await connection.fetch(
             f"""SELECT connector_id, server_mark FROM {self._table} WHERE project_ref=$1 AND lender_subject=$2
-                    AND connector_id<>$3 AND application=ANY($4) AND ended_at IS NULL""",
+                    AND connector_id<>$3 AND application=ANY($4) AND ended_at IS NULL AND over_at IS NULL""",
             project_ref, lender_subject, connector_id, self._names)
         return len({row["connector_id"] for row in rows if ServerMarks.same(row["server_mark"] or "", mark)})
 
@@ -289,11 +289,12 @@ class PostgresProjectServerLoans:
                       own_agents: bool, besides: Collection[str] = ()) -> dict[str, set[str]]:
         """What the same agents find beside this record: each service with its tools, each once for all its accounts.
 
-        What was allowed counts, also while it is set lower: an admin may set it back at any time.
+        What was allowed counts, also while it is set lower: an admin may set it back at any time. A yes that the application
+        said is over (``say_over``) doesn't: only a new yes brings it back, and that one is counted.
         """
         rows = await connection.fetch(
             f"""SELECT loan_id, server_mark, tools_allowed FROM {self._table}
-                WHERE application=$1 AND project_ref=$2 AND ended_at IS NULL AND (NOT $3 OR lender_subject=$4)
+                WHERE application=$1 AND project_ref=$2 AND ended_at IS NULL AND over_at IS NULL AND (NOT $3 OR lender_subject=$4)
                   AND NOT (lender_subject=$4 AND connector_id=$5) AND loan_id<>ALL($6::text[])""",
             self._names[own_agents], project_ref, own_agents, lender_subject, connector_id, list(besides))
         found: dict[str, set[str]] = {}
