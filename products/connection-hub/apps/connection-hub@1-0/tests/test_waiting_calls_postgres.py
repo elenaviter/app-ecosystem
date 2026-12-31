@@ -307,6 +307,23 @@ def test_an_agent_hears_of_its_own_questions_only(calls):
     calls(test)
 
 
+def test_an_agent_takes_back_its_own_question_only_while_it_waits(calls):
+    async def test(rows, _where):
+        name, yes = await ask(rows), await ask(rows, checksum="b" * 64)
+        mine = {key: CALL[key] for key in ("project_ref", "access_id", "machine_id", "session_id")}
+        for key in mine:
+            assert await rows.take_back(name, **{**mine, key: "other"}) is None
+        assert [row["state"] for row in await rows.of_agent(**mine, ids=[name])] == ["waiting"]
+        assert (await rows.take_back(name, **mine))["state"] == "over"
+        assert await rows.take_back(name, **mine) is None, "said twice"
+        assert [row["id"] for row in (await rows.of_owner("ana"))[0]] == [yes]
+        assert await approve(rows, name) is None, "nobody can say yes to it any more"
+        assert await ask(rows) != name, "the same call can be asked again"
+        await approve(rows, yes, "b" * 64)
+        assert await rows.take_back(yes, **mine) is None, "a yes may be on its way"
+    calls(test)
+
+
 def test_the_owner_reads_what_waits_oldest_first_and_what_ended_newest_first(calls):
     async def test(rows, _where):
         names = [await ask(rows, checksum=f"{number:064x}") for number in range(4)]

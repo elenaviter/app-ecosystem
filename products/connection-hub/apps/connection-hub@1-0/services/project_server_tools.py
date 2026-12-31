@@ -584,8 +584,11 @@ class ProjectServerTools:
         return await self._door.is_off(row)
 
     async def waiting_calls(self, *, access_id: str, client_id: str, arguments: Mapping[str, Any]) -> ProviderCallResult:
-        """For the agent's program: which of its calls still wait, and what became of the others."""
+        """For the agent's program: which of its calls still wait, and what became of the others. ``take_back`` ends one that waits."""
         try:
+            if set(arguments) == {"take_back"}:
+                back = await self._door.take_back(access_id=access_id, client_id=client_id, name=arguments["take_back"])
+                return ProviderCallResult.from_value({"ok": True, "taken_back": back})
             if set(arguments) - {"ids"}:
                 raise ProjectAccountRefused("project_waiting_ids_invalid")
             calls = await self._door.waiting_calls(access_id=access_id, client_id=client_id, ids=arguments.get("ids"))

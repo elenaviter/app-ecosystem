@@ -140,6 +140,14 @@ def test_a_message_brings_what_the_program_keeps_and_its_calls_are_its_own(world
                     and (ids is None or row["id"] in ids)]
         world.waiting.of_agent = of_agent
 
+        async def take_back(one, *, project_ref, access_id, machine_id, session_id):
+            row = next(iter(await of_agent(project_ref=project_ref, access_id=access_id, machine_id=machine_id, session_id=session_id, ids=[one])), None)
+            if row is None or row["state"] != "waiting":
+                return None
+            row["state"] = "over"
+            return row
+        world.waiting.take_back = take_back
+
         async def send(name, arguments, **meta):
             binding = await world.binding()
             message = {"method": "tools/call", "params": {"name": name, "arguments": arguments,
@@ -157,6 +165,12 @@ def test_a_message_brings_what_the_program_keeps_and_its_calls_are_its_own(world
         assert set(found["calls"][0]) == {"id", "state", "until", "at", "owner"}
         assert (await send("connection_hub_waiting_calls", {"ids": ["w_" + "c" * 40]})).structured_content["calls"] == []
         assert (await send("connection_hub_waiting_calls", {"ids": "all"})).structured_content["reason"] == "project_waiting_ids_invalid"
-        world.given_to = {"kdcube_machine_id": "m1", "kdcube_agent_session_id": "another"}
+        mine, world.given_to = world.given_to, {"kdcube_machine_id": "m1", "kdcube_agent_session_id": "another"}
         assert (await send("connection_hub_waiting_calls", {})).structured_content["calls"] == [], "another agent of the same person"
+        assert (await send("connection_hub_waiting_calls", {"take_back": name})).structured_content["taken_back"] is False, "another agent's"
+        world.given_to = mine
+        assert (await send("connection_hub_waiting_calls", {"take_back": name})).structured_content["taken_back"] is True
+        assert (await send("connection_hub_waiting_calls", {"take_back": name})).structured_content["taken_back"] is False, "it is over already"
+        for wrong in ({"take_back": "all"}, {"take_back": name, "ids": [name]}):
+            assert (await send("connection_hub_waiting_calls", wrong)).structured_content["reason"] == "project_waiting_ids_invalid"
     go(body())

@@ -1161,6 +1161,21 @@ class ProjectServerDoor(ProjectAccountDoor):
                                                     session_id=session, ids=ids), "project_waiting_unavailable")
         return [for_agent(row) for row in rows]
 
+    async def take_back(self, *, access_id: str, client_id: str, name: Any) -> bool:
+        """This agent's own question is over, and its owner's pages hear it. False: it isn't there for this agent, or it was answered."""
+        name = checked_ids([name])[0]
+        found, project_ref = await self._agent(access_id, client_id)
+        machine, session = asserted_session(found.caller_card)
+        if self._waiting is None or not machine or not session:
+            return False
+        row = await _answer(self._waiting.take_back(name, project_ref=project_ref, access_id=access_id, machine_id=machine,
+                                                    session_id=session), "project_waiting_unavailable")
+        if row is None:
+            return False
+        await self._tell(row)
+        await self._staged.drop(row["lender_subject"], of_row(row))
+        return True
+
     async def is_off(self, row: Mapping[str, Any]) -> bool:
         """Whether a call that waits would be refused now, for its owner's page. Decided as when the call itself comes; without an
         answer from somewhere this raises, for that is no "off"."""

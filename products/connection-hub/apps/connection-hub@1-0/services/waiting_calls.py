@@ -418,6 +418,18 @@ class PostgresWaitingCalls:
                 name, self._application, owner)
         return dict(row) if row is not None else None
 
+    async def take_back(self, name: str, *, project_ref: str, access_id: str, machine_id: str, session_id: str) -> dict[str, Any] | None:
+        """The agent that asked needs no answer any more. None: it isn't its own question, or it doesn't wait any more."""
+        async with self._pool.acquire() as connection:
+            table, upload = await self._question_table(connection, name)
+            clear_upload = ", upload=''" if upload else ""
+            row = await connection.fetchrow(
+                f"""UPDATE {table} SET until=NOW(), mail=''{clear_upload}
+                    WHERE id=$1 AND application=$2 AND project_ref=$3 AND access_id=$4 AND machine_id=$5 AND session_id=$6
+                      AND state='{WAITING}' AND until > NOW() RETURNING {_shown(upload)}""",
+                name, self._application, project_ref, access_id, machine_id, session_id)
+        return dict(row) if row is not None else None
+
     async def answer(self, name: str, *, owner: str, approve: bool, checksum: str = "",
                      remember_upload: bool = False) -> dict[str, Any] | None:
         """The owner's answer, the first one only. A yes names the checksum it is for."""
