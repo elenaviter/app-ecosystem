@@ -74,7 +74,6 @@ _SAY = {
     "project_server_machine_not_known": "No machine of your person can make this call now. Nothing was sent. Try again in a few "
                                         "minutes.",
     "project_server_owners_machine_only": "This account's calls run only on a machine of its owner. Nothing was sent.",
-    "project_server_access_lasts_too_long": "This account's sign-in lasts too long to be given to a machine. Nothing was sent.",
     "project_server_access_ends_too_soon": "This account's sign-in is about to end and wasn't renewed. Nothing was sent. Its owner "
                                            "has to sign in again.",
     "project_server_no_machine_way": "This service can't be called from a machine. Nothing was sent.",

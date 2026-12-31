@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 from collections.abc import Awaitable, Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -183,7 +184,7 @@ class ProjectServers:
             credential = await self._servers.resolve_credential(owner_subject=owner, connector_id=connector.connector_id)
             if call_permit.names_no_end(credential):
                 return {"teammates_no_end": True}
-            hours = call_permit.lifetime_hours(credential)
+            hours = call_permit.lifetime_hours(credential, most=math.inf)   # also one of 30 days: they should know
         except Exception as exc:  # noqa: BLE001 - an unknown lifetime is left out
             LOGGER.warning("[connection-hub.project-servers] sign-in lifetime unavailable: %s", type(exc).__name__)
             return {}

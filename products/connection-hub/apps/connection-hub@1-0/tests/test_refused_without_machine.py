@@ -21,9 +21,9 @@ def oauth(ends_in):
 
 
 UPDATE, OWNER = "project_server_machine_needs_update", "project_server_owners_machine_only"
-LONG, SOON = "project_server_access_lasts_too_long", "project_server_access_ends_too_soon"
+SOON = "project_server_access_ends_too_soon"
 WHY = [(KEY, EVERY[:2], "ana", UPDATE), (NONE, EVERY[:2], "ana", UPDATE), (oauth(0), EVERY[:1], "ana", UPDATE), (oauth(8 * 3600), [], "ana", UPDATE),
-       (oauth(48 * 3600), EVERY, "ana", LONG), (KEY, EVERY, "ben", OWNER), (oauth(0), EVERY, "ben", OWNER),
+       (oauth(48 * 3600), EVERY[:1], "ana", UPDATE), (KEY, EVERY, "ben", OWNER), (oauth(0), EVERY, "ben", OWNER),
        (oauth(3000), EVERY, "ben", OWNER)]
 
 
@@ -81,7 +81,7 @@ def test_a_program_that_never_asks_for_a_permit_is_refused_too(world):
     go(body())
 
 
-@pytest.mark.parametrize("sign_in", [KEY, NONE, oauth(0), oauth(3000)])
+@pytest.mark.parametrize("sign_in", [KEY, NONE, oauth(0), oauth(3000), oauth(30 * 86400)])
 def test_what_a_machine_can_call_goes_as_before(world, sign_in):
     async def body():
         tool = await ready(world, sign_in)

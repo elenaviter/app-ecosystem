@@ -783,8 +783,9 @@ class ProjectServerDoor(ProjectAccountDoor):
         if not _may_be_called_elsewhere(connector):
             raise ProjectAccountRefused(upload_act.NEEDS_ACCESS)
         credential = await self._credential(loan)
-        no_end = endless and self._owns(found, loan) and call_permit.names_no_end(credential)
-        if not no_end and not call_permit.ends_soon(credential, disconnect_discard=disconnect_discard):
+        endless = endless and self._owns(found, loan)
+        no_end = endless and call_permit.names_no_end(credential)
+        if not no_end and not call_permit.ends_soon(credential, disconnect_discard=disconnect_discard, endless=endless):
             raise ProjectAccountRefused(upload_act.NEEDS_ACCESS)
         if not loan["own_agents"] and any(kept_from_shared(connector, tool) for tool in (first, last)):
             raise ProjectAccountRefused("project_server_tool_not_given")
@@ -1330,7 +1331,7 @@ class ProjectServerDoor(ProjectAccountDoor):
         """The account's access for a permit, renewed here when it was about to end. None: this server makes the call.
 
         Asked only for a machine that may have it: ``_decide_server`` gave its key.
-        ``endless``: it said both words; an access that names no end is then the machine's.
+        ``endless``: it said both words; an access that names no end, or one far away, is then the machine's.
         ``every``: it said the third one too; then also a typed-in key, no sign-in at all, and an address that holds a key.
         ``owns``: the machine is the owner's. A teammate's gets only the access that was shared, never one its owner saved since.
         ``why_not_there`` says afterwards why it gave none."""
@@ -1364,18 +1365,18 @@ class ProjectServerDoor(ProjectAccountDoor):
             if any(headers.get(name) != value for name, value in typed.items()):
                 return none(call_permit.CHANGED)
             return call_permit.Access(typed, 0, 0, True, kind, secret)
-        endless = endless and call_permit.names_no_end(credential)
-        ends = 0 if endless else call_permit.ends_soon(credential, disconnect_discard=disconnect_discard)
-        if not endless and not ends:
+        no_end = endless and call_permit.names_no_end(credential)
+        ends = 0 if no_end else call_permit.ends_soon(credential, disconnect_discard=disconnect_discard, endless=endless)
+        if not no_end and not ends:
             if call_permit.names_no_end(credential):
                 return none(call_permit.NEEDS_NEWER_CLIENT)
-            return none(call_permit.why_not_soon(credential, disconnect_discard=disconnect_discard))
+            return none(call_permit.why_not_soon(credential))
         # Header preparation can refresh a sign-in. Use the lifetime only for the same access it returned.
         authorization = next((value for name, value in headers.items() if name.lower() == "authorization"), None)
         expected = next((value for name, value in credential.request_headers().items() if name.lower() == "authorization"), None)
         if authorization is None or authorization != expected:
             return none(call_permit.CHANGED)
-        return call_permit.Access(headers, ends, 0 if endless else call_permit.lifetime_hours(credential), endless, "", secret)
+        return call_permit.Access(headers, ends, 0 if no_end else call_permit.lifetime_hours(credential), no_end, "", secret)
 
     async def _still_as_shared(self, loan: Mapping[str, Any]) -> bool:
         """Read after the access itself: each new sign-in or key is kept under a name of its own that never comes back, so an access
@@ -1402,7 +1403,7 @@ class ProjectServerDoor(ProjectAccountDoor):
         store, publisher, application = self._rights, self._rights_publisher, self._rights_application
         issuance = self._issuance
         teammate = str(found.caller_card.grantor_subject) != loan["lender_subject"]
-        if access.endless or access.secret_address:   # one permit, one call: neither is ever kept for a reusable permit
+        if access.endless or access.secret_address or call_permit.ends_far_away(access):   # one permit, one call: none of them is ever kept
             return None
         if (
             store is None or publisher is None or issuance is None

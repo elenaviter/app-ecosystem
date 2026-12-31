@@ -79,7 +79,8 @@ WHY = [
     ({"credential_mode": AUTH_BEARER, "credential_value": TYPED}, EVERY[:2], "ana", "machine_needs_update"),
     ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(0)}, EVERY[:1], "ana", "machine_needs_update"),
     ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(8 * 3600)}, [], "ana", "machine_needs_update"),
-    ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(48 * 3600)}, EVERY, "ana", "access_lasts_too_long"),
+    ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(48 * 3600)}, EVERY[:1], "ana", "machine_needs_update"),
+    ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(48 * 3600)}, EVERY[:1], "ben", "machine_needs_update"),
     ({"credential_mode": AUTH_BEARER, "credential_value": TYPED}, EVERY[:2], "ben", "machine_needs_update"),
     ({"credential_mode": AUTH_OAUTH, "credential_value": signed_in(0)}, EVERY[:1], "ben", "machine_needs_update"),
 ]

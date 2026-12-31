@@ -4,6 +4,7 @@
 """While ``shared_connectors_on_machines`` is on, a teammate's own machine calls every kind of added service that is shared with the
 project: one permit for one call, nothing of it kept. Off: as before, no permit for any of them."""
 
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -264,12 +265,26 @@ def test_an_account_switched_off_or_removed_meanwhile_gives_nothing(world, monke
     go(body())
 
 
+def test_a_teammates_machine_gets_a_far_end_too_for_one_call(world):
+    async def body():
+        world.shared_connectors_on_machines, world.modes = True, Allows("project")
+        account = await world.add(endpoint=PLAIN, credential_mode=AUTH_OAUTH, credential_value=signed_in(30 * 86400))
+        await world.lend(account, names=(TOOL,), own_agents=False, always=[TOOL])
+        world.person = "ben"
+        tool = (await world.listed())[1][TOOL]
+        permit = opened(world.key, (await world.ask(tool, capabilities=KEEPS)).structured_content["permit"])
+        assert permit["version"] == 4 and permit["access_ends_at"] and not {"access_has_no_end", "stays"} & set(permit)
+        assert world.server.seen == []
+    go(body())
+
+
 HIDDEN = {"teammates_no_end": True}
 
 
 @pytest.mark.parametrize("address, sign_in, told", [
     (PLAIN, KEY, HIDDEN), (PLAIN, {"credential_mode": AUTH_OAUTH, "credential_value": signed_in(0)}, HIDDEN),
     (PLAIN, {"credential_mode": AUTH_NONE, "credential_value": ""}, {}), (SECRET, {"credential_mode": AUTH_NONE, "credential_value": ""}, HIDDEN),
+    (PLAIN, {"credential_mode": AUTH_OAUTH, "credential_value": signed_in(30 * 86400, issued_at=int(time.time()))}, {"teammates_hours": 720}),
     (SECRET, {"credential_mode": AUTH_OAUTH, "credential_value": signed_in(3600)}, HIDDEN)])
 def test_whoever_shares_can_be_told_that_the_access_has_no_end(world, address, sign_in, told):
     async def body():

@@ -1,15 +1,17 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""An access that the service names no end for: given to a machine only with both words, for one call: the owner's, and a
+"""An access that the service names no end for, or one that is far away: given to a machine only with both words, for one call: the owner's, and a
 teammate's for a shared account while the setting for shared connectors is on."""
+
+import time
 
 import pytest
 from connection_hub.remote_mcp import AUTH_BEARER, AUTH_OAUTH
 
 from hub_services import hub_service
 from test_always_at_an_added_service import TOOL
-from test_call_permit import LONG, opened, reason, signed_in, world  # noqa: F401 - world is the fixture
+from test_call_permit import opened, reason, signed_in, world  # noqa: F401 - world is the fixture
 from test_project_servers import go
 
 call_permit = hub_service("call_permit")
@@ -90,22 +92,55 @@ def test_one_permit_one_call_even_when_reusable_access_is_asked_for(world):
     go(body())
 
 
-@pytest.mark.parametrize("seconds, version", [(8 * 3600, 2)])
-def test_an_access_with_an_end_keeps_its_version(world, seconds, version):
+DAYS_30 = {"credential_mode": AUTH_OAUTH, "credential_value": signed_in(30 * 86400, issued_at=int(time.time()))}
+ENDS_ANYWHERE = pytest.mark.parametrize("seconds, version", [(3000, 1), (8 * 3600, 2), (25 * 3600, 2), (25 * 3600 + 60, 4), (30 * 86400, 4)])
+
+
+@ENDS_ANYWHERE
+def test_every_known_end_goes_to_the_machine_and_stands_in_the_permit(world, seconds, version):
     async def body():
-        tool = await world.ready(credential_mode=AUTH_OAUTH, credential_value=signed_in(seconds))
+        ends = int(time.time()) + seconds
+        tool = await world.ready(credential_mode=AUTH_OAUTH, credential_value=signed_in(seconds, expires_at=ends))
         permit = opened(world.key, (await world.ask(tool, capabilities=BOTH)).structured_content["permit"])
-        assert permit["version"] == version and permit["access_ends_at"] and "access_has_no_end" not in permit
+        assert permit["version"] == version and permit["access_ends_at"] == call_permit.until_at(ends)
+        assert "access_has_no_end" not in permit and "stays" not in permit and world.server.seen == []
     go(body())
 
 
-def test_an_access_over_twenty_five_hours_stays_as_before(world):
+@pytest.mark.parametrize("words", [[], [call_permit.DISCONNECT_DISCARD_V1], [ENDLESS]])
+def test_a_program_without_both_words_leaves_a_far_end_to_the_server(world, words):
     async def body():
-        tool = await world.ready(**LONG)
-        assert reason(await world.ask(tool, capabilities=BOTH)) == "project_server_words_needed"
-        answer = await world.ask(tool, {"text": "hello"}, capabilities=BOTH)
-        assert "permit" not in (answer.structured_content or {}) and len(world.server.seen) == 1
+        tool = await world.ready(**DAYS_30)
+        answer = await world.ask(tool, {"text": "hello"}, capabilities=words)
+        assert "permit" not in (answer.structured_content or {}) and len(world.server.seen) == 1 and world.kept_rows == {}
     go(body())
+
+
+def test_a_far_end_stays_here_for_a_teammate_while_the_shared_switch_is_off(world):
+    async def body():
+        world.modes["https://notes.example/mcp"] = "project"
+        world.person = "ben"
+        tool = await world.ready(own_agents=False, **DAYS_30)
+        answer = await world.ask(tool, {"text": "hello"}, capabilities=BOTH)
+        assert "permit" not in (answer.structured_content or {}) and len(world.server.seen) == 1 and world.kept_rows == {}
+    go(body())
+
+
+def test_a_far_end_is_never_kept_for_later_calls(world):
+    async def body():
+        tool = await world.ready(**DAYS_30)
+        keeps = [*BOTH, call_permit.KEEPS_ACCESS_V1]
+        permits = [opened(world.key, (await world.ask(tool, capabilities=keeps)).structured_content["permit"]) for _ in range(2)]
+        assert all(one["version"] == 4 and "stays" not in one for one in permits) and permits[0]["id"] != permits[1]["id"]
+    go(body())
+
+
+def test_no_lasting_permit_can_be_made_of_a_far_end():
+    now, stays = 100_000, {"tools": [{"name": TOOL}]}
+    access = call_permit.Access({"Authorization": "Bearer one"}, now + 30 * 86400, 24)
+    with pytest.raises(ValueError, match="project_reusable_access_invalid"):
+        call_permit.permit(key="", access=access, call="c" * 20, connector=None, tool=TOOL, arguments=None, waiting_id="", invocation="",
+                           now=now, stays=stays)
 
 
 def test_a_typed_key_is_not_a_sign_in_and_stays_as_before(world):

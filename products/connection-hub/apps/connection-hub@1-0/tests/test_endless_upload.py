@@ -1,9 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""A file upload through the owner's machine, with an access that names no end: both words, one owner, to the end."""
+"""A file upload through the owner's machine, with an access that names no end or one far away: both words, one owner, to the end."""
 
 import json
+import time
 from datetime import datetime, timezone
 
 import pytest
@@ -22,6 +23,7 @@ BOTH = [call_permit.DISCONNECT_DISCARD_V1, "endless_access_v1"]
 ONE = [call_permit.DISCONNECT_DISCARD_V1]
 NO_END = {"credential_mode": AUTH_OAUTH, "credential_value": signed_in(0, access_token="a-no-end-access-token-x")}
 MARK = "a-no-end-access-token-x"
+DAYS_30 = {"credential_mode": AUTH_OAUTH, "credential_value": signed_in(30 * 86400, issued_at=int(time.time()), access_token=MARK)}
 
 
 class Staged:
@@ -81,9 +83,10 @@ async def _allowed(**_):
     return True
 
 
-def test_owner_with_both_words_sends_a_file_to_the_end_with_permits_that_name_no_end(tmp_path):
+@pytest.mark.parametrize("sign_in", [NO_END, DAYS_30], ids=["no end", "30 days"])
+def test_owner_with_both_words_sends_a_file_to_the_end(tmp_path, sign_in):
     async def body():
-        world, rows, staged, loan, phase, providers = await setup(tmp_path, words=BOTH, **NO_END)
+        world, rows, staged, loan, phase, providers = await setup(tmp_path, words=BOTH, **sign_in)
         grant_answer = await phase()
         assert grant_answer["ok"], grant_answer
         grant = opened(world.key, grant_answer["permit"])
@@ -110,9 +113,10 @@ def test_owner_with_both_words_sends_a_file_to_the_end_with_permits_that_name_no
     go(body())
 
 
-def test_the_file_way_needs_the_word_and_says_so(tmp_path):
+@pytest.mark.parametrize("sign_in", [NO_END, DAYS_30], ids=["no end", "30 days"])
+def test_the_file_way_needs_the_word_and_says_so(tmp_path, sign_in):
     async def body():
-        world, rows, staged, loan, phase, _providers = await setup(tmp_path, words=ONE, **NO_END)
+        world, rows, staged, loan, phase, _providers = await setup(tmp_path, words=ONE, **sign_in)
         refused = await phase()
         assert not refused["ok"] and refused["reason"] == upload.NEEDS_ACCESS, refused
         assert world.server.seen == [] and rows.row is None

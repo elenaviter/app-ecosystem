@@ -352,7 +352,7 @@ def test_reusable_envelope_carries_only_the_final_stays_contract(world):
         "counted": {"left": 3, "until": "2026-12-29T04:00:00+00:00"},
     }
     inputs = {
-        "key": public(world.key), "access": call_permit.Access({"Authorization": "Bearer fixture"}, 100000),
+        "key": public(world.key), "access": call_permit.Access({"Authorization": "Bearer fixture"}, 90000),
         "call": "call-fixture-0001", "connector": SimpleNamespace(
             endpoint="https://notes.example/mcp", transport="streamable-http", label="test notes",
         ), "tool": "search", "arguments": None, "waiting_id": "", "invocation": "fixture-invocation",
