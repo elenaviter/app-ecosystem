@@ -870,7 +870,10 @@ def _parse_config(raw: Any, *, settings: Any | None = None) -> OAuthDelegatedCli
     except ValueError:  # more than plain values: nothing tells when it changes
         found = _read_config(node, defaults)
     else:
-        found = _config_of(content, defaults) or _read_config(marshal.loads(content), defaults)  # noqa: S302 - as below
+        try:
+            found = _config_of(content, defaults)
+        except _CannotClose:  # a value of another kind, such as a set: nothing of these settings is kept
+            found = _read_config(marshal.loads(content), defaults)  # noqa: S302 - bytes this process has just made
     return replace(found, issuer=issuer) if issuer else found
 
 
@@ -918,11 +921,8 @@ def _closed(value: Any) -> Any:
 @lru_cache(maxsize=64)  # the whole settings in a few versions, and the catalog's rows one by one
 def _config_of(
     content: bytes, defaults: tuple[str | None, str | None, str | None]
-) -> OAuthDelegatedClientConfig | None:
-    try:
-        return _closed(_read_config(marshal.loads(content), defaults))  # noqa: S302 - bytes this process has just made
-    except _CannotClose:
-        return None  # a value of another kind, such as a set: these settings are read at every question
+) -> OAuthDelegatedClientConfig:
+    return _closed(_read_config(marshal.loads(content), defaults))  # noqa: S302 - bytes this process has just made
 
 
 def _read_config(
