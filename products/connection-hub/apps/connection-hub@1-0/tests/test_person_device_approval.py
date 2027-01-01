@@ -97,6 +97,7 @@ class Hub:
             connections=self.app.bundle_props["connections"], store=module.BundleStorageDelegatedCatalogStore(self.root),
             cache=module.DelegatedCatalogRuntimeCache(self.redis, tenant=self.scope[0], project=self.scope[1]), reason="test")
         await consents.launch_consent_store(self.app, *self.scope).ensure_schema()
+        await module._project_account_switch(self.app).ensure_schema()
 
     async def post(self, path, body, kind):
         from starlette.applications import Starlette
