@@ -29,7 +29,7 @@ GITHUB_WEB = "https://github.com"
 API_VERSION = "2022-11-28"
 PAGE_SIZE = 100
 MAX_PAGES = 10
-# Each of these two is for the whole: the key, a second try and every page. Who wasn't read by then is told as unread.
+# Each of these two is for the whole: the account, the key, a second try and every page. Who wasn't read by then is told as unread.
 REACH_TIMEOUT_SECONDS = 10.0
 REACH_AT_ONCE = 5
 # The sign-in's own window waits for it before it goes on.
@@ -117,6 +117,8 @@ async def _all(client: httpx.AsyncClient, path: str, *, access_token: str, field
         items.extend(batch)
         if len(batch) < PAGE_SIZE:
             break
+    if not items and data.get("total_count") != 0:
+        raise RuntimeError("GitHub returned an empty list and no zero beside it")   # only both together mean nothing
     return items
 
 
@@ -204,13 +206,17 @@ class GitHubSetup:
 
     async def reach(self, account_id: str) -> dict[str, Any]:
         """What the App may open with one account of this person. Names only, never a credential."""
-        account = await self._store.get_account(account_id) if account_id else None
+        until = _in(REACH_TIMEOUT_SECONDS)
+        try:
+            async with asyncio.timeout_at(until):
+                account = await self._store.get_account(account_id) if account_id else None
+        except TimeoutError:
+            return {"ok": False, "error": "account_unread", "retryable": True, "status": 503, "message": "This took too long. Try again."}
         if account is None:
             return {"ok": False, "error": "account_not_found", "message": "This account is no longer connected.", "status": 404}
         provider = _github(self._config, account.provider_id)
         if provider is None or not account.claims:
             return {"ok": False, "error": "reach_not_available", "message": "This service can't be asked for it.", "status": 409}
-        until = _in(REACH_TIMEOUT_SECONDS)
         for renew in (False, True):
             # A key GitHub refuses although its times look valid is renewed once. Is it refused then too, the person connects again.
             try:
@@ -233,13 +239,14 @@ class GitHubSetup:
         now, so whatever goes wrong here only leaves the person where a sign-in ends anyway."""
         if state.get(THEN_SETUP) is not True or not account_id:
             return ""
+        until = _in(SETUP_TIMEOUT_SECONDS)
         try:
-            account = await self._store.get_account(account_id)
+            async with asyncio.timeout_at(until):
+                account = await self._store.get_account(account_id)
             provider = _github(self._config, account.provider_id) if account is not None else None
             page = install_url(app_slug_for(provider)) if provider is not None else ""
             if not page or not account.claims:
                 return ""
-            until = _in(SETUP_TIMEOUT_SECONDS)
             key, _ = await self._key(account, until)
             if not key:
                 return ""

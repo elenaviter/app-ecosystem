@@ -112,11 +112,12 @@ class _GitHub:
         if path == "/user":
             return httpx.Response(200, json={"id": 1001, "login": "person"})
         if path == "/user/installations" and self.installations is not None:
-            return httpx.Response(200, json={"installations": self.installations})
+            return httpx.Response(200, json={"total_count": len(self.installations), "installations": self.installations})
         parts = path.split("/")
         if len(parts) == 5 and int(parts[3]) in self.repositories:
             size, page = int(request.url.params["per_page"]), int(request.url.params["page"])
-            return httpx.Response(200, json={"repositories": self.repositories[int(parts[3])][(page - 1) * size: page * size]})
+            every = self.repositories[int(parts[3])]
+            return httpx.Response(200, json={"total_count": len(every), "repositories": every[(page - 1) * size: page * size]})
         return httpx.Response(500)
 
 
@@ -262,7 +263,8 @@ async def test_the_sign_ins_window_never_waits_longer_than_its_time(monkeypatch)
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer", [{}, [], {"installations": None}, {"installations": {"id": 1}}, {"installations": ["x"]}], ids=str)
+@pytest.mark.parametrize("answer", [{}, [], {"installations": None}, {"installations": {"id": 1}}, {"installations": ["x"]},
+                                    {"total_count": 1, "installations": []}, {"installations": []}], ids=str)
 async def test_an_odd_answer_never_looks_like_nothing_installed(monkeypatch, answer):
     ops = _ops(monkeypatch, lambda request: httpx.Response(200, json=answer))
     account_id = await _connected(ops.store, _valid())
@@ -303,6 +305,26 @@ async def test_a_slow_renewal_ends_the_wait_but_is_never_cut_off(monkeypatch):
     await asyncio.sleep(0.8)
     monkeypatch.setattr(setup, "REACH_TIMEOUT_SECONDS", 5.0)
     assert (await _reach(ops, account_id))["ok"] is True and github.renewed == 1, "the new key was kept"
+
+
+@pytest.mark.asyncio
+async def test_a_slow_look_up_of_the_account_counts_too(monkeypatch):
+    ops = _ops(monkeypatch, _GitHub([]))
+    account_id = await _connected(ops.store, _valid())
+    step, look_up = _step(ops), ops.store.get_account
+
+    async def slowly(*args: Any, **kwargs: Any) -> Any:
+        await asyncio.sleep(0.4)
+        return await look_up(*args, **kwargs)
+
+    monkeypatch.setattr(ops.store, "get_account", slowly)
+    for limit in ("REACH_TIMEOUT_SECONDS", "SETUP_TIMEOUT_SECONDS"):
+        monkeypatch.setattr(setup, limit, 0.05)
+    begun = time.monotonic()
+    answer = await step.reach(account_id)
+    assert (answer["error"], answer["retryable"]) == ("account_unread", True)
+    assert await step.next_page({"then_setup": True}, account_id) == ""
+    assert time.monotonic() - begun < 0.3
 
 
 @pytest.mark.asyncio
