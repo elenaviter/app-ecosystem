@@ -5,7 +5,8 @@
 from __future__ import annotations
 
 import marshal
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from fnmatch import fnmatch
 from functools import lru_cache
 from typing import Any, Mapping
@@ -815,10 +816,15 @@ def _parse_config(raw: Any, *, settings: Any | None = None) -> OAuthDelegatedCli
     """The settings as read, once for each content. A request reads them many times, and they seldom change.
 
     The content itself is the key, so a changed setting counts from the next question on and nothing runs out by time.
-    Kept are the deployment's own settings, never a Card, a person or a decision. The answer is frozen and shared: no
-    caller writes into it. It is read from a copy, so a later change of ``raw`` doesn't reach into it.
+    Kept are the deployment's own settings, never a Card, a person or a decision. The answer is shared, so nobody can
+    write into it, at any depth. It is read from a copy: a later change of ``raw`` doesn't reach into it either.
+
+    The issuer stands outside: without one in the settings the host takes it from the request's own address, and nothing
+    of a request is kept.
     """
     node = raw if isinstance(raw, Mapping) else {}
+    issuer = _coerce_str(node.get("issuer"))
+    node = {name: value for name, value in node.items() if name != "issuer"}
     auth = getattr(settings, "AUTH", None)
     defaults = (
         _coerce_str(getattr(settings, "TENANT", None)),
@@ -828,13 +834,48 @@ def _parse_config(raw: Any, *, settings: Any | None = None) -> OAuthDelegatedCli
     try:
         content = marshal.dumps(node, 0)  # version 0: the same content gives the same bytes, whatever made it
     except ValueError:  # more than plain values: nothing tells when it changes
-        return _read_config(node, defaults)
-    return _config_of(content, defaults)
+        found = _read_config(node, defaults)
+    else:
+        found = _config_of(content, defaults)
+    return replace(found, issuer=issuer) if issuer else found
+
+
+def _no_writing(self: Any, *_args: Any, **_kwargs: Any) -> Any:
+    raise TypeError("the settings as read are shared by every request; change a copy")
+
+
+class _ClosedDict(dict):
+    """A dictionary for every reader, a deep copy of it included, that refuses each way of writing."""
+
+    __setitem__ = __delitem__ = __ior__ = clear = pop = popitem = setdefault = update = _no_writing
+
+    def __deepcopy__(self, memo: Any) -> dict[Any, Any]:
+        return {name: deepcopy(value, memo) for name, value in self.items()}
+
+
+class _ClosedList(list):
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _no_writing
+    append = clear = extend = insert = pop = remove = reverse = sort = _no_writing
+
+    def __deepcopy__(self, memo: Any) -> list[Any]:
+        return [deepcopy(value, memo) for value in self]
+
+
+def _closed(value: Any) -> Any:
+    if is_dataclass(value) and not isinstance(value, type):
+        for one in fields(value):
+            object.__setattr__(value, one.name, _closed(getattr(value, one.name)))
+        return value
+    if isinstance(value, Mapping):
+        return _ClosedDict((name, _closed(one)) for name, one in value.items())
+    if isinstance(value, list):
+        return _ClosedList(_closed(one) for one in value)
+    return tuple(_closed(one) for one in value) if type(value) is tuple else value
 
 
 @lru_cache(maxsize=64)  # the whole settings in a few versions, and the catalog's rows one by one
 def _config_of(content: bytes, defaults: tuple[str | None, str | None, str | None]) -> OAuthDelegatedClientConfig:
-    return _read_config(marshal.loads(content), defaults)  # noqa: S302 - bytes this process has just made
+    return _closed(_read_config(marshal.loads(content), defaults))  # noqa: S302 - bytes this process has just made
 
 
 def _read_config(
@@ -852,7 +893,7 @@ def _read_config(
 
     return OAuthDelegatedClientConfig(
         enabled=_coerce_bool(node.get("enabled"), False),
-        issuer=_coerce_str(node.get("issuer")),
+        issuer=None,  # put in by ``_parse_config``
         tenant=tenant,
         project=project,
         auth_cookie_name=cookie_name,
