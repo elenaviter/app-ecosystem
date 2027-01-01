@@ -24,6 +24,7 @@ from connection_hub.delegated_credentials.cards.handle_schema import (
     TABLE_CARD_HANDLE_METADATA,
     TABLE_PREPARED_RESIDENT_SECRETS,
     TABLE_RETIRED_RESIDENT_SECRETS,
+    lock_card_handle_schema,
 )
 from connection_hub.delegated_credentials.cards.resident_secret_locking import (
     lock_resident_secret_refs,
@@ -72,6 +73,7 @@ class PostgresResidentSecretCleanupClaimAuthority:
                 self._pool.acquire() as connection,
                 connection.transaction(),
             ):
+                    await lock_card_handle_schema(connection, self.schema, shared=True)
                     await lock_resident_secret_refs(connection, intent.secret_ref)
                     rows = await connection.fetch(
                         f"""
@@ -135,6 +137,7 @@ class PostgresResidentSecretCleanupClaimAuthority:
                     )
             return self._claims(rows)
         async with self._pool.acquire() as connection, connection.transaction():
+            await lock_card_handle_schema(connection, self.schema, shared=True)
             rows = await connection.fetch(
                 f"""
                     WITH candidates AS (
@@ -227,6 +230,7 @@ class PostgresResidentSecretCleanupClaimAuthority:
                 record.resident_access_sha256,
             )
         async with self._pool.acquire() as connection, connection.transaction():
+            await lock_card_handle_schema(connection, self.schema, shared=True)
             rows = await connection.fetch(
                 f"""
                     WITH candidates AS (

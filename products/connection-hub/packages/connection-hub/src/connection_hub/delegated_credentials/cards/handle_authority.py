@@ -39,6 +39,7 @@ from connection_hub.delegated_credentials.cards.handle_record_authority import (
 from connection_hub.delegated_credentials.cards.handle_schema import (
     card_handle_schema,
     card_handle_schema_sql,
+    lock_card_handle_schema,
 )
 from connection_hub.delegated_credentials.cards.prepared_secret_authority import (
     PostgresPreparedSecretAuthority,
@@ -86,8 +87,7 @@ class PostgresCardHandleMetadataStore:
     async def ensure_schema(self) -> None:
         # Concurrent loads serialize schema setup (critical-section-README, pg_advisory_xact_lock).
         async with self._pool.acquire() as connection, connection.transaction():
-            await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
-                                     f"{self.schema}:connection-hub-card-handle-schema")
+            await lock_card_handle_schema(connection, self.schema)
             await connection.execute(card_handle_schema_sql(self.schema))
 
     async def read_current(self, access_id: str) -> CardHandleMetadata | None:

@@ -22,6 +22,7 @@ from connection_hub.delegated_credentials.cards.handle_schema import (
     TABLE_CARD_HANDLE_METADATA,
     TABLE_PREPARED_RESIDENT_SECRETS,
     TABLE_RETIRED_RESIDENT_SECRETS,
+    lock_card_handle_schema,
 )
 from connection_hub.delegated_credentials.cards.resident_secret_locking import (
     lock_resident_secret_refs,
@@ -54,6 +55,8 @@ class PostgresResidentSecretCleanupSettlementAuthority:
     ) -> ResidentSecretCleanupAcknowledgement:
         item = claim.validated()
         async with self._pool.acquire() as connection, connection.transaction():
+            if item.source in (CLEANUP_SOURCE_PREPARED, CLEANUP_SOURCE_RETIRED):
+                await lock_card_handle_schema(connection, self.schema, shared=True)
             if item.source == CLEANUP_SOURCE_PREPARED:
                 await lock_resident_secret_refs(connection, item.secret_ref)
                 result = await connection.execute(
