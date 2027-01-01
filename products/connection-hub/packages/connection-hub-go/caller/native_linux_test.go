@@ -72,6 +72,7 @@ type fakeSecrets struct {
 	propertyReads  atomic.Int64
 	answeredGone   atomic.Int64
 	answeredLiving atomic.Int64
+	createFailure  atomic.Pointer[dbus.Error]
 }
 
 const fakeItem = dbus.ObjectPath("/org/freedesktop/secrets/collection/login/1")
@@ -93,10 +94,14 @@ func (fakeService) OpenSession(string, dbus.Variant) (dbus.Variant, dbus.ObjectP
 	return dbus.MakeVariant(""), "/org/freedesktop/secrets/session/1", nil
 }
 
-type fakeCollection struct{}
+type fakeCollection struct{ f *fakeSecrets }
 
 func (fakeCollection) SearchItems(map[string]string) ([]dbus.ObjectPath, *dbus.Error) {
 	return []dbus.ObjectPath{fakeItem}, nil
+}
+
+func (c fakeCollection) CreateItem(map[string]dbus.Variant, secretValue, bool) (dbus.ObjectPath, dbus.ObjectPath, *dbus.Error) {
+	return fakeItem, "/", c.f.createFailure.Load()
 }
 
 type fakeProperties struct{ f *fakeSecrets }
@@ -135,7 +140,7 @@ func startFakeSecrets(t *testing.T, locked bool) *fakeSecrets {
 		iface  string
 	}{
 		{fakeService{f}, secretsPath, secretsServiceIface},
-		{fakeCollection{}, secretsDefaultAlias, secretsCollectionIfc},
+		{fakeCollection{f}, secretsDefaultAlias, secretsCollectionIfc},
 		{fakeProperties{f}, secretsDefaultAlias, "org.freedesktop.DBus.Properties"},
 		{fakeProperties{f}, fakeItem, "org.freedesktop.DBus.Properties"},
 		{fakeItemObject{}, fakeItem, secretsItemIface},
@@ -160,6 +165,23 @@ func waitFor(t *testing.T, what string, cond func() bool) {
 			t.Fatalf("timed out waiting for %s", what)
 		}
 		time.Sleep(5 * time.Millisecond)
+	}
+}
+
+func TestSecretServiceWriteDetectsOnlyAnExplicitLostSession(t *testing.T) {
+	fake := startFakeSecrets(t, false)
+	close(fake.hold)
+	for _, name := range []string{
+		"org.freedesktop.Secret.Error.NoSession",
+		"org.freedesktop.Secret.Error.IsLocked",
+		"org.freedesktop.Secret.Error.NoSuchObject",
+		"org.freedesktop.DBus.Error.AccessDenied",
+	} {
+		fake.createFailure.Store(dbus.NewError(name, nil))
+		err := (secretServiceBackend{}).Set(context.Background(), "test-service", "test-account", "fixture")
+		if err == nil || errors.Is(err, errSecretServiceNoSession) != (name == "org.freedesktop.Secret.Error.NoSession") {
+			t.Errorf("CreateItem response %s had the wrong classification", name)
+		}
 	}
 }
 
