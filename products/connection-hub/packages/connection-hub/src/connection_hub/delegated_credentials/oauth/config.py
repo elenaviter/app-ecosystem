@@ -4,8 +4,10 @@
 """Descriptor-backed configuration for the OAuth delegated credential adapter."""
 from __future__ import annotations
 
+import marshal
 from dataclasses import dataclass, field
 from fnmatch import fnmatch
+from functools import lru_cache
 from typing import Any, Mapping
 
 from connection_hub.hub.resolver import (
@@ -845,17 +847,43 @@ def _parse_consent_ui(raw: Any) -> OAuthDelegatedConsentUIConfig:
 
 
 def _parse_config(raw: Any, *, settings: Any | None = None) -> OAuthDelegatedClientConfig:
+    """The settings as read, once for each content. A request reads them many times, and they seldom change.
+
+    The content itself is the key, so a changed setting counts from the next question on and nothing runs out by time.
+    Kept are the deployment's own settings, never a Card, a person or a decision. The answer is frozen and shared: no
+    caller writes into it. It is read from a copy, so a later change of ``raw`` doesn't reach into it.
+    """
     node = raw if isinstance(raw, Mapping) else {}
+    auth = getattr(settings, "AUTH", None)
+    defaults = (
+        _coerce_str(getattr(settings, "TENANT", None)),
+        _coerce_str(getattr(settings, "PROJECT", None)),
+        _coerce_str(getattr(auth, "AUTH_TOKEN_COOKIE_NAME", None)),
+    )
+    try:
+        content = marshal.dumps(node, 0)  # version 0: the same content gives the same bytes, whatever made it
+    except ValueError:  # more than plain values: nothing tells when it changes
+        return _read_config(node, defaults)
+    return _config_of(content, defaults)
+
+
+@lru_cache(maxsize=64)  # the whole settings in a few versions, and the catalog's rows one by one
+def _config_of(content: bytes, defaults: tuple[str | None, str | None, str | None]) -> OAuthDelegatedClientConfig:
+    return _read_config(marshal.loads(content), defaults)  # noqa: S302 - bytes this process has just made
+
+
+def _read_config(
+    node: Mapping[str, Any], defaults: tuple[str | None, str | None, str | None]
+) -> OAuthDelegatedClientConfig:
     dcr = node.get("dynamic_client_registration")
     dcr_node = dcr if isinstance(dcr, Mapping) else {}
     allowed_redirects = _coerce_string_tuple(dcr_node.get("allowed_redirect_uris")) or DEFAULT_DCR_REDIRECT_URIS
     cimd = node.get("client_id_metadata_documents")
     cimd_node = cimd if isinstance(cimd, Mapping) else {}
 
-    tenant = _coerce_str(node.get("tenant")) or _coerce_str(getattr(settings, "TENANT", None)) or "home"
-    project = _coerce_str(node.get("project")) or _coerce_str(getattr(settings, "PROJECT", None)) or "demo"
-    auth = getattr(settings, "AUTH", None)
-    cookie_name = _coerce_str(node.get("auth_cookie_name")) or _coerce_str(getattr(auth, "AUTH_TOKEN_COOKIE_NAME", None)) or "__Secure-LATC"
+    tenant = _coerce_str(node.get("tenant")) or defaults[0] or "home"
+    project = _coerce_str(node.get("project")) or defaults[1] or "demo"
+    cookie_name = _coerce_str(node.get("auth_cookie_name")) or defaults[2] or "__Secure-LATC"
 
     return OAuthDelegatedClientConfig(
         enabled=_coerce_bool(node.get("enabled"), False),

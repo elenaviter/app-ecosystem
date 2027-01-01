@@ -351,3 +351,31 @@ async def test_builder_conforms_to_real_kdcube_mcp_server_when_available():
     assert wire_result["structuredContent"]["structured_content"] == {"ok": True}
     assert gateway.calls[0]["arguments"] == {"query": "real-sdk"}
     assert gateway.calls[0]["invocation_id"] == "real-sdk-call"
+
+
+def test_two_requests_share_the_form_of_a_tool_and_nothing_else():
+    """The class and the reading of a call are made once; gateway, caller and call number are each request's own."""
+    import asyncio
+
+    from connection_hub.delegated_gateway import GatewayTool
+    from surfaces import delegated_gateway as surface
+
+    class _Gateway:
+        def __init__(self, who):
+            self.who, self.calls = who, []
+
+        async def call_tool(self, caller, *, tool_name, arguments, invocation_id):
+            self.calls.append((caller, tool_name, arguments, invocation_id))
+            raise RuntimeError("a provider's own words")
+
+    def bound(who):
+        gateway = _Gateway(who)
+        tool = GatewayTool(name=f"read_{who}", route=None, title=who, description="", input_schema={"type": "object", "title": who})
+        return gateway, surface._bound_tool(tool=tool, gateway=gateway, caller=f"caller-{who}", invocation_id=f"call-{who}")
+
+    (ana, for_ana), (ben, for_ben) = bound("ana"), bound("ben")
+    assert type(for_ana) is type(for_ben) and for_ana.fn_metadata is for_ben.fn_metadata
+    assert (for_ana.name, for_ana.parameters["title"], for_ben.name) == ("read_ana", "ana", "read_ben")
+    answer = asyncio.run(for_ana.run({"a": 1}, None))
+    assert ana.calls == [("caller-ana", "read_ana", {"a": 1}, "call-ana")] and ben.calls == []
+    assert answer.is_error is True and "provider's own words" not in str(answer)

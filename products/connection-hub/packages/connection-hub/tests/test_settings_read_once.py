@@ -1,0 +1,95 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Elena Viter
+
+"""The settings are read once for each content: a change counts at the next question, both ways."""
+
+from __future__ import annotations
+
+import copy
+from collections import OrderedDict
+from dataclasses import FrozenInstanceError
+from types import MappingProxyType, SimpleNamespace
+
+import pytest
+
+from connection_hub.delegated_credentials.oauth import config as module
+
+MAIL, NOTES = "https://app.example.test/mail", "https://app.example.test/notes"
+
+
+def _connections(*resources, **oauth):
+    return {"delegated_credentials": {"oauth": {
+        "enabled": True, **oauth,
+        "resources": [{"resource": one, "grants": ["read"], "named_services": {"notes": {"actions": {"list": ["read"]}}},
+                       "tools": [{"name": "search", "grants": ["read"]}]} for one in resources]}}}
+
+
+@pytest.fixture(autouse=True)
+def reads(monkeypatch):
+    module._config_of.cache_clear()
+    done, plain = [], module._read_config
+    monkeypatch.setattr(module, "_read_config", lambda *given: done.append(1) or plain(*given))
+    yield done
+    module._config_of.cache_clear()
+
+
+def _names(connections):
+    return [one.resource for one in module.oauth_delegated_config_from_connections(connections).resources]
+
+
+def test_the_same_settings_are_read_once_whoever_brings_them(reads):
+    first = module.oauth_delegated_config_from_connections(_connections(MAIL))
+    for again in (_connections(MAIL), copy.deepcopy(_connections(MAIL))):
+        assert module.oauth_delegated_config_from_connections(again) == first
+    assert len(reads) == 1
+
+
+def test_a_service_switched_off_is_gone_at_the_next_question_and_back_when_switched_on():
+    both, one = _connections(MAIL, NOTES), _connections(NOTES)
+    for connections, expected in ((both, [MAIL, NOTES]), (one, [NOTES]), (both, [MAIL, NOTES]), (one, [NOTES])):
+        assert _names(connections) == expected
+    for enabled in (True, False, True, False):
+        assert module.oauth_delegated_config_from_connections(_connections(MAIL, enabled=enabled)).enabled is enabled
+
+
+def test_settings_changed_in_place_count_at_once_and_reach_into_no_earlier_answer():
+    live = _connections(MAIL, NOTES)
+    before = module.oauth_delegated_config_from_connections(live)
+    rows = live["delegated_credentials"]["oauth"]["resources"]
+    rows[1]["named_services"]["notes"]["actions"]["delete"] = ["write"]
+    rows.pop(0)
+    assert _names(live) == [NOTES]
+    assert "delete" in str(module.oauth_delegated_config_from_connections(live).resources[0].named_services)
+    assert _names(_connections(MAIL, NOTES)) == [MAIL, NOTES]
+    kept = module.oauth_delegated_config_from_connections(_connections(MAIL, NOTES))
+    assert kept == before and "delete" not in str(kept.resources[1].named_services)
+
+
+def test_what_only_looks_equal_is_read_by_itself(reads):
+    for mark in (False, 0, 1, True, "1"):  # equal to one another for a dict, not for the reader
+        rows = [{"resource": MAIL, "admin_only": mark}]
+        found = module.oauth_delegated_config_from_connections({"delegated_credentials": {"oauth": {"resources": rows}}})
+        assert found.resources[0].admin_only is bool(mark)
+    assert len(reads) == 5
+
+
+def test_the_hosts_own_defaults_count_too():
+    for tenant in ("one", "two", "one"):
+        host = SimpleNamespace(TENANT=tenant, PROJECT="p", AUTH=SimpleNamespace(AUTH_TOKEN_COOKIE_NAME="c-" + tenant))
+        found = module.oauth_delegated_config(settings=host)
+        assert (found.tenant, found.project, found.auth_cookie_name) == (tenant, "p", "c-" + tenant)
+
+
+def test_settings_of_another_form_are_read_every_time(reads):
+    plain = _connections(MAIL)["delegated_credentials"]["oauth"]
+    for form in (MappingProxyType(plain), {**plain, "resources": [OrderedDict(plain["resources"][0], other=object())]}):
+        for _ in range(2):
+            state = SimpleNamespace(oauth_delegated_config=form)
+            assert [one.resource for one in module.oauth_delegated_config(
+                SimpleNamespace(state=state)).resources] == [MAIL]
+    assert len(reads) == 4
+
+
+def test_nobody_can_change_the_shared_answer():
+    with pytest.raises(FrozenInstanceError):
+        module.oauth_delegated_config_from_connections(_connections(MAIL)).enabled = False
