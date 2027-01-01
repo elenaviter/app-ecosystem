@@ -10,6 +10,7 @@ from dataclasses import dataclass, replace
 from typing import Awaitable, Callable, Mapping
 
 from connection_hub.delegated_credentials.cards.model import CardAuthority
+from connection_hub.delegated_credentials.catalog.descriptors import joined_server_access
 from connection_hub.delegated_credentials.controls.effective import (
     ControlCardMismatch, compose_card_authority_selection, effective_card_authority,
 )
@@ -21,6 +22,7 @@ from connection_hub.delegated_credentials.controls.project_mcp_family import (
     FAMILY_SWITCHES, ProjectFamilyPolicy, admitted_family_resources, project_family_gate,
     split_family_resources, strip_connectors,
 )
+from connection_hub.delegated_credentials.project_decision import PROJECT_ISSUER_KIND
 
 # The most Controls above one Card.
 MAX_CONTROL_DEPTH = 32
@@ -32,11 +34,11 @@ class ControlHierarchy:
     control_card: CardAuthority | None
     effective_control_card: CardAuthority | None
     dependencies: tuple[CardAuthority, ...]
-    # W918: how the project's External MCP switch decided the caller's own
+    # How the project's External MCP switch decided the caller's own
     # connectors on this chain: "on" (admitted), "off" (dropped), or "" when
     # the chain is not a validated project chain and connectors fold as usual.
     external_mcp_family: str = ""
-    # W937: the same for the caller's own remote A2A connectors and the
+    # The same for the caller's own remote A2A connectors and the
     # project's A2A switch (``a2a_family``).
     a2a_family: str = ""
 
@@ -47,7 +49,7 @@ def compose_resolved_control_hierarchy(
 ) -> ControlHierarchy:
     """Validate and compose an already current, ordered dependency vector.
 
-    ``project_families`` (W918) is the owning service's own deployment policy
+    ``project_families`` is the owning service's own deployment policy
     for the External MCP switch. None closes that gate: on a project chain the
     caller's connectors are then dropped, never folded.
     """
@@ -64,7 +66,7 @@ def compose_resolved_control_hierarchy(
         if project_held_control(child):
             compose_with_project_held_control(child, parent)
         elif project_control_parent(child):
-            compose_with_project_control(child, parent)  # W502: exact C -> P
+            compose_with_project_control(child, parent)  # Exact C -> P
         else:
             effective_card_authority(child, parent)
     if chain[-1].control_card is not None:
@@ -83,9 +85,9 @@ def compose_resolved_control_hierarchy(
 
     # Each upstream operation applies to EVERYTHING below it. Folding from
     # the leaf gives P op_P (C op_C My), not (P op_P C) op_C My.
-    # W918: on a validated project chain the caller's own MCP connectors are
+    # On a validated project chain the caller's own MCP connectors are
     # decided by the project's External MCP switch, not folded: no Control can
-    # list them, and none may contribute one. W937: the caller's own A2A
+    # list them, and none may contribute one. The caller's own A2A
     # connectors the same way, by the project's A2A switch. Every other chain
     # is unchanged.
     gate = project_family_gate(card, dependencies, project_families=project_families)
@@ -123,10 +125,25 @@ def compose_resolved_control_hierarchy(
             )
     folded = dependencies if gate is None else tuple(strip_connectors(control) for control in dependencies)
     effective_control = compose_subtree(folded[0], folded[1:]) if folded else None
+    effective = _under_the_projects_yes(effective, dependencies)
     return ControlHierarchy(effective, dependencies[0] if dependencies else None,
                             effective_control, dependencies,
                             external_mcp_family=switches.get("remote_mcp", ""),
                             a2a_family=switches.get("remote_a2a", ""))
+
+
+def _under_the_projects_yes(effective: CardAuthority, dependencies: tuple[CardAuthority, ...]) -> CardAuthority:
+    """A tool the server names itself needs the project's yes to its access too, not only the one on the Card."""
+    project = next((one for one in reversed(dependencies) if one.issuer_kind == PROJECT_ISSUER_KIND), None)
+    given = project.accepted_access if project is not None else {}
+    if not given:
+        return effective
+    own = effective.accepted_access
+    return effective.with_accepted_access({
+        resource: joined_server_access(
+            own.get(resource, {}),
+            {name: digest for name, digest in given.get(resource, {}).items() if name in names})
+        for resource, names in effective.resource_operations.items()})
 
 
 async def compose_control_hierarchy(
@@ -143,7 +160,7 @@ async def compose_control_hierarchy(
     any concurrent change refuses this attempt, never serves a stale snapshot.
     This is read validation, not an atomic business-transaction commit gate.
 
-    ``preloaded`` (W389) holds Cards the caller has just read, by
+    ``preloaded`` holds Cards the caller has just read, by
     ``(grantor_subject, access_id)``. The walk uses one instead of reading it again;
     the dependency re-read below still reads every Card, so a changed one refuses.
     """
@@ -176,7 +193,7 @@ async def compose_control_hierarchy(
         if held:
             compose_with_project_held_control(child, parent)
         elif project_control_parent(child):
-            compose_with_project_control(child, parent)  # W502: exact C -> P
+            compose_with_project_control(child, parent)  # Exact C -> P
         else:
             effective_card_authority(child, parent)
         chain.append(parent)
@@ -185,7 +202,7 @@ async def compose_control_hierarchy(
         seen.add(coordinate)
 
     result = compose_resolved_control_hierarchy(card, tuple(chain[1:]), project_families=project_families)
-    # W389: the dependency re-reads are independent, so they run together; the first
+    # The dependency re-reads are independent, so they run together; the first
     # failure in chain order decides the refusal, as it did when they ran one by one.
     currents = await asyncio.gather(
         *(load_control(access_id, grantor_subject=subject) for subject, access_id in coordinates[1:]),

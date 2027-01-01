@@ -1,13 +1,13 @@
-// W605: one port policy for every listening test server in this widget.
+// One port policy for every listening test server in this widget.
 //
-// On 6 October a browser fixture shadowed dev-main's live UI: Vite reads
-// `server.port: 0` as "unset" and falls back to 5173, the port the KDCube web
-// proxy serves. A fixture now asks the operating system for a free loopback
+// A browser fixture once shadowed the live UI. Vite reads `server.port: 0`
+// as unset and falls back to 5173, which the live web proxy serves.
+// Ask the operating system for a free loopback
 // port, refuses any port a live service uses, and hands Vite that exact port
 // with `strictPort`, so a lost race fails instead of moving to another port.
-// The reserved list is the one kdcube-docs/procedures/cicd/source-test-environment.md
-// names. The Problem Board widget (Applications) and the Connection Hub widget
-// (App Ecosystem) keep byte-identical copies of this file, since neither
+// The reserved list follows the platform's test environment.
+// The project app widget and the Connection Hub widget
+// keep byte-identical copies of this file, since neither
 // repository can import the other; both safe-port tests pin the same sha256.
 import { createServer as createNetServer } from 'node:net'
 

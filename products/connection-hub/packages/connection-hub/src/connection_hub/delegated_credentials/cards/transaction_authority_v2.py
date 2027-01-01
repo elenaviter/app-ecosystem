@@ -1,12 +1,11 @@
-"""W502 v2: verify a Card transaction authority response over the ONE generic decision record.
+"""Verify a Card transaction authority response over the ONE generic decision record.
 
-The application that initiated a transaction (Problem Board) owns its decision
+The application that initiated a transaction (the project host) owns its decision
 store; the Hub cannot read it. The Hub pulls a signed response from the
 authority its Card's trusted binding names and stages or materializes only
-what that response proves (CodeApp 16:58, signer ``services/card_business_
-authority.py`` at Applications d4aaeafe):
+what that response proves (the project host signs it):
 
-- the exact persisted ``GlobalIntent`` canonical bytes (W581 v2), whose digest,
+- the exact persisted ``GlobalIntent`` canonical bytes, whose digest,
   transaction id and Hub projection are recomputed here, never trusted;
 - the Hub's selected candidate ``{access_id, original_revision, candidate,
   effects}``, whose kernel-canonical hash must equal the projection's
@@ -38,7 +37,7 @@ from .card_participant import candidate_value_digest
 
 GROUP_BINDING_KIND = "connection-hub.card-group"  # cards/card_group.py; imported lazily (no import cycle)
 READ_SET_BINDING_KIND = "connection-hub.card-read-set"  # cards/card_read_set.py; imported lazily
-READ_COLLECTION_BINDING_KIND = "connection-hub.card-read-collection"  # W502 lane D, card_read_set.py
+READ_COLLECTION_BINDING_KIND = "connection-hub.card-read-collection"  # card_read_set.py
 
 PROTOCOL = "card-transaction-authority.v2"
 COMPACT_PROTOCOL = "card-transaction-authority.v3"
@@ -189,7 +188,7 @@ def _verify(response, *, secret, service_id, audience, participant, transaction_
         _refuse("authority_candidate_invalid")
     candidate = unsigned[candidate_field]
     if isinstance(projection, Mapping) and projection.get("binding_kind") == GROUP_BINDING_KIND:
-        # W578: a card group. Every aggregate field is recomputed from the members
+        # A card group. Every aggregate field is recomputed from the members
         # (binding_ref, target_scope, the fixed revisions, the digest), never trusted.
         from service_foundation.coordination.durable_decision_log import DecisionRefused
 
@@ -199,7 +198,7 @@ def _verify(response, *, secret, service_id, audience, participant, transaction_
         except DecisionRefused:
             _refuse("authority_candidate_invalid")
     elif isinstance(projection, Mapping) and projection.get("binding_kind") == READ_SET_BINDING_KIND:
-        # W578: a read set; its reads and catalog are the projection's dependencies, exactly.
+        # A read set; its reads and catalog are the projection's dependencies, exactly.
         from service_foundation.coordination.durable_decision_log import DecisionRefused
 
         from .card_read_set import verify_read_set_projection
@@ -208,7 +207,7 @@ def _verify(response, *, secret, service_id, audience, participant, transaction_
         except DecisionRefused:
             _refuse("authority_candidate_invalid")
     elif isinstance(projection, Mapping) and projection.get("binding_kind") == READ_COLLECTION_BINDING_KIND:
-        # W502 lane D: a bounded reference to a Hub-sealed collection; every field compared.
+        # A bounded reference to a Hub-sealed collection; every field compared.
         from service_foundation.coordination.durable_decision_log import DecisionRefused
 
         from .card_read_set import verify_read_collection_projection

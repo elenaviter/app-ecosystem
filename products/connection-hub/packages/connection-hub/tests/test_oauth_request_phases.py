@@ -1,4 +1,4 @@
-"""Each OAuth request record says where its client-side time went, on the real pooled client (W464).
+"""Each OAuth request record says where its client-side time went, on the real pooled client.
 
 The server here is a synthetic HTTP/1.1 server on the loopback address; the
 client side is the real shared client of ``client_pool`` with its real

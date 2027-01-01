@@ -22,7 +22,7 @@ from connection_hub.delegated_credentials.live_grant import (
 from connection_hub.delegated_credentials.resource_operations import operations_for_resource
 
 from test_control_hierarchy import OTHER, RESOURCE, binding, caller, control
-from test_w918_project_mcp_family import CONNECTOR_A, agent, policy, project_control
+from test_project_mcp_family import CONNECTOR_A, agent, policy, project_control
 from test_packed_card_records import OPERATIONS, PERSON, pytestmark, world  # noqa: F401
 
 SERVICES = {"namespaces": {"space": {"tools": {"call": {"operations": {"get": {}, "put": {}}}}}}}

@@ -4,12 +4,8 @@ Host-neutral foundations shared by applications in an ecosystem.
 
 ## Current Status
 
-`2026.12.11.1837` is released together with connection-hub; service-foundation and
-project-board stay at `2026.12.10.0431`. It contains two
-host-neutral foundations: MCP client construction and strict native
-credential-value storage. The next release adds the outbound network policy
-(`app_foundation.net`) and the A2A client (`app_foundation.a2a`), described
-below.
+`2026.12.30.1800` includes host-neutral MCP and A2A clients, outbound endpoint
+policy, native credential storage, and a Data Bus client.
 
 ```bash
 python -m pip install 'app-foundation[mcp]'

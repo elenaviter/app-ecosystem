@@ -137,7 +137,6 @@ export function TelegramMiniAppLinkPanel() {
   return (
     <div className="page telegram-link-page">
       <section className="card">
-        <span className="badge badge-ok">Connection Hub</span>
         <h1>Telegram account</h1>
         {linked ? (
           <>

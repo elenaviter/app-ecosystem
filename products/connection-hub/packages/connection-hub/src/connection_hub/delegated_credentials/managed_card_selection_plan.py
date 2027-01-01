@@ -32,7 +32,7 @@ from .cards.model import CARD_STATE_ACTIVE, CardAuthority, authority_is_credenti
 
 from .catalog.descriptors import next_resource_acceptance
 from .controls.model import control_card_id_for_issuer
-from .existing_card_selection_plan import _accepted, undisplayed_change  # W723: one acceptance validation
+from .existing_card_selection_plan import _accepted, undisplayed_change  # One acceptance validation
 from .controls.project_invitation import (
     PROJECT_INVITATION_CONTROL_ISSUER_KIND, ProjectInvitationControlError, ProjectInvitationControlIdentity,
 )
@@ -46,7 +46,7 @@ _LOGGER = logging.getLogger(__name__)
 
 
 class GrantsNotDelegable(DecisionRefused):
-    """W941: an addition beyond what the saver may add, with the refused permission names (names only)."""
+    """An addition beyond what the saver may add, with the refused permission names (names only)."""
 
     def __init__(self, grants: Any) -> None:
         super().__init__("delegated_access_grants_not_delegable")
@@ -55,7 +55,7 @@ class GrantsNotDelegable(DecisionRefused):
 
 
 class NamedServiceOperationsRefused(DecisionRefused):
-    """W997: selected named-service actions whose grants the Card lacks, each with its missing grant names."""
+    """Selected named-service actions whose grants the Card lacks, each with its missing grant names."""
 
     def __init__(self, operations: Any) -> None:
         super().__init__("invalid_named_service_operation_selection")
@@ -75,7 +75,7 @@ def _is_project_control(card: CardAuthority, project_ref: str) -> bool:
 
 
 def is_agent_own_card(card: CardAuthority) -> bool:
-    """An agent's own Card (W639's check): a person's C and My Card are bound under P too, but are not this."""
+    """An agent's own Card: a person's C and My Card are bound under P too, but are not this."""
     return (card.card_kind in {CARD_KIND_AGENT, CARD_KIND_AUTOMATION}
             and card.delegate_subject.startswith("integration:")
             and card.delegate_subject != card.grantor_subject
@@ -104,7 +104,7 @@ def managed_target_kind(original: CardAuthority, *, project_ref: str, kind: str)
             and binding.issuer_ref == project_ref
             and binding.control_id == control_card_id_for_issuer(
                 "application", project_ref, grantor_subject=binding.holder_subject or original.grantor_subject)):
-        # W852: the binding row PB sends never decides alone that the target is an agent's Card; the Card
+        # The binding row the project host sends never decides alone that the target is an agent's Card; the Card
         # this plan already read does, so every agent_card path refuses a person's Card with no extra read.
         if not is_agent_own_card(original):
             raise _refuse("card_plan_agent_card_target_not_agent")
@@ -157,7 +157,7 @@ def _verified_owner_authority(host: Any, original: CardAuthority, grantor_proof:
 def _verified_saver_authority(host: Any, original: CardAuthority, grantor_proof: str | None, *,
                               edit: Mapping[str, Any], actor_subject: str, request_id: str,
                               now: int) -> dict[str, Any] | None:
-    """W941: the saving person's admission-time identity from a verified project-Control proof, or None.
+    """The saving person's admission-time identity from a verified project-Control proof, or None.
 
     The proof attests the saver (this plan's authorized actor), not the Control's storage owner. It is checked
     against the stored Control (id, revision), its target kind, this plan's request, the exact planned edit,
@@ -191,23 +191,23 @@ async def build_managed_card_selection_update(
     account_scope_policy: str | None = None, governed_resources: Any = None,
     validation_now: int | None = None,
 ) -> dict[str, Any]:
-    """One exact P or agent-Card update from a host-authorized selection, without a write (W723: and its acceptance).
+    """One exact P or agent-Card update from a host-authorized selection, without a write.
 
-    W742: ``composition_mode`` is the project access rule a project Control (P) edit sets, ``and`` or ``or``;
-    it changes only that field of P, beside (or instead of) the selection. W735: ``label`` is the Card's new
+    ``composition_mode`` is the project access rule a project Control (P) edit sets, ``and`` or ``or``;
+    it changes only that field of P, beside (or instead of) the selection. ``label`` is the Card's new
     display name, changed the same way, never authority.
     """
     if kind not in OPERATIONS or not isinstance(selection, Mapping) or set(selection) - _SELECTION_FIELDS:
         raise _refuse("card_plan_selection_invalid")
     if composition_mode is not None and (kind != "project_control" or composition_mode not in {"and", "or"}):
         raise _refuse("card_plan_selection_invalid")
-    # W918: the project's External MCP switch, one field of P, like the access rule.
+    # The project's External MCP switch, one field of P, like the access rule.
     if external_mcp_family is not None and (kind != "project_control" or external_mcp_family not in {"on", "off"}):
         raise _refuse("card_plan_selection_invalid")
-    # W937: the project's A2A switch, another field of P, the same way.
+    # The project's A2A switch, another field of P, the same way.
     if a2a_family is not None and (kind != "project_control" or a2a_family not in {"on", "off"}):
         raise _refuse("card_plan_selection_invalid")
-    # W941: a Control's account policy, set by the managing application's own transaction on the Controls it
+    # A Control's account policy, set by the managing application's own transaction on the Controls it
     # manages (the project's P and an invitation's Control), never on an agent Card.
     if account_scope_policy is not None and (kind not in {"project_control", "invitation_control"}
                                              or account_scope_policy != "caller"):
@@ -235,9 +235,9 @@ async def build_managed_card_selection_update(
             or not all(type(item) is str and item and item == item.strip() for item in governed_resources)):
         raise _refuse("card_plan_selection_invalid")
     if kind == "agent_card":
-        # W918 H2: the project bounds only what it governs; every other resource is bounded by the
+        # The project bounds only what it governs; every other resource is bounded by the
         # owner's own proven authority, and is refused without it. The live P read stays (STAGE fences
-        # it). W941: when the managing application names the resources its delegable grants bound (its
+        # it). When the managing application names the resources its delegable grants bound (its
         # own), only those are governed; P listing another service (Docs, say) no longer bounds that
         # service by the application's grants. Without the field, every resource P lists is governed.
         listed = await _governed_resources(load_live, original)
@@ -246,7 +246,7 @@ async def build_managed_card_selection_update(
                              host, original, grantor_proof, edit=grantor_edit or {}, actor_subject=actor_subject,
                              request_id=request_id, now=now if validation_now is None else validation_now)}
     elif kind == "project_control" and governed_resources:
-        # W941: the managing application names the resources its delegable grants bound (its own); every
+        # The managing application names the resources its delegable grants bound (its own); every
         # other resource of the Control is bounded by the saver's own proven authority, refused without it.
         if (not isinstance(governed_resources, (list, tuple))
                 or not all(type(item) is str and item and item == item.strip() for item in governed_resources)):
@@ -275,12 +275,12 @@ async def build_managed_card_selection_update(
     if resolved.error is not None:
         code = str(resolved.error.get("error") or "card_plan_selection_invalid")
         if code == "delegated_access_grants_not_delegable":
-            # W941 rehearsal: name what was refused where an operator can read it. Permission names only.
+            # Name what was refused where an operator can read it. Permission names only.
             _LOGGER.warning("card plan refused grants not delegable: access=%s kind=%s grants=%s",
                             original.access_id, kind, ",".join(sorted(map(str, resolved.error.get("grants") or ()))))
-            raise GrantsNotDelegable(resolved.error.get("grants"))  # W941: STAGE names them to the person
+            raise GrantsNotDelegable(resolved.error.get("grants"))  # STAGE names them to the person
         if code == "invalid_named_service_operation_selection" and resolved.error.get("operations"):
-            # W997: actions selected without their grants; STAGE names each with what it lacks.
+            # Actions selected without their grants; STAGE names each with what it lacks.
             raise NamedServiceOperationsRefused(resolved.error["operations"])
         raise _refuse(code)
     if resolved.revoke:
@@ -305,17 +305,24 @@ async def build_managed_card_selection_update(
     if candidate.control_card != original.control_card:
         raise _refuse("card_plan_update_scope_invalid")  # an edit never moves a Card in the hierarchy
     if kind == "agent_card":
-        # W918: only the Card's owner adds or changes their custom MCP connectors; anyone may remove one.
+        # Only the Card's owner adds or changes their custom MCP connectors; anyone may remove one.
         from .owner_only_connectors import custom_mcp_owner_only_refusal
         refusal = custom_mcp_owner_only_refusal(original=original, candidate=candidate, actor_subject=actor_subject,
                                                 invocation_modes=invocation_modes,
                                                 accepted_operations=accepted_operations)
         if refusal is not None:
             raise _refuse(refusal)
+    if kind in {"agent_card", "project_control"}:
+        # The same for connected accounts, also on a project Control in "or" mode, which adds its accounts.
+        from .owner_only_accounts import account_owner_only_refusal
+        refusal = account_owner_only_refusal(original=original, account_scope=candidate.account_scope,
+                                             actor_subject=actor_subject, composition_mode=candidate.composition_mode)
+        if refusal is not None:
+            raise _refuse(refusal)
     before, after = original.to_dict(), candidate.to_dict()
     after["card_revision"] = before["card_revision"]
     if after == before and not allow_unchanged:
-        # W872: see build_existing_card_selection_update.
+        # See build_existing_card_selection_update.
         raise _refuse("card_plan_selection_unchanged")
     refusal = candidate_shape_refusal("update", original.to_dict(), candidate.to_dict())
     if refusal is not None:

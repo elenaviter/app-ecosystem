@@ -90,7 +90,7 @@ async def _run_thread_to_completion(call, /, *args, **kwargs):
     A caller cancelled after the call started waits for it, however many
     cancellations arrive, so a removal is never left running unowned and its
     rollback always completes first. The cancellation then goes on; a call
-    that failed meanwhile is carried on it (W464 review, PR 446).
+    that failed meanwhile is carried on it.
     """
 
     running = asyncio.ensure_future(asyncio.to_thread(call, *args, **kwargs))
@@ -210,11 +210,6 @@ def _print_manual_authorization_url(url: str) -> bool:
     return True
 
 
-def _print_server_away(status: int, seconds: float) -> None:
-    sys.stderr.write(f"The server doesn't answer right now (HTTP {status}). Asking again in {seconds:g} seconds.\n")
-    sys.stderr.flush()
-
-
 def _print_device_authorization(prompt: DeviceAuthorizationPrompt) -> None:
     sys.stderr.write("Open this verification URL in a browser on any device:\n")
     sys.stderr.write(f"{prompt.verification_uri}\n")
@@ -304,7 +299,6 @@ async def _run_profile(args: argparse.Namespace, services: Services) -> int:
                 _print_device_authorization if use_device else None
             ),
             timeout_seconds=args.wait_seconds,
-            on_server_away=_print_server_away,
             **authorization_options,
         )
         _print_json(
@@ -339,7 +333,6 @@ async def _run_profile(args: argparse.Namespace, services: Services) -> int:
                 _print_device_authorization if use_device else None
             ),
             timeout_seconds=args.wait_seconds,
-            on_server_away=_print_server_away,
             **authorization_options,
         )
         _print_json(
@@ -397,7 +390,7 @@ async def _run_profile(args: argparse.Namespace, services: Services) -> int:
     if args.profile_command == "remove":
         # Removal waits for the profile's credential lock, so it runs in a
         # worker thread, never on this event loop, and once started it is
-        # owned to completion (W464, P2-C2).
+        # owned to completion.
         removed = await _run_thread_to_completion(
             services.profile_service.remove,
             args.name,
@@ -608,7 +601,7 @@ async def _management_result_with_consent(
 
 
 def _open_terminal():
-    """The controlling terminal, for a prompt while stdin carries a piped value (W929)."""
+    """The controlling terminal, for a prompt while stdin carries a piped value."""
     return open("/dev/tty", "r+", encoding="utf-8")
 
 

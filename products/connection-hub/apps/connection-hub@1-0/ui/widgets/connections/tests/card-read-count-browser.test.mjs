@@ -1,4 +1,4 @@
-// W587 release gate (operator 2026-10-06 14:50: "i asked not to refetch! i asked only when card is
+// Release gate (the rule: "i asked not to refetch! i asked only when card is
 // opened in connection hub (clicked on it for preview) and when edit is pressed. only then").
 // The real panel and store in Chromium, the Hub answered by a counting bridge: a Control is read
 // once to open it and once on Edit, and never again while it stays open (list reload, tab return,

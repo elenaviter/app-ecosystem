@@ -46,6 +46,7 @@ from connection_hub.delegated_credentials.controls.attribution import (
 from connection_hub.delegated_credentials.credential_view import (
     resource_matches,
 )
+from connection_hub.delegated_credentials.project_decision import PROJECT_ISSUER_KIND
 from connection_hub.delegated_credentials.resource_operations import operations_for_resource
 from connection_hub.delegated_credentials.user_owned_resources import is_user_connector_resource
 
@@ -284,6 +285,7 @@ async def _resolve_composition(
 
     caller = record
     control = None
+    project_control = None
     effective = caller
     if caller.control_card is not None:
         async def load_control(control_id: str, *, grantor_subject: str) -> CheckedCard | None:
@@ -308,17 +310,20 @@ async def _resolve_composition(
                 result = None
         if result is None:
             try:
-                # W918: the caller's own External MCP family policy; None closes the gate.
+                # The caller's own External MCP family policy; None closes the gate.
                 result = await compose_control_hierarchy(caller, load_control=load_control,
                                                          project_families=project_families)
             except ControlCardMismatch as exc:
                 raise LiveGrantCardError(exc.reason) from exc
         effective = result.effective_card
         control = result.control_card
+        project_control = next((one for one in reversed(result.dependencies)
+                                if one.issuer_kind == PROJECT_ISSUER_KIND), None)
     return ResolvedCardComposition(
         caller_card=caller,
         control_card=control,
         effective_card=effective,
+        project_control=project_control,
     )
 
 

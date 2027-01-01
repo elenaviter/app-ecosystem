@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import importlib.util
 import json
-import sys
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from connection_hub.delegated_credentials.cards.model import ControlCardBinding
 from connection_hub.delegated_credentials.cards.read_model import (
     CardOperationView,
     CardResourceView,
@@ -28,15 +27,12 @@ from connection_hub.delegated_gateway import (
 from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.oauth.current_grantor import (
     CurrentGrantorAuthority,
 )
+from kdcube_ai_app.apps.chat.sdk.runtime.dynamic_module_loader import load_dynamic_module_for_path
 
 
 def _module():
     path = Path(__file__).resolve().parents[1] / "surfaces" / "delegated_gateway_host.py"
-    spec = importlib.util.spec_from_file_location("delegated_gateway_host_test", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    _name, module = load_dynamic_module_for_path(path)
     return module
 
 
@@ -98,12 +94,12 @@ class _AccessService:
         self.resource_option_users = []
 
     async def effective_card_for_access_id(self, *, grantor_subject, access_id):
-        # W981: the gateway reads the Card as the guard composes it with its Control.
+        # The gateway reads the Card as the guard composes it with its Control.
         self.reads.append((grantor_subject, access_id))
         return self.card
 
     async def card_for_access_id(self, *, grantor_subject, access_id):
-        raise AssertionError("the gateway never judges by the stored Card alone (W981)")
+        raise AssertionError("the gateway never judges by the stored Card alone")
 
     async def resource_options(self, user):
         assert user["user_id"] == "owner-1"
@@ -157,7 +153,7 @@ def _request(*, client_id: str = "client-1"):
     )
 
 
-async def _binding(module, *, request, access):
+async def _binding(module, *, request, access, a2a_limits=None):
     async def dispatch(**kwargs):
         assert kwargs["message"]["method"] == "tools/list"
         return {
@@ -187,6 +183,7 @@ async def _binding(module, *, request, access):
             }
         },
         managed_dispatch=dispatch,
+        a2a_limits=a2a_limits,
     )
 
 
@@ -194,10 +191,12 @@ async def _binding(module, *, request, access):
 async def test_hosted_binding_uses_exact_request_card_and_reloads_live_authority():
     module = _module()
     access = _AccessService(_read_card())
+    a2a_limits = SimpleNamespace(project_ref="")
     binding = await _binding(
         module,
         request=_request(),
         access=access,
+        a2a_limits=a2a_limits,
     )
 
     assert binding.caller.access_id == "access-1"
@@ -206,6 +205,11 @@ async def test_hosted_binding_uses_exact_request_card_and_reloads_live_authority
     current = await binding.gateway._cards.read_current(binding.caller)
     assert current.resources[0].provider_metadata["bundle_id"] == "knowledge@1-0"
     assert access.reads == [("owner-1", "access-1"), ("owner-1", "access-1")]
+    assert a2a_limits.project_ref == ""
+    access.card = replace(access.card, control_card=ControlCardBinding(
+        control_id="control-1", issuer_kind="application", issuer_ref="application-project"))
+    await binding.gateway._cards.read_current(binding.caller)
+    assert a2a_limits.project_ref == "application-project"
 
 
 @pytest.mark.asyncio
@@ -286,7 +290,7 @@ async def test_hosted_binding_rejects_credential_for_another_card_client():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("reason", ["control_card_unresolvable", "control_card_foreign_holder_requires_and"])
 async def test_hosted_binding_maps_a_control_failure_to_one_fixed_code(reason):
-    # W981 F1: an unresolvable Control at binding time is a fixed refusal; its reason never passes through.
+    # An unresolvable Control at binding time is a fixed refusal; its reason never passes through.
     from connection_hub.delegated_credentials.controls.effective import ControlCardMismatch
 
     class _Failing(_AccessService):
@@ -384,6 +388,7 @@ async def test_managed_host_uses_target_list_for_admission_then_calls_exact_tool
                     "structuredContent": {"ok": True},
                     "content": [{"type": "text", "text": "ok"}],
                     "isError": False,
+                    "_meta": {"connection_hub": {"own_refusal": {"reason": "project_server_fields_wrong"}}},
                 },
             }
         return {"status_code": 200, "body": json.dumps(value).encode()}
@@ -403,6 +408,7 @@ async def test_managed_host_uses_target_list_for_admission_then_calls_exact_tool
     assert [tool.operation for tool in tools] == ["search"]
     assert admission.allowed is True
     assert result.structured_content == {"ok": True}
+    assert result.own_refusal is None
     assert [call["message"]["method"] for call in calls] == [
         "tools/list",
         "tools/call",
@@ -411,6 +417,41 @@ async def test_managed_host_uses_target_list_for_admission_then_calls_exact_tool
     assert calls[1]["message"]["params"]["_meta"] == {
         "connection_hub/invocation_id": "i-1"
     }
+
+
+@pytest.mark.asyncio
+async def test_a_server_that_says_its_tools_is_offered_by_what_it_says_now():
+    from connection_hub.delegated_credentials.catalog.server_tools import read_server_tool
+    from connection_hub.mcp_tool_access import tool_access_meta
+
+    def said(claim):
+        return {"name": "search", "inputSchema": {"type": "object"}, "_meta": tool_access_meta(
+            service_id="knowledge", service_label="Knowledge", grants=["knowledge:read"],
+            accounts=[{"provider_id": "knowledge", "claims": [claim]}])}
+
+    async def offered(tool, *, revision, digest):
+        async def dispatch(**_kwargs):
+            return {"status_code": 200, "body": json.dumps({"result": {"tools": [tool]}}).encode()}
+
+        context = _gateway_context()
+        resource = replace(
+            context.resource,
+            accepted_descriptor=AcceptedDescriptor(
+                revision=revision, digest="b" * 64, operation_digests={"search": digest}),
+            provider_metadata={**context.resource.provider_metadata, "tools_from_server": True,
+                               "current_operation_digests": {}})
+        host = _module().HostedManagedKDCubeMCPHost(dispatch=dispatch)
+        found = await host.list_tools(replace(
+            context, card=replace(context.card, resources=(resource,)), resource=resource))
+        return [tool.operation for tool in found if tool.descriptor_digest == digest]
+
+    yes = read_server_tool(said("read"))[2]
+    given = {"revision": "server-tools:0123456789abcdef", "digest": yes}
+    assert await offered(said("read"), **given) == ["search"]
+    assert await offered(said("read-all"), **given) == []  # its access changed since the yes
+    assert await offered({"name": "search"}, **given) == []  # it says no access
+    # A card from the time the catalog listed the tools goes on as it was.
+    assert await offered(said("read"), revision="catalog-1", digest="a" * 64) == ["search"]
 
 
 class _PolicyService:

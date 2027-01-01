@@ -211,6 +211,15 @@ class RemoteMCPProvisionedOAuthClient:
         }
 
 
+def _agreed_origins(value: Any) -> tuple[str, ...]:
+    """Kept as it was agreed to. Anything else is no agreement, and never a smaller one."""
+    if value is None:
+        return ()
+    if not isinstance(value, (list, tuple)) or not all(isinstance(one, str) and 0 < len(one) <= 300 for one in value):
+        raise RemoteMCPRecordError("oauth_agreed_origins_invalid")
+    return tuple(value)
+
+
 @dataclass(frozen=True)
 class RemoteMCPOAuthCredential:
     """Server-side OAuth material for one upstream MCP connector."""
@@ -229,6 +238,9 @@ class RemoteMCPOAuthCredential:
     token_endpoint_auth_method: str = "none"
     client_source: str = ""
     issued_at: int = 0
+    client_loan: str = ""   # made with an app that was lent; its secret is filled in when it is read, never kept here
+    # The origins its person agreed to, when the sign-in isn't at the server's own. Empty: it is, or nobody was asked yet.
+    agreed_sign_in_origins: tuple[str, ...] = ()
 
     @classmethod
     def from_mapping(cls, value: Any) -> "RemoteMCPOAuthCredential":
@@ -258,6 +270,8 @@ class RemoteMCPOAuthCredential:
             ),
             client_source=_clean(value.get("client_source")),
             issued_at=issued_at,
+            client_loan=_clean(value.get("client_loan")),
+            agreed_sign_in_origins=_agreed_origins(value.get("agreed_sign_in_origins")),
         )
         credential.verify()
         return credential
@@ -318,6 +332,8 @@ class RemoteMCPOAuthCredential:
             "token_endpoint_auth_method": self.token_endpoint_auth_method,
             "client_source": self.client_source,
             "issued_at": self.issued_at,
+            **({"client_loan": self.client_loan} if self.client_loan else {}),
+            **({"agreed_sign_in_origins": list(self.agreed_sign_in_origins)} if self.agreed_sign_in_origins else {}),
         }
 
     def to_json(self) -> str:
@@ -337,6 +353,10 @@ class RemoteMCPTool:
     input_schema: Mapping[str, Any] = field(default_factory=dict)
     output_schema: Mapping[str, Any] | None = None
     descriptor_digest: str = ""
+    # What its server says of its effect. In no fingerprint: a yes from before this was kept stays good. ``reads``: it
+    # says that it only reads, or doesn't, and then it can change something; None: kept before anybody looked for this.
+    deletes: bool = False
+    reads: bool | None = None
 
     @classmethod
     def build(
@@ -347,6 +367,8 @@ class RemoteMCPTool:
         description: Any = "",
         input_schema: Any = None,
         output_schema: Any = None,
+        deletes: bool = False,
+        reads: bool | None = None,
     ) -> "RemoteMCPTool":
         tool_name = _clean(name)
         if not tool_name or len(tool_name) > 256:
@@ -370,6 +392,8 @@ class RemoteMCPTool:
             input_schema=inputs,
             output_schema=outputs,
             descriptor_digest=_canonical_hash(descriptor),
+            deletes=deletes is True,
+            reads=_reads(reads, deletes),
         )
 
     @classmethod
@@ -391,6 +415,8 @@ class RemoteMCPTool:
                 )
             ),
             descriptor_digest=_clean(value.get("descriptor_digest")).lower(),
+            deletes=value.get("deletes") is True,
+            reads=_reads(value.get("reads"), value.get("deletes")),
         )
         if not tool.name or not tool.proxy_name or len(tool.descriptor_digest) != 64:
             raise RemoteMCPRecordError("tool_invalid")
@@ -406,7 +432,57 @@ class RemoteMCPTool:
         }
         if self.output_schema is not None:
             payload["output_schema"] = copy.deepcopy(dict(self.output_schema))
+        if self.deletes:
+            payload["deletes"] = True
+        if self.reads is not None:
+            payload["reads"] = self.reads
         return payload
+
+
+# What a server says of a tool's effect. In a kept record it stands beside the tools, in a field of its own with a hash of its own:
+# a version from before it leaves out what it doesn't know, and its hash of the rest must still be the record's.
+_EFFECT = ("deletes", "reads")
+_TOOL_LISTS = ("tools", "pending_tools")
+
+
+def _without_effect(tool: "RemoteMCPTool") -> dict[str, Any]:
+    return {name: value for name, value in tool.to_dict().items() if name not in _EFFECT}
+
+
+def _with_effects(value: Mapping[str, Any]) -> Mapping[str, Any]:
+    """The record with each tool's effect at the tool again. One without the field is from before it."""
+    kept = value.get("tool_effects")
+    if kept is None:
+        return value
+    if not isinstance(kept, Mapping) or any(not isinstance(kept.get(where, {}), Mapping) for where in _TOOL_LISTS):
+        raise RemoteMCPRecordError("tool_effects_invalid")
+    said = {where: kept.get(where, {}) for where in _TOOL_LISTS}
+    if kept.get("hash") != _canonical_hash(said):
+        raise RemoteMCPRecordError("tool_effects_hash_mismatch")
+    return {**value, **{where: [
+        {**tool, **said[where].get(tool.get("name"), {})} if isinstance(tool, Mapping) else tool for tool in value[where]]
+        for where in _TOOL_LISTS if isinstance(value.get(where), list)}}
+
+
+def _reads(said: Any, deletes: Any) -> bool | None:
+    """A server that says both isn't believed that it only reads."""
+    return None if not isinstance(said, bool) else said and deletes is not True
+
+
+def _says(tool: Mapping[str, Any], mark: str) -> bool:
+    said = tool.get("annotations")
+    return isinstance(said, Mapping) and said.get(mark) is True
+
+
+def says_it_deletes(tool: Mapping[str, Any]) -> bool:
+    """MCP's mark for a destructive tool, as its server sets it in ``tools/list``. Only a plain true counts: a server that
+    says nothing isn't said to delete."""
+    return _says(tool, "destructiveHint")
+
+
+def says_it_reads(tool: Mapping[str, Any]) -> bool:
+    """MCP's mark for a tool that changes nothing. Only a plain true counts: every other tool can change something."""
+    return _says(tool, "readOnlyHint")
 
 
 @dataclass(frozen=True)
@@ -437,6 +513,8 @@ class RemoteMCPDiscovery:
                     description=raw.description,
                     input_schema=raw.input_schema,
                     output_schema=raw.output_schema,
+                    deletes=raw.deletes,
+                    reads=raw.reads,
                 )
             elif isinstance(raw, Mapping):
                 tool = RemoteMCPTool.build(
@@ -445,6 +523,8 @@ class RemoteMCPDiscovery:
                     description=raw.get("description"),
                     input_schema=raw.get("input_schema") or raw.get("inputSchema"),
                     output_schema=raw.get("output_schema") or raw.get("outputSchema"),
+                    deletes=raw.get("deletes") is True or says_it_deletes(raw),
+                    reads=says_it_reads(raw) if "annotations" in raw else raw.get("reads"),
                 )
             else:
                 raise RemoteMCPRecordError("discovered_tool_invalid")
@@ -457,7 +537,7 @@ class RemoteMCPDiscovery:
             "server_name": _clean(server_name),
             "server_version": _clean(server_version),
             "protocol_version": _clean(protocol_version),
-            "tools": [tool.to_dict() for tool in normalized],
+            "tools": [_without_effect(tool) for tool in normalized],
         }
         return cls(
             tools=tuple(normalized),
@@ -514,6 +594,10 @@ class RemoteMCPConnector:
     updated_at: int = 0
     last_checked_at: int = 0
     last_error: str = ""
+    # where the store for secrets keeps the address, when that holds a key; the record then has only its host
+    endpoint_ref: str = ""
+    # only while it is read, never written: the store for secrets has no answer, so what stands here is no address to call or compare
+    address_missing: bool = False
 
     @classmethod
     def from_mapping(cls, value: Any) -> "RemoteMCPConnector":
@@ -521,6 +605,7 @@ class RemoteMCPConnector:
             raise RemoteMCPRecordError("connector_not_object")
         if _clean(value.get("schema")) != CONNECTOR_SCHEMA:
             raise RemoteMCPRecordError("schema_mismatch")
+        value = _with_effects(value)
         connector_id = validated_connector_id(value.get("connector_id"))
         state = _clean(value.get("state"))
         if state not in {CONNECTOR_ACTIVE, CONNECTOR_DISABLED, CONNECTOR_DELETED}:
@@ -575,6 +660,7 @@ class RemoteMCPConnector:
             updated_at=int(value.get("updated_at") or 0),
             last_checked_at=int(value.get("last_checked_at") or 0),
             last_error=_clean(value.get("last_error")),
+            endpoint_ref=_clean(value.get("endpoint_ref")),
         )
         connector.verify()
         return connector
@@ -632,11 +718,11 @@ class RemoteMCPConnector:
             "credential_mode": self.credential_mode,
             "credential_header": self.credential_header,
             "credential_ref": self.credential_ref,
-            "tools": [tool.to_dict() for tool in self.tools],
+            "tools": [_without_effect(tool) for tool in self.tools],
             "descriptor_digest": self.descriptor_digest,
             "descriptor_revision": self.descriptor_revision,
             "descriptor_state": self.descriptor_state,
-            "pending_tools": [tool.to_dict() for tool in self.pending_tools],
+            "pending_tools": [_without_effect(tool) for tool in self.pending_tools],
             "pending_descriptor_digest": self.pending_descriptor_digest,
             "drift": {key: list(values) for key, values in self.drift.items()},
             "server_name": self.server_name,
@@ -646,7 +732,16 @@ class RemoteMCPConnector:
             "updated_at": self.updated_at,
             "last_checked_at": self.last_checked_at,
             "last_error": self.last_error,
+            # only where it is used: a record without it keeps the hash it was written with
+            **({"endpoint_ref": self.endpoint_ref} if self.endpoint_ref else {}),
+            **self._tool_effects(),
         }
+
+    def _tool_effects(self) -> dict[str, Any]:
+        said = {where: {tool.name: marks for tool in getattr(self, where)
+                        if (marks := {name: value for name, value in tool.to_dict().items() if name in _EFFECT})}
+                for where in _TOOL_LISTS}
+        return {"tool_effects": {**said, "hash": _canonical_hash(said)}} if any(said.values()) else {}
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -677,7 +772,16 @@ class RemoteMCPConnector:
         }
 
     def content_hash(self) -> str:
-        return _canonical_hash(self.to_dict())
+        # Only the fields every version knows, so that one from before the newer ones reads the record too, after a way back.
+        # Left out: the place of a hidden address, which follows from the connector's own id, and the tools' effects, which
+        # have a hash of their own. A new field in the record belongs in here.
+        return _canonical_hash({name: value for name, value in self.to_dict().items() if name not in ("endpoint_ref", "tool_effects")})
+
+    def has_content_hash(self, said: str) -> bool:
+        """Also for a record written while a tool's effect stood at the tool and counted in this hash."""
+        return said == self.content_hash() or said == _canonical_hash({
+            **{name: value for name, value in self.to_dict().items() if name not in ("endpoint_ref", "tool_effects")},
+            **{where: [tool.to_dict() for tool in getattr(self, where)] for where in _TOOL_LISTS}})
 
 
 @dataclass(frozen=True)
@@ -736,6 +840,8 @@ __all__ = [
     "RemoteMCPOAuthCredential",
     "RemoteMCPCurrentPointer",
     "RemoteMCPDiscovery",
+    "says_it_deletes",
+    "says_it_reads",
     "RemoteMCPRecordError",
     "RemoteMCPTool",
     "OAUTH_CREDENTIAL_SCHEMA",

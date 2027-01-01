@@ -4,7 +4,7 @@ import test from 'node:test'
 
 import { changedOperationsSuspended } from '../src/features/delegatedAccess/resourceEditing.ts'
 
-// Operator, 2026-09-27: the project Control Card listed Problem Board
+// The project Control Card listed the project host
 // operations as "Changed, suspended until you accept" while agents ran them.
 // A catalog row's call never checks the accepted descriptor, so its change is
 // in effect and waits for review; only a remote MCP connector suspends.

@@ -1,5 +1,5 @@
 /**
- * Who the page is signed in as (W304 finding 26).
+ * Who the page is signed in as.
  *
  * An approver saw only "your user id <uuid>" on the consent page and could not
  * tell which platform account would own the Card, nor switch to another one.

@@ -162,19 +162,22 @@ class CardPolicyMarkerSettler:
             name = record["base"]
         else:
             return False
-        card = await store.read_revision(
+        revision = await store.read_revision_as_written(
             subject_hash=subject_hash, access_id=access_id, revision_name=name,
         )
-        if (card is None or card.access_id != access_id or card.grantor_subject != owner_subject
+        if revision is None:
+            return False
+        card, written_checksum = revision
+        if (card.access_id != access_id or card.grantor_subject != owner_subject
                 or card.card_revision > current.card_revision
                 or (name == current.revision_name and (card.card_revision != current.card_revision
-                                                       or card.content_hash() != current.content_hash))):
+                                                       or written_checksum != current.content_hash))):
             return False
         at = datetime.fromisoformat(record["at"])
         result = await card_version_outcome(
             store, txn=txn, binding=record.get("binding"), at=at,
             links=[{"subject_hash": subject_hash, "access_id": access_id,
-                    "version": card.card_revision, "checksum": card.content_hash()}],
+                    "version": card.card_revision, "checksum": written_checksum}],
         )
         from .card_version_reservation import read_reservation
         held = await read_reservation(store, subject_hash=subject_hash, access_id=access_id)

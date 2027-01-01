@@ -21,7 +21,7 @@ An unavailable or unqualified adapter refuses; there is no legacy fallback.
 Grant minting is source-gated until the SDK's bound no-second-mint custody
 operation qualifies; supplying a target object does not enable it.
 
-W603: ``credential_issue`` activates one credential an original OAuth issuance
+``credential_issue`` activates one credential an original OAuth issuance
 reserved before this decision (``oauth/issuance_store.py``). Its payload names
 only the Card, the slot, the Card revision the decision commits and that
 revision's absolute expiry; the bearer stays in the SDK's custody and in the
@@ -40,7 +40,7 @@ from typing import Any, Awaitable, Callable, Mapping, Protocol
 
 from .model import CardCurrentPointer
 
-# W578: an effects-only transaction's receipt (transaction_store.EFFECTS_RECEIPT_SCHEMA; card_effects.py).
+# An effects-only transaction's receipt (transaction_store.EFFECTS_RECEIPT_SCHEMA; card_effects.py).
 EFFECTS_RECEIPT_SCHEMA = "connection_hub.card-transaction-effects.v1"
 _EFFECTS_RECEIPT_FIELDS = frozenset({"schema", "transaction_id", "intent_digest", "participant", "state", "reason",
                                      "subject_hash", "effects"})
@@ -51,14 +51,14 @@ EFFECT_KINDS = frozenset({
     "grant_binding", "credential_lifetime", "invocation_policy", "grant_unbind", "account_delete",
     "credential_issue", "handle_binding", "conversation_slice",
 })
-# W585: what a created Card's decision may carry: its original credentials and the
+# What a created Card's decision may carry: its original credentials and the
 # consent's own invocation policies (bound by _payload to this Card's owner, access id and key).
 _CREATED_KINDS = frozenset({"credential_issue", "invocation_policy"})
 # The most effects one Card decision carries (its receipt's bound).
 MAX_EFFECTS = 32
-# W606: kinds whose target answers this named, replay-stable outcome when its Card moved on.
+# Kinds whose target answers this named, replay-stable outcome when its Card moved on.
 _SUPERSEDED_KINDS = frozenset({"credential_issue", "handle_binding"})
-# W603: the named outcome of a credential_issue whose Card moved on before it applied.
+# The named outcome of a credential_issue whose Card moved on before it applied.
 CREDENTIAL_ISSUE_SUPERSEDED = "superseded"
 _HEX = re.compile(r"[0-9a-f]{64}")
 _SECRET_KEYS = frozenset({
@@ -77,7 +77,7 @@ _SAFE_TARGET_REASONS = frozenset({
 
 
 def _created_policy(payload: Any) -> None:
-    """W585: a created Card's policy starts from no policy and never allows a broad secret once (Main)."""
+    """A created Card's policy starts from no policy and never allows a broad secret once (Main)."""
     if not isinstance(payload, Mapping) or payload.get("expected_revision") != 0 \
             or type(payload.get("expected_revision")) is not int:
         _refuse("card_effect_base_revision_mismatch")
@@ -147,11 +147,11 @@ def _payload(kind: str, key: str, value: Any, access_id: str,
         "credential_lifetime": {"access_id", "expires_at", "base_card_revision"},
         "invocation_policy": {"owner_subject", "authority", "mode", "expected_revision"},
         "grant_unbind": {"access_id", "session_id", "token_sha256"},
-        # W578: a disconnect's deletion of exactly one connection of the grantor's account.
+        # A disconnect's deletion of exactly one connection of the grantor's account.
         "account_delete": {"access_id", "grantor_subject", "provider_id", "account_id", "incarnation"},
-        # W603: one reserved original credential, activated by this decision's COMMIT.
+        # One reserved original credential, activated by this decision's COMMIT.
         "credential_issue": {"access_id", "slot", "expires_at", "card_revision"},
-        # W606: move one member Card's handle row to the committed AFTER, from its pinned identity.
+        # Move one member Card's handle row to the committed AFTER, from its pinned identity.
         "handle_binding": {"access_id", "from_identity", "from_fingerprint", "from_revision", "from_expires_at",
                            "card_revision", "expires_at", "prepared_at"},
         # This decision's change of one conversation slice of the Card's owner.
@@ -265,7 +265,7 @@ class EffectBinding:
     """Immutable exact-replay identity; receipt JSON includes both Card vectors.
 
     The trusted receipt/intent binds the authorized actor. This helper neither
-    infers a PB actor nor derives new authority from these stored coordinates.
+    infers a project host actor nor derives new authority from these stored coordinates.
     Target adapters must retain the identity without retaining raw secrets.
     Mutable decision state/reason are excluded, so all three phases share it.
     """
@@ -346,7 +346,7 @@ class ParticipantEffectApplier:
             _refuse("card_effect_not_" + state)
         try:
             if receipt.get("schema") == EFFECTS_RECEIPT_SCHEMA:
-                # W578: an effects-only receipt names one owner and no Card; only
+                # An effects-only receipt names one owner and no Card; only
                 # account_delete is admitted on it, bound to that owner by _payload.
                 if (set(receipt) != _EFFECTS_RECEIPT_FIELDS or not _HEX.fullmatch(str(receipt["subject_hash"]))
                         or not _HEX.fullmatch(str(receipt["intent_digest"]))
@@ -365,7 +365,7 @@ class ParticipantEffectApplier:
 
     async def _binding_members(self, receipt: Mapping[str, Any], *,
                                staged_only: bool = False) -> dict[str, tuple[int, int, int] | None]:
-        """W606: each Card this receipt commits -> (base revision, committed revision, committed expiry).
+        """Each Card this receipt commits -> (base revision, committed revision, committed expiry).
 
         A single Card's receipt names one; a group lead's names every member,
         read from the group's own aggregate and member receipts.
@@ -398,7 +398,7 @@ class ParticipantEffectApplier:
     def _card_receipt_binding(receipt: Mapping[str, Any]) -> tuple[str, int]:
         """A Card receipt's exact before/after pointers: the Card and the revision its effects bind to.
 
-        W603: a group member creating its Card has no before pointer; it binds
+        A group member creating its Card has no before pointer; it binds
         revision 0, and only ``credential_issue`` may ride on it (``_bound``).
         """
         if receipt["before"] is None:

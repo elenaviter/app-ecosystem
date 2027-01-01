@@ -1,6 +1,6 @@
-"""W502 v2: the Hub's intent source and decision reader for a transaction another application initiated.
+"""The Hub's intent source and decision reader for a transaction another application initiated.
 
-Problem Board owns the decision store of a transaction it initiates; the Hub
+the project host owns the decision store of a transaction it initiates; the Hub
 participant reads that transaction only through ``verify_card_authority_v2``
 over a response its Card binding's authority signed for a fresh echo. Both
 classes here give ``HubCardParticipant`` exactly the ports it already uses:
@@ -206,7 +206,7 @@ class AuthorityCardIntentSource(_AuthorityReads):
         if projection.get("binding_kind") == "connection-hub.card-group":
             return await self._load_group(transaction_id, verified)
         if projection.get("binding_kind") == "connection-hub.card-read-collection":
-            # W502 lane D: the VERIFIED bounded reference; staging resolves the Hub's own sealed collection.
+            # The VERIFIED bounded reference; staging resolves the Hub's own sealed collection.
             intent = CardReadSetIntent(
                 transaction_id=transaction_id, intent_digest=verified.intent.digest, reads=(),
                 catalog=value["catalog"], actor_subject=projection["actor_subject"],
@@ -215,7 +215,7 @@ class AuthorityCardIntentSource(_AuthorityReads):
             await self._local.record(intent)
             return intent
         if projection.get("binding_kind") == "connection-hub.card-read-set":
-            # W578: a read set holds the VERIFIED reads and catalog; staging checks each one's revision.
+            # A read set holds the VERIFIED reads and catalog; staging checks each one's revision.
             intent = CardReadSetIntent(
                 transaction_id=transaction_id, intent_digest=verified.intent.digest,
                 reads=tuple(dict(read) for read in value["reads"]), catalog=value["catalog"],
@@ -225,7 +225,7 @@ class AuthorityCardIntentSource(_AuthorityReads):
             return intent
         subject_hash = projection["target_scope"]
         if type(subject_hash) is not str or not _HEX64.fullmatch(subject_hash):
-            # The Hub's storage scope, sha256(grantor_subject) hex (EMain C1); never a raw subject.
+            # The Hub's storage scope, sha256(grantor_subject) hex; never a raw subject.
             raise DecisionRefused("card_intent_not_bound")
         current = await self._store.read_current_authority(subject_hash=subject_hash, access_id=value["access_id"])
         if current is None or current[1].card_revision != value["original_revision"]:
@@ -235,7 +235,7 @@ class AuthorityCardIntentSource(_AuthorityReads):
         except (KeyError, TypeError, ValueError):
             raise DecisionRefused("card_intent_invalid") from None
         # The read reservations come from the VERIFIED projection, exactly as the
-        # participant re-derives them in _bound_intent (EMain #603).
+        # participant re-derives them in _bound_intent.
         reads = tuple(reads_from_dependencies(projection["dependency_revisions"]))
         intent = CardIntent(transaction_id=transaction_id, intent_digest=verified.intent.digest,
                             subject_hash=subject_hash, original=current[1], candidate=candidate,
@@ -257,7 +257,7 @@ class AuthorityCardIntentSource(_AuthorityReads):
 
     async def _load_group(self, transaction_id: str, verified: Any, *, candidate_value=None, links=None,
                           owner: str = "") -> CardGroupIntent:
-        """W578: the group intent from the VERIFIED group candidate; each original is the Hub's own Card.
+        """The group intent from the VERIFIED group candidate; each original is the Hub's own Card.
 
         A present member's current Card must be exactly at its base revision;
         an absent member's id must still have no current Card (staging also
@@ -291,7 +291,7 @@ class AuthorityCardIntentSource(_AuthorityReads):
             transaction_id=transaction_id, intent_digest=verified.intent.digest, members=tuple(members),
             effects=tuple(dict(effect) for effect in value["effects"]),
             actor_subject=projection["actor_subject"], actor_kind=projection["actor_kind"],
-            # W502 lane D: a group by reference holds its dependencies in the Hub's own sealed collection.
+            # A group by reference holds its dependencies in the Hub's own sealed collection.
             reads=() if collection is not None else tuple(reads_from_dependencies(projection["dependency_revisions"])),
             authority=self._authority_id, scope=intent_scope(verified.intent, self._scope_field),
             catalog=collection["catalog"] if collection is not None

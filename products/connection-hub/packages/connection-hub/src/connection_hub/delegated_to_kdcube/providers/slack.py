@@ -21,6 +21,9 @@ class SlackUserTokenAdapter(DelegatedToKdcubeAdapter):
     kind = "oauth2"
     authorize_url = "https://slack.com/oauth/v2/authorize"
     token_url = "https://slack.com/api/oauth.v2.access"
+    # Only the person ends it, there: without token rotation ``auth.revoke`` usually ends the person's whole authorization
+    # of the app, also one that has just replaced this one.
+    access_settings_url = "https://slack.com/apps/manage"
 
     def authorize_scope_param(self) -> str:
         return "user_scope"

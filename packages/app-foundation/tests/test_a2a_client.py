@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gzip
 import json
 from typing import Any, Callable
 
@@ -208,6 +209,20 @@ async def test_redirects_are_refused_and_not_followed() -> None:
         await client.send_message(card, headers={"Authorization": SECRET}, text="hi")
     assert refused.value.code == "remote_response_invalid"
     assert [str(request.url) for request in server.requests] == [CARD_URL, RPC_URL]
+
+
+@pytest.mark.asyncio
+async def test_a_packed_answer_is_not_asked_for_and_not_taken() -> None:
+    asked = []
+
+    def packed(request: httpx2.Request) -> httpx2.Response:
+        asked.append(request.headers["accept-encoding"])
+        return httpx2.Response(200, headers={"content-encoding": "gzip"}, content=gzip.compress(b"{}"))
+
+    client = _client(packed)
+    with pytest.raises(A2AClientError) as refused:
+        await client.fetch_card(CARD_URL)
+    assert (refused.value.code, asked) == ("remote_response_invalid", ["identity"])
 
 
 @pytest.mark.asyncio

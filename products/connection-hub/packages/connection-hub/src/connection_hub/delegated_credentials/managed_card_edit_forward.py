@@ -41,7 +41,7 @@ OPERATION = "project_card_edit"
 SCHEMA = "managed-card-edit.v1"
 OUTCOME_SCHEMA = "managed-card-edit-outcome.v1"
 TARGET_KINDS = frozenset({"person_control", "person_my", "agent_card", "invitation_control", "project_control"})
-# W728: an admin removing a person travels as its own kind, never as a selection edit.
+# An admin removing a person travels as its own kind, never as a selection edit.
 REMOVAL_KIND = "person_removal"
 SELECTION_FIELDS = ("resource_grants", "resource_operations", "named_service_operations", "account_scope", "properties")
 COMPOSITION_MODES = frozenset({"and", "or"})
@@ -49,7 +49,7 @@ LABEL_MAX = 200
 
 
 def valid_label(value: Any) -> bool:
-    """W735: a Card's display name as an edit sets it: exact, trimmed, printable, at most LABEL_MAX characters."""
+    """A Card's display name as an edit sets it: exact, trimmed, printable, at most LABEL_MAX characters."""
     return type(value) is str and 0 < len(value) <= LABEL_MAX and value == value.strip() and value.isprintable()
 
 BundleCall = Callable[..., Awaitable[Any]]
@@ -68,7 +68,7 @@ class ManagedCardEditError(ValueError):
 
 
 def _accepted_part(value: Any) -> dict[str, list[str]]:
-    """W723: the person's "Accept update" decisions, ``{resource: [operation, ...]}``, canonical; {} for none."""
+    """The person's "Accept update" decisions, ``{resource: [operation, ...]}``, canonical; {} for none."""
     if value is None:
         return {}
     if not isinstance(value, Mapping):
@@ -118,18 +118,18 @@ def managed_card_edit_body(*, actor_subject: str, project_ref: str, request_id: 
                            a2a_family: str | None = None) -> dict:
     """The exact unsigned request; nothing in it comes from the browser except the edit itself.
 
-    W723: ``accepted_operations`` travels only when the person ticked "Accept update", so every body
+    ``accepted_operations`` travels only when the person ticked "Accept update", so every body
     without it is byte-identical to before. An acceptance alone is a real edit: ``selection`` may then
-    be empty. W724: ``person_my`` is the person's own My Card (``principal_key`` is their own ``user:``).
-    W742: ``composition_mode`` (the project access rule, ``and``/``or``) travels only on a project Control
+    be empty. ``person_my`` is the person's own My Card (``principal_key`` is their own ``user:``).
+    ``composition_mode`` (the project access rule, ``and``/``or``) travels only on a project Control
     (P) edit that changes it, as an exact, signed field; a rule change alone is a real edit.
-    W735: ``label`` (the Card's display name, not authority) travels only when it changes, as an exact,
+    ``label`` (the Card's display name, not authority) travels only when it changes, as an exact,
     signed field; a rename alone is a real edit.
-    W918: ``external_mcp_family`` (the project's External MCP switch, ``on``/``off``) travels only on a
+    ``external_mcp_family`` (the project's External MCP switch, ``on``/``off``) travels only on a
     project Control (P) edit that changes it, exactly like the access rule. The forward adds
-    ``grantor_proof`` (W918 H1, the Hub-signed proof of the owner's own authority) to the owner's own
+    ``grantor_proof`` (the Hub-signed proof of the owner's own authority) to the owner's own
     agent-Card body over exactly this ``selection``; the host relays it unchanged and cannot make one.
-    W937: ``a2a_family`` (the project's A2A switch) travels the same way, on its own.
+    ``a2a_family`` (the project's A2A switch) travels the same way, on its own.
     """
     for value in (actor_subject, project_ref, request_id, principal_key):
         if type(value) is not str or not 0 < len(value) <= 256 or value != value.strip() or not value.isprintable():
@@ -146,7 +146,7 @@ def managed_card_edit_body(*, actor_subject: str, project_ref: str, request_id: 
     if label is not None and (not valid_label(label) or kind not in TARGET_KINDS):
         raise ManagedCardEditError("managed_card_edit_request_invalid", 400)
     if kind == "person_removal":
-        # W728: an admin's removal of ANOTHER person from the project, made by the host's own removal flow
+        # An admin's removal of ANOTHER person from the project, made by the host's own removal flow
         # (membership ended, the person's Control and My Card revoked, one decision). No selection, no
         # acceptance; the fence is the person's Control revision the Hub read.
         if (not principal_key.startswith("user:") or principal_key == "user:" + actor_subject
@@ -193,7 +193,7 @@ def managed_card_edit_body(*, actor_subject: str, project_ref: str, request_id: 
     if label is not None:
         extra["label"] = label
     if expected_catalog_version is not None:
-        # W756: every whole Save's rendered catalog pin, independent of Accept update.
+        # Every whole Save's rendered catalog pin, independent of Accept update.
         if (type(expected_catalog_version) is not str or not 0 < len(expected_catalog_version) <= 256
                 or expected_catalog_version != expected_catalog_version.strip()):
             raise ManagedCardEditError("managed_card_edit_request_invalid", 400)
@@ -246,7 +246,7 @@ def managed_card_location(kind: str, *, project_ref: str, ref: str) -> tuple[str
 
 
 def managed_my_card_owner(authority: Any) -> tuple[str, str] | None:
-    """W724: ``(project_ref, person_subject)`` when ``authority`` is a person's project My Card, else None.
+    """``(project_ref, person_subject)`` when ``authority`` is a person's project My Card, else None.
 
     The project-domain identity stays here, outside the generic Card core.
     """
@@ -278,10 +278,10 @@ def _outcome(answer: Any, body: Mapping[str, Any]) -> dict[str, Any]:
         code = error.get("code") if isinstance(error, Mapping) else error
         message = error.get("message") if isinstance(error, Mapping) else answer.get("message")
         status = answer.get("status")
-        # Live 2026-10-09 22:13Z: a refused Control save showed only "The project did not save this Card change."
+        # A refused Control save once showed only "The project did not save this Card change."
         # and neither side logged why. One value-free line: the target kind and the project's fixed code. A code
         # is logged only from the structured ``error.code`` field (the fixed-code contract); a flat error string
-        # is free text whatever its spelling, so it is never logged (CodeApp return on #720).
+        # is free text whatever its spelling, so it is never logged.
         structured = error.get("code") if isinstance(error, Mapping) else None
         _LOG.warning("managed card edit refused by the project: kind=%s code=%s status=%s",
                      (body.get("target") or {}).get("kind", "-"),
@@ -329,7 +329,7 @@ class PeerManagedCardEdit:
         proof = sign_managed_card_edit(body, bundle_id=self._bundle_id, signer_id=self._signer_id,
                                        secret=self._secret, clock=self._clock)
         try:
-            # Live 2026-10-09 23:01Z: the platform adds the signed-in session's user_id/fingerprint to an
+            # The platform adds the signed-in session's user_id/fingerprint to an
             # operation's arguments unless they are given; the project's exact signed body then carried an extra
             # field and was refused as invalid. As the project's own Hub calls do, the body travels whole under
             # "data" and the identity hints are given as None: the person is the signed actor_subject.
@@ -351,9 +351,9 @@ __all__ = ["OPERATION", "OUTCOME_SCHEMA", "PROTOCOL", "SCHEMA", "ManagedCardEdit
            "managed_card_edit_body", "managed_card_location", "sign_managed_card_edit"]
 
 
-# W729: no project route ends one managed Card on its own (card-transactions.md, "Editing a managed Card from the
+# No project route ends one managed Card on its own (card-transactions.md, "Editing a managed Card from the
 # Hub": a managed edit carries a selection, never a state change). Each kind ends through the project action that
-# owns it (Problem Board cards.md and flows.md), so the Hub's W578 refusal names that action for the screen.
+# owns it (the project host's documents), so the Hub's refusal names that action for the screen.
 MANAGED_REVOKE_REASONS = {
     "person_my": ("managed_card_revoke_requires_project_removal",
                   "A person's My Card ends only when the person is removed from the project, which ends their "
@@ -395,7 +395,7 @@ def managed_revoke_kind(record: Any, *, authority_from_record: Callable[[Any], A
         return "person_my"
     if str(getattr(record, "source", "") or "").strip() == agent_source:
         return "agent"
-    # W1055: a pb worker's Card comes from the OAuth device flow (source "oauth"). An agent or automation Card
+    # A worker's Card comes from the OAuth device flow (source "oauth"). An agent or automation Card
     # bound under a project Control is an agent Card whatever its source (the kinds agent attach accepts).
     from .cards.identity import CARD_KIND_AGENT, CARD_KIND_AUTOMATION
 
@@ -410,6 +410,6 @@ def managed_revoke_kind(record: Any, *, authority_from_record: Callable[[Any], A
 
 def managed_revoke_reason(record: Any, *, authority_from_record: Callable[[Any], Any],
                           agent_source: str) -> tuple[str, str]:
-    """``(reason, message)`` for a refused revoke of a managed Card (W729)."""
+    """``(reason, message)`` for a refused revoke of a managed Card."""
     return MANAGED_REVOKE_REASONS[managed_revoke_kind(record, authority_from_record=authority_from_record,
                                                       agent_source=agent_source)]

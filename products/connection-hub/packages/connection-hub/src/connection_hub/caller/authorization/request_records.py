@@ -1,4 +1,4 @@
-"""One redacted record per OAuth HTTP request, joinable to its lock spans and the proxy (W461).
+"""One redacted record per OAuth HTTP request, joinable to its lock spans and the proxy.
 
 On 2026-10-02 relay token refreshes took 5 to 11 s while the proxy answered
 the token POST in 0.5 to 1.8 s, and nothing could say where the rest went:
@@ -15,7 +15,7 @@ outcome and the client-side elapsed time. A token operation's correlation is
 set where it starts (``access_token``, ``refresh_access_token``) and is
 inherited by every request and span awaited inside it.
 
-W464: the client-side time is split into phases from the HTTP library's own
+The client-side time is split into phases from the HTTP library's own
 trace events, so a slow request says where its time went: ``queue_ms`` from
 the start until the first network step (building the request, waiting for a
 pooled connection, the event loop starting the work late), ``connect_ms``
@@ -24,7 +24,7 @@ headers) and ``read_ms`` (the body). A request on a reused connection has no
 connect or TLS phase, and ``failed_at`` names the phase a failure or a
 cancellation interrupted. On 2026-10-02 joins with the proxy left about
 1.5 s per metadata request outside the server on the development host and
-about 0.3 s per token request on spark1, and no record could say which phase
+about 0.3 s per token request on another, and no record could say which phase
 held it.
 
 It never records a token, a credential, a header, a body, a query string, a
@@ -50,7 +50,7 @@ logger = logging.getLogger("connection_hub.oauth.requests")
 
 SLOW_SECONDS = 1.0
 
-# The custody calls of the token operation in progress (W464): [calls, slow or
+# The custody calls of the token operation in progress: [calls, slow or
 # failed calls], a list so a copied context (the custody thread) counts into it.
 _CUSTODY_CALLS: contextvars.ContextVar[list[int] | None] = contextvars.ContextVar(
     "connection_hub_oauth_custody_calls", default=None
@@ -74,7 +74,7 @@ def correlate(profile_name: str) -> Iterator[str]:
     finally:
         # The operation's exact custody call count, logged once: the per-call
         # records at the default level show only slow ones, so their last
-        # seq would undercount (W464 review).
+        # seq would undercount.
         try:
             if calls[0]:
                 lock_spans.record_custody_total(calls=calls[0], notable=calls[1])

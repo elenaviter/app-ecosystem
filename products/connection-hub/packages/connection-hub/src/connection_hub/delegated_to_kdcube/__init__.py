@@ -72,6 +72,7 @@ for name in (
     "RedisOAuthStateStore",
     "consume_oauth_state",
     "create_oauth_state",
+    "is_opaque_state",
     "peek_state_payload",
     "sign_state",
     "state_digest",

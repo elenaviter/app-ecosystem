@@ -91,7 +91,7 @@ class VerifiedIdentity:
     subject: str
     email: str = ""
     # The provider's verdict on ``email``: True, False, or None when the
-    # provider did not say. None is unknown, never "not verified" (W260).
+    # provider did not say. None is unknown, never "not verified".
     email_verified: bool | None = None
     name: str = ""
     claims: Mapping[str, Any] = field(default_factory=dict)

@@ -23,11 +23,11 @@ interface NamedServiceOperationRow {
   label: string;
   description: string;
   grants: string[];
-  /** The group the service declares (W260); '' when none. */
+  /** The group the service declares; '' when none. */
   group: string;
-  /** W739: shown on a person's Card that does not decide it; disabled, never toggled. */
+  /** Shown on a person's Card that does not decide it; disabled, never toggled. */
   managed: boolean;
-  /** W748: for a managed row, whether it is in effect for the person; undefined = show what the Card holds. */
+  /** For a managed row, whether it is in effect for the person; undefined = show what the Card holds. */
   inEffect?: boolean;
 }
 
@@ -54,7 +54,7 @@ interface DelegatedResourceCatalogProps {
     mode: ControlCompositionMode;
     controlOperations: Record<string, string[]>;
   };
-  /** W739: per namespace, the managed operations the Card holds (drawn ticked); '*' when it holds every one. */
+  /** Per namespace, the managed operations the Card holds (drawn ticked); '*' when it holds every one. */
   heldManagedOperations?: Record<string, string[]> | '*';
   /** On a descriptor Control, the services whose descriptor allows every action. */
   openActions?: { namespaces: string[]; overridden: boolean } | null;
@@ -349,7 +349,7 @@ export function DelegatedResourceCatalog({
         ) : null}
         {namespaces.map((namespace) => {
           const shownRows = operationRows(namespace);
-          // W739: managed rows are drawn, never toggled, counted or sent.
+          // Managed rows are drawn, never toggled, counted or sent.
           const rows = shownRows.filter((row) => !row.managed);
           const selected = new Set(selectedOperations[namespace.namespace] || []);
           const includedRows = rows.filter((row) => selected.has(row.operation));

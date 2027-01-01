@@ -1,4 +1,4 @@
-// W1347: Anonymize on a mounted React panel in Chromium: stand-ins on, the real screen back at once on off (no
+// Anonymize on a mounted React panel in Chromium: stand-ins on, the real screen back at once on off (no
 // re-render), React's later updates still land and are scrubbed, a field goes read-only and its state stays real,
 // a value that never came from an operation answer is hidden, and the switch reaches another tab through storage.
 import assert from 'node:assert/strict'
@@ -18,7 +18,7 @@ async function screen(page) {
   })
 }
 
-test('W1347: on, off, re-render, read-only fields, every entry point, and the switch shared through storage', async (t) => {
+test('on, off, re-render, read-only fields, every entry point, and the switch shared through storage', async (t) => {
   const browser = await launchBrowser()
   if (!browser) { t.skip('no Chromium'); return }
   const server = await startFixtureServer()
@@ -53,7 +53,7 @@ test('W1347: on, off, re-render, read-only fields, every entry point, and the sw
     assert.doesNotMatch(rerendered.text, /other\.person@corp\.io|octo-dev/)
     assert.match(rerendered.text, /person-[0-9a-f]{6}@example\.com/)
 
-    // The review's probe (10 Dec): a state change that renders identical props makes React write the
+    // The review's probe: a state change that renders identical props makes React write the
     // controlled field's real value back as a property (no mutation record). It must never be painted: read it in a frame
     // callback (before paint) and at 0 and 500 ms.
     const seen = await page.evaluate(async () => {

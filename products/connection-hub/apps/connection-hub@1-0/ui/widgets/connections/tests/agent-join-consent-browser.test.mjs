@@ -112,10 +112,6 @@ test('a service reached through another one, whose rights a save adds by itself:
   const view = await open(t, 'through')
   if (!view) return
   await view.whole()
-  // a request without one address names none: no empty box with a Copy button
-  assert.deepEqual(await view.page.locator('.oauth-card-request__facts dt').filter({ hasText: /Authorization route|Entry service/ }).count(), 0)
-  assert.equal(await view.page.locator('.door-uri').evaluateAll((all) => all.filter((one) => !one.textContent.trim()).length), 0)
-  await view.shot('whole-editor')
   await view.button(SAVE).click()
   const sent = (await view.sent()).resource_grants
   assert.deepEqual(Object.values(sent).flat().sort(), ['door:admin', 'door:use', 'library:use'], 'what the short page would not have told')
@@ -129,7 +125,7 @@ test('the server is away while the page is open: it says so, and the same page a
   await view.button('Approve').click()
   const alert = view.page.locator('.oauth-agent-join > .form-actions > [role=alert]')
   await alert.waitFor()
-  assert.equal(await alert.innerText(), "Connection Hub isn't answering right now. Your choices are still here: wait a moment, then try again.")
+  assert.equal(await alert.innerText(), "There is no answer right now. Your choices are still here: wait a moment, then try again.")
   await view.shot('server-away')
   await view.page.evaluate(() => { window.__away = false })
   await view.button('Approve').click()

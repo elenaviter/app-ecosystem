@@ -144,7 +144,7 @@ def test_audit_records_actor_time_request_and_exact_revision_diff() -> None:
     assert evidence["request_id"] == "request-123"
     assert evidence["before_revision"] == 1
     assert evidence["after_revision"] == 2
-    # W661: the audit names the changed field only; its values live once, in the Card versions.
+    # The audit names the changed field only; its values live once, in the Card versions.
     assert evidence["changed_fields"] == ["resource_operations"]
     assert "changes" not in evidence
     assert PROJECT_PERSON_CONTROL_AUDIT_PROVENANCE not in before.provenance
@@ -174,7 +174,7 @@ def test_audit_refuses_an_event_without_an_authority_change() -> None:
 
 
 def test_an_accept_only_save_is_an_audited_change() -> None:
-    # W587 follow-up (EMain 15:13): accepting a reviewed catalog change alone changes
+    # Accepting a reviewed catalog change alone changes
     # catalog_version and resource_acceptance; it was refused as "nothing changed".
     from connection_hub.delegated_credentials.catalog.descriptors import ResourceAcceptance
     from connection_hub.delegated_credentials.controls.project_invitation import project_invitation_control_diff

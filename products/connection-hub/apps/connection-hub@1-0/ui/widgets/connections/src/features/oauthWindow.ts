@@ -1,5 +1,5 @@
 /**
- * The provider's sign-in tab, opened inside the click (W435, operator 2026-10-05).
+ * The provider's sign-in tab, opened inside the click.
  *
  * Every Connect first asks Connection Hub to start the sign-in (a CSRF token,
  * then the start call) and only then knows the provider's address. Safari
@@ -28,7 +28,7 @@ export function openPendingAuthorizationWindow(): PendingAuthorizationWindow {
       }
       // The blank tab was blocked or closed: one direct attempt. It is opened
       // without the noopener feature because a noopener open returns null
-      // even when the tab opened, which read as "blocked" (W435 review); the
+      // even when the tab opened, which read as "blocked"; the
       // handle's opener is cut at once instead, before the provider page loads.
       const direct = window.open(url, '_blank');
       if (!direct) return false;

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
-"""W756: one link-only base reservation per Card, through the existing marker store.
+"""One link-only base reservation per Card, through the existing marker store.
 
 STAGE owns it before answering. File mode uses the durable marker write; P uses
 the same guarded row/CAS authority and row-era hint rules as transaction markers.

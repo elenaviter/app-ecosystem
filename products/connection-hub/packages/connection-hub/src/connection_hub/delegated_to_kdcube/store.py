@@ -29,16 +29,24 @@ from connection_hub.delegated_to_kdcube.models import (
 LOGGER = logging.getLogger("kdcube.connections.delegated_to_kdcube")
 
 ACCOUNT_INDEX_KEY = "delegated_to_kdcube.account_index"
+ACCOUNT_INDEX_LOCK = "account-index"  # never an account id: those are "<provider>_<digest>"
 ACCOUNT_KEY_PREFIX = "delegated_to_kdcube.accounts"
 CREDENTIAL_KEY_PREFIX = "delegated_to_kdcube.credentials"
-# W578: the pinned outcome of one disconnect's account deletion, by its effect identity.
+# The pinned outcome of one disconnect's account deletion, by its effect identity.
 ACCOUNT_DELETE_PIN_PREFIX = "delegated_to_kdcube.account_delete."
-# W578: a staged disconnect's hold on one account incarnation, until its decision.
+# A staged disconnect's hold on one account incarnation, until its decision.
 ACCOUNT_DELETE_HOLD_PREFIX = "delegated_to_kdcube.account_delete_hold."
 
 
 class AccountLockUnavailable(RuntimeError):
     """An incarnation operation was asked of a store composed without the shared account lock."""
+
+
+class AccountStorageUnavailable(AccountLockUnavailable):
+    """A stored record could not be read before a write; nothing was written, and the call may be repeated.
+
+    Whoever answers a lock that is unavailable with "try again" answers this one the same way.
+    """
 
 
 class AccountDisconnectPending(RuntimeError):
@@ -125,13 +133,13 @@ class DelegatedToKdcubeStore:
             raise ValueError("user_id is required for delegated to KDCube storage")
         self.bundle_id = as_str(bundle_id) or CONNECTION_HUB_BUNDLE_ID
         self._backend = backend
-        # W578: account_lock(user_id, account_id) -> async context manager, the
+        # Account_lock(user_id, account_id) -> async context manager, the
         # composition's shared mutation lock for one account record. Every
         # account write takes it; the incarnation operations refuse without it.
         self._account_lock = account_lock
 
     def bind_account_lock(self, account_lock: Any) -> None:
-        """W578: bind the composition's shared account lock to a store built without it."""
+        """Bind the composition's shared account lock to a store built without it."""
         self._account_lock = account_lock
 
     def _account_section(self, account_id: str):
@@ -149,6 +157,24 @@ class DelegatedToKdcubeStore:
             default=default,
         )
 
+    async def _prop_for_write(self, key: str, default: Any = None) -> Any:
+        """A read that a write depends on: a failed read raises and never looks like "nothing stored".
+
+        A backend without ``get_user_prop_strict`` answers with its ordinary read.
+        """
+        read = getattr(self._backend, "get_user_prop_strict", None)
+        if not callable(read):
+            return await self._prop(key, default)
+        try:
+            return await read(key, user_id=self.user_id, bundle_id=self.bundle_id, default=default)
+        except Exception as exc:
+            LOGGER.warning("[delegated.store] a record could not be read before a write: %s", type(exc).__name__)
+            raise AccountStorageUnavailable("account_storage_unavailable") from None
+
+    def _index_section(self):
+        """The one lock of this user's account list. Taken last, inside an account's own section, never around one."""
+        return self._account_section(ACCOUNT_INDEX_LOCK)
+
     async def _set_prop(self, key: str, value: Any) -> None:
         await self._backend.set_user_prop(
             key,
@@ -164,8 +190,9 @@ class DelegatedToKdcubeStore:
             bundle_id=self.bundle_id,
         )
 
-    async def _index(self) -> list[str]:
-        raw = _as_prop_list(await self._prop(ACCOUNT_INDEX_KEY, default=[]))
+    async def _index(self, *, for_write: bool = False) -> list[str]:
+        read = self._prop_for_write if for_write else self._prop
+        raw = _as_prop_list(await read(ACCOUNT_INDEX_KEY, default=[]))
         out: list[str] = []
         seen: set[str] = set()
         for item in raw:
@@ -228,8 +255,9 @@ class DelegatedToKdcubeStore:
         )
         return sorted_accounts
 
-    async def get_account(self, account_id: str) -> ConnectedAccount | None:
-        raw = _as_prop_dict(await self._prop(self.account_prop_key(account_id), default=None))
+    async def get_account(self, account_id: str, *, for_write: bool = False) -> ConnectedAccount | None:
+        read = self._prop_for_write if for_write else self._prop
+        raw = _as_prop_dict(await read(self.account_prop_key(account_id), default=None))
         if not raw:
             LOGGER.info(
                 "[delegated.store] get account user=%s account=%s found=False",
@@ -258,9 +286,9 @@ class DelegatedToKdcubeStore:
             workspace=account.workspace,
         )
         async with self._account_section(account_id):
-            hold = await self._prop(self.account_delete_hold_key(account_id))
+            hold = await self._prop_for_write(self.account_delete_hold_key(account_id))
             if isinstance(hold, dict) and hold.get("incarnation"):
-                # W578 (claude-main, #644 P1): a reconnect would keep the held
+                # A reconnect would keep the held
                 # incarnation and be deleted by the staged disconnect's effect.
                 raise AccountDisconnectPending()
             return await self._upsert_account(account)
@@ -273,7 +301,7 @@ class DelegatedToKdcubeStore:
             workspace=account.workspace,
         )
         now = utc_now()
-        # W578 (claude-main, #644): every upsert is a connection established by
+        # Every upsert is a connection established by
         # fresh consent, so it is a NEW incarnation, a reconnect included. A
         # disconnect planned against the previous one then refuses at STAGE
         # (account_incarnation_moved) instead of deleting this connection. A
@@ -295,8 +323,10 @@ class DelegatedToKdcubeStore:
             metadata=dict(account.metadata or {}),
             incarnation=incarnation,
         )
-        await self._set_prop(self.account_prop_key(account_id), stored.to_dict())
-        await self._write_index([*await self._index(), account_id])
+        async with self._index_section():
+            index = await self._index(for_write=True)  # read first: a failed read leaves everything as it was
+            await self._set_prop(self.account_prop_key(account_id), stored.to_dict())
+            await self._write_index([*index, account_id])
         LOGGER.info(
             "[delegated.store] upsert account user=%s account=%s provider=%s connector=%s claims=%s credential=%s status=%s",
             self.user_id,
@@ -314,11 +344,13 @@ class DelegatedToKdcubeStore:
             return await self._disconnect_account(account_id, delete_credential=delete_credential)
 
     async def _disconnect_account(self, account_id: str, *, delete_credential: bool = True) -> bool:
-        existing = await self.get_account(account_id)
+        existing = await self.get_account(account_id, for_write=True)
         if existing is None:
             return False
-        await self._delete_prop(self.account_prop_key(account_id))
-        await self._write_index([item for item in await self._index() if item != existing.account_id])
+        async with self._index_section():
+            index = await self._index(for_write=True)
+            await self._delete_prop(self.account_prop_key(account_id))
+            await self._write_index([item for item in index if item != existing.account_id])
         if delete_credential and existing.credential_id:
             await self.delete_credential(existing.credential_id)
         return True
@@ -328,20 +360,20 @@ class DelegatedToKdcubeStore:
             raise AccountLockUnavailable("account_lock_unavailable")
 
     async def ensure_incarnation(self, account_id: str) -> str:
-        """W578: the stored account's incarnation, minting one for a legacy record that has none ("" if absent).
+        """The stored account's incarnation, minting one for a legacy record that has none ("" if absent).
 
         Under the account lock: minted once at a stored record without one,
         persisted and reread, so the identity a disconnect binds is the stored one.
         """
         self._require_account_lock()
         async with self._account_section(account_id):
-            existing = await self.get_account(account_id)
+            existing = await self.get_account(account_id, for_write=True)
             if existing is None:
                 return ""
             if not existing.incarnation:
                 await self._set_prop(self.account_prop_key(account_id),
                                      {**existing.to_dict(), "incarnation": secrets.token_hex(16)})
-            reread = await self.get_account(account_id)
+            reread = await self.get_account(account_id, for_write=True)
             return reread.incarnation if reread is not None else ""
 
     def account_delete_pin_key(self, pin: str) -> str:
@@ -351,7 +383,7 @@ class DelegatedToKdcubeStore:
         return f"{ACCOUNT_DELETE_HOLD_PREFIX}{as_str(account_id)}"
 
     async def hold_incarnation_for_delete(self, account_id: str, incarnation: str, *, pin: str) -> None:
-        """W578: a staged disconnect holds exactly this incarnation until its decision (the effect's STAGE).
+        """A staged disconnect holds exactly this incarnation until its decision (the effect's STAGE).
 
         Refuses (``AccountDisconnectPending``) when the stored account is not
         that incarnation, so a disconnect never stages against a connection it
@@ -361,28 +393,25 @@ class DelegatedToKdcubeStore:
         self._require_account_lock()
         async with self._account_section(account_id):
             key = self.account_delete_hold_key(account_id)
-            hold = await self._prop(key)
+            hold = await self._prop_for_write(key)
             if isinstance(hold, dict) and hold.get("incarnation"):
                 if hold.get("pin") == pin and hold.get("incarnation") == incarnation:
                     return  # a replay of this stage
                 raise AccountDisconnectPending("account_disconnect_held")
-            existing = await self.get_account(account_id)
+            existing = await self.get_account(account_id, for_write=True)
             if existing is None or existing.incarnation != incarnation:
                 raise AccountDisconnectPending("account_incarnation_moved")
             await self._set_prop(key, {"incarnation": incarnation, "pin": as_str(pin)})
 
     async def release_incarnation_hold(self, account_id: str, *, pin: str) -> None:
-        """W578: an ABORT releases only this disconnect's hold."""
+        """An ABORT releases only this disconnect's hold."""
         self._require_account_lock()
         async with self._account_section(account_id):
-            key = self.account_delete_hold_key(account_id)
-            hold = await self._prop(key)
-            if isinstance(hold, dict) and hold.get("pin") == pin:
-                await self._delete_prop(key)
+            await self._drop_own_hold(account_id, pin)
 
     async def disconnect_incarnation(self, account_id: str, incarnation: str, *, pin: str,
                                      delete_credential: bool = True) -> str:
-        """W578: disconnect exactly this incarnation of the account; never a later reconnection.
+        """Disconnect exactly this incarnation of the account; never a later reconnection.
 
         ``pin`` is the decision's effect identity. Under the account lock the
         first completed outcome is pinned and every replay returns it, without
@@ -397,11 +426,12 @@ class DelegatedToKdcubeStore:
             raise ValueError("account delete pin and incarnation are required")
         key = self.account_delete_pin_key(pin)
         async with self._account_section(account_id):
-            pinned = await self._prop(key)
+            pinned = await self._prop_for_write(key)
             if isinstance(pinned, dict) and pinned.get("state") in ("disconnected", "account_absent",
                                                                       "account_reconnected"):
+                await self._drop_own_hold(account_id, pin)  # one left by a first pass that ended after the outcome
                 return pinned["state"]
-            existing = await self.get_account(account_id)
+            existing = await self.get_account(account_id, for_write=True)
             resuming = isinstance(pinned, dict) and pinned.get("state") == "deleting"
             if existing is not None and existing.incarnation == incarnation:
                 await self._set_prop(key, {"state": "deleting", "account_id": account_id,
@@ -414,7 +444,9 @@ class DelegatedToKdcubeStore:
                     # not yet): finish exactly that cleanup. A reconnection would be
                     # a stored record of another incarnation, which owns the same
                     # deterministic credential id, so nothing is touched then.
-                    await self._write_index([item for item in await self._index() if item != account_id])
+                    async with self._index_section():
+                        index = await self._index(for_write=True)
+                        await self._write_index([item for item in index if item != account_id])
                     credential_id = as_str(pinned.get("credential_id"))
                     if delete_credential and credential_id:
                         await self.delete_credential(credential_id)
@@ -422,11 +454,14 @@ class DelegatedToKdcubeStore:
             else:
                 outcome = "account_absent" if existing is None else "account_reconnected"
             await self._set_prop(key, {"state": outcome, "account_id": account_id, "incarnation": incarnation})
-            hold_key = self.account_delete_hold_key(account_id)
-            hold = await self._prop(hold_key)
-            if isinstance(hold, dict) and hold.get("pin") == pin:
-                await self._delete_prop(hold_key)  # decided and applied: a reconnect may proceed
+            await self._drop_own_hold(account_id, pin)  # decided and applied: a reconnect may proceed
             return outcome
+
+    async def _drop_own_hold(self, account_id: str, pin: str) -> None:
+        key = self.account_delete_hold_key(account_id)
+        hold = await self._prop_for_write(key)
+        if isinstance(hold, dict) and hold.get("pin") == pin:
+            await self._delete_prop(key)
 
     async def set_account_status(
         self,
@@ -481,7 +516,7 @@ class DelegatedToKdcubeStore:
             metadata=metadata,
             incarnation=existing.incarnation,
         )
-        # W578 (claude-main, S3b P1): a status write never recreates a record.
+        # A status write never recreates a record.
         # It writes only while the same incarnation is still stored, so a
         # writer that read before a disconnect deleted the account cannot put
         # it back (the shared account lock closes the remaining gap).
@@ -522,7 +557,7 @@ class DelegatedToKdcubeStore:
 
     async def set_account_credential(self, account_id: str, credential_id: str,
                                      credential: dict[str, Any], *, incarnation: str = "") -> bool:
-        """W578: write a refreshed credential only while the connection it was refreshed for is stored.
+        """Write a refreshed credential only while the connection it was refreshed for is stored.
 
         Under the account lock. ``incarnation`` is the connection the refresh
         read before its token: a refresh that finishes after a disconnect
@@ -532,7 +567,7 @@ class DelegatedToKdcubeStore:
         an incarnation nothing proves which connection it is for: no write.
         """
         async with self._account_section(account_id):
-            existing = await self.get_account(account_id)
+            existing = await self.get_account(account_id, for_write=True)
             if (existing is None or not incarnation or existing.incarnation != incarnation
                     or existing.credential_id != credential_id):
                 return False
@@ -598,6 +633,7 @@ class DelegatedToKdcubeStore:
 
 __all__ = [
     "ACCOUNT_INDEX_KEY",
+    "AccountStorageUnavailable",
     "ACCOUNT_KEY_PREFIX",
     "CREDENTIAL_KEY_PREFIX",
     "DelegatedToKdcubeStore",

@@ -341,7 +341,7 @@ def test_coordinator_profile_proposes_the_whole_resource_catalog() -> None:
 
 
 def test_a_whole_card_worker_request_proposes_only_the_declaring_service() -> None:
-    """W272, 2026-09-24: a request that names no service (the whole Card)
+    """A request that names no service (the whole Card)
     proposed the worker operations under the all-resource row too. They
     belong to the service that declares the profile and nowhere else."""
 

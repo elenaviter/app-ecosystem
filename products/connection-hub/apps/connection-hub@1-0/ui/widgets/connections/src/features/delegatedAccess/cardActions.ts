@@ -1,8 +1,8 @@
 /**
  * Which actions a Card offers in the detailed view.
  *
- * A link opens a Card to read (W304 finding 21), so the Card it opened must
- * carry every action its kind has, Edit included, whatever its kind. #220
+ * A link opens a Card to read, so the Card it opened must
+ * carry every action its kind has, Edit included, whatever its kind.
  * drew Edit only for connected-app and manual Cards; Control Cards and My
  * Card then showed Revoke alone and nobody could edit them (incident,
  * 2026-09-26). Whether this viewer may edit at all is decided separately

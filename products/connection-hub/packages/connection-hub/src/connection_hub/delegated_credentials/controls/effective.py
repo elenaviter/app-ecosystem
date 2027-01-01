@@ -207,7 +207,7 @@ def bounded_family_authority(
 ) -> tuple[dict[str, tuple[str, ...]], dict[str, tuple[str, ...]]]:
     """The caller's own grants for each assigned resource, tools bounded by its family.
 
-    Shared by descriptor families and the project External MCP family (W918):
+    Shared by descriptor families and the project External MCP family:
     per-family ``max_resources``, ``allowed_tools`` (``*`` keeps the caller's
     selection) and ``max_tools_per_resource``; a limit refuses with the
     caller's reason, never truncates.
@@ -396,6 +396,11 @@ def _intersect_accounts(
     return result
 
 
+def _is_the_persons_own(control: Any, card: Any) -> bool:
+    owner = str(getattr(control, "grantor_subject", "") or "")
+    return bool(owner) and owner == str(getattr(card, "grantor_subject", "") or "")
+
+
 def _union_accounts(
     card_scope: Mapping[str, Any],
     control_scope: Mapping[str, Any],
@@ -474,7 +479,7 @@ def intersect_card_authority_selection(
             ceiling,
             resource_grants,
         )
-        # W941: a ceiling Control with the caller account policy leaves the caller's accounts as they are.
+        # A ceiling Control with the caller account policy leaves the caller's accounts as they are.
         account_scope = (
             normalize_account_scope(card.account_scope)
             if keeps_caller_accounts(ceiling.properties)
@@ -519,7 +524,7 @@ def effective_card_authority(
         raise ControlCardMismatch("control_card_issuer_mismatch")
     if not legacy_control and binding.issuer_kind and binding.issuer_kind != control.issuer_kind:
         raise ControlCardMismatch("control_card_issuer_mismatch")
-    # The Control Card is the Card grantor's own, or (W260) the one the
+    # The Control Card is the Card grantor's own, or the one the
     # binding names as its holder: a project Control Card another person
     # created, attached through the project path. Nothing else.
     holder = str(getattr(binding, "holder_subject", "") or "").strip()
@@ -635,11 +640,11 @@ def compose_card_authority_selection(
         if SERVICE_COMPOSITION_MODES_PROPERTY in card.properties:
             properties[SERVICE_COMPOSITION_MODES_PROPERTY] = copy.deepcopy(
                 card.properties[SERVICE_COMPOSITION_MODES_PROPERTY])
-    # W918: a Control's External MCP switch is that Control's own policy. It is
+    # A Control's External MCP switch is that Control's own policy. It is
     # never inherited by composition (a C keeps only its own value; a caller
     # never carries one); the hierarchy reads it from the raw validated chain.
-    # W937: the project's A2A switch (a2a_family) is the same kind of policy.
-    # W941: so is a Control's account policy; each link of a chain applies its own.
+    # The project's A2A switch (a2a_family) is the same kind of policy.
+    # So is a Control's account policy; each link of a chain applies its own.
     for switch_property in ("external_mcp_family", "a2a_family", "account_scope_policy"):
         properties.pop(switch_property, None)
         if authority_is_credentialless(card) and switch_property in card.properties:
@@ -747,12 +752,15 @@ def compose_card_authority_selection(
             **and_selection.operations, **or_selection.operations})
         named_services = merge_named_service_configs(and_services, or_services)
         if mode == CONTROL_COMPOSITION_OR:
-            account_scope = _union_accounts(card.account_scope, control.account_scope)
+            # A person's accounts are given only by that person: a Control of their own may add one, a Control
+            # that is somebody else's never does.
+            account_scope = (_union_accounts(card.account_scope, control.account_scope)
+                             if _is_the_persons_own(control, card) else normalize_account_scope(card.account_scope))
         else:
             # Descriptor control owns application capability, not the user's
             # provider-account choice. That choice remains on the caller Card
             # and is still enforced by the selected operation's live grants.
-            # W941: any Control that declares the caller account policy says the same.
+            # Any Control that declares the caller account policy says the same.
             account_scope = (
                 normalize_account_scope(card.account_scope)
                 if agent_descriptor is not None or keeps_caller_accounts(control.properties)
@@ -771,7 +779,7 @@ def compose_card_authority_selection(
         control_revision=control.card_revision,
         holder_subject=str(getattr(binding, "holder_subject", "") or ""),
     ) if binding is not None else binding
-    return dataclasses.replace(
+    joined = dataclasses.replace(
         card,
         operations=(),
         resource_grants=resource_grants,
@@ -781,10 +789,19 @@ def compose_card_authority_selection(
         account_scope=account_scope,
         control_card=effective_binding,
         properties=properties,
-        # Only a whole Card carries what was accepted; the Cards of an access check have none to compose.
+        # Only a whole Card carries all that was accepted; what decides a call is joined below, for both.
         **({"resource_acceptance": {**card.resource_acceptance, **control.resource_acceptance}}
            if mode == CONTROL_COMPOSITION_OR and isinstance(card, CardAuthority) else {}),
     )
+    own, added = card.accepted_access, control.accepted_access
+    if not own and not added:
+        return joined
+    # A tool ticked on the Card has the yes of the Card; one that only the Control adds has the Control's.
+    return joined.with_accepted_access({
+        resource: {name: source[resource][name] for name in names
+                   for source in (own if name in card.resource_operations.get(resource, ()) else added,)
+                   if name in source.get(resource, {})}
+        for resource, names in resource_operations.items()})
 
 
 __all__ = [

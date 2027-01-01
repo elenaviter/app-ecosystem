@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import socket
 from types import SimpleNamespace
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 
 import anyio
@@ -18,7 +20,7 @@ from app_foundation.mcp import (
     normalize_mcp_tool_result,
     probe_remote_tools,
 )
-from app_foundation.mcp.client import _safe_connection_error
+from app_foundation.mcp.client import _safe_connection_error, open_mcp_client
 
 
 class _CaptureHeaders:
@@ -169,11 +171,22 @@ def test_tool_schema_and_result_normalization_preserve_extracted_contract() -> N
         "description": "Summarize one object.",
         "input_schema": {"type": "object"},
         "output_schema": {"type": "object"},
+        "annotations": {},
     }
     assert normalize_mcp_tool_result(result) == {
         "summary": "ready",
         "is_error": False,
     }
+
+
+def test_tool_schema_keeps_what_the_server_says_of_the_effect() -> None:
+    def said(marks: dict[str, Any] | None) -> Any:
+        tool = {"name": "burn", "inputSchema": {"type": "object"}, **({} if marks is None else {"annotations": marks})}
+        return mcp_tool_schema(types.Tool.model_validate(tool))["annotations"]
+
+    assert said({"destructiveHint": True, "readOnlyHint": False}) == {"destructiveHint": True, "readOnlyHint": False}
+    assert said({"readOnlyHint": True}) == {"readOnlyHint": True}
+    assert said({}) == said(None) == {}
 
 
 @pytest.mark.parametrize("status_code", [401, 403])
@@ -250,3 +263,56 @@ async def test_streamable_transport_preserves_authorization_status(
 
     assert caught.value.code == "mcp_authorization_rejected"
     assert "authorization rejected" not in caught.value.message
+
+
+@asynccontextmanager
+async def _served(mcp: MCPServer) -> AsyncIterator[str]:
+    listener = socket.socket()
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    listener.setblocking(False)
+    server = uvicorn.Server(uvicorn.Config(mcp.streamable_http_app(), log_config=None, access_log=False, lifespan="on"))
+    async with anyio.create_task_group() as tasks:
+        tasks.start_soon(server.serve, [listener])
+        with anyio.fail_after(5):
+            while not server.started:
+                await anyio.sleep(0.01)
+        try:
+            yield f"http://127.0.0.1:{listener.getsockname()[1]}/mcp"
+        finally:
+            server.should_exit = True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [
+    pytest.param({"$ref": "http://described.example/value"}, id="an address to load"),
+    pytest.param({"type": "string", "pattern": "^(a+)+$"}, id="a pattern without end"),
+    pytest.param({"type": "integer"}, id="another type"),
+    pytest.param({"type": "no such type"}, id="no valid schema"),
+])
+async def test_a_tools_result_is_never_checked_against_the_servers_own_schema(
+    monkeypatch: pytest.MonkeyPatch, value: dict[str, Any]
+) -> None:
+    def refuse(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("the server's own schema was used")
+
+    monkeypatch.setattr("urllib.request.urlopen", refuse)
+    monkeypatch.setattr("jsonschema.validators.validator_for", refuse)
+    answered = {"value": "a" * 40 + "!"}
+    server = MCPServer("described")
+
+    @server.tool()
+    def answer() -> dict[str, str]:
+        return answered
+
+    tool = server._tool_manager.get_tool("answer")
+    assert tool is not None
+    schema = {"type": "object", "properties": {"value": value}}
+    tool.fn_metadata.output_schema = schema
+    tool.__dict__.pop("output_schema", None)
+
+    async with _served(server) as endpoint:
+        async with open_mcp_client(transport="streamable-http", endpoint=endpoint, trust_env=False) as client:
+            assert (await client.list_tools()).tools[0].output_schema == schema
+            with anyio.fail_after(5):
+                assert (await client.call_tool("answer", {})).structured_content == answered

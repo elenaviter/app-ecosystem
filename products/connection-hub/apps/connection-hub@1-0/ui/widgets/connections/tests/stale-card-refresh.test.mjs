@@ -1,4 +1,4 @@
-// W587: a Card shown or edited is the current server revision, never an older cached copy.
+// A Card shown or edited is the current server revision, never an older cached copy.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'

@@ -90,7 +90,7 @@ def entrypoint(monkeypatch):
         return service
 
     monkeypatch.setattr(module, "_automation_access_service", _access_service)
-    # W389: the authorize operations read through the lean service.
+    # The authorize operations read through the lean service.
     monkeypatch.setattr(module, "_project_authorization_service", lambda _entrypoint: _access_service())
     monkeypatch.setattr(
         module,
@@ -146,14 +146,14 @@ def test_template_names_project_membership_provider() -> None:
     )
     config = template["bundles"]["items"][0]["config"]
 
-    # W374: the template names its authorities; the legacy project_membership block is only a comment.
-    board = {"kind": "app_operation", "bundle_id": "problem-board@1-0"}
+    # The template names its authorities; the legacy project_membership block is only a comment.
+    board = {"kind": "app_operation", "bundle_id": "project-host@1-0"}
     assert config["authorities"] == {
         "membership": {**board, "operation": "project_membership_resolve", "administrative_roles": ["owner", "admin"]},
-        # W319: the agent Card question goes to the same host.
+        # The agent Card question goes to the same host.
         "agent_card": {**board, "operation": "project_agent_card_authorize"},
         "control_card": {**board, "operation": "project_control_card_authorize"},
-        # W371: the agent GitHub question, signed with a shared secret.
+        # The agent GitHub question, signed with a shared secret.
         "credential_release": {**board, "operation": "project_agent_github_authorize",
                                "peer_proof_secret_ref": "project_membership.peer_proof_secret"},
     }
@@ -163,7 +163,7 @@ def test_template_names_project_membership_provider() -> None:
     assert template_config.provider_configured and template_config.administrative_roles == ("admin", "owner")
     assert config["project_invitation_binding"] == {
         "provider": {
-            "bundle_id": "problem-board@1-0",
+            "bundle_id": "project-host@1-0",
             "operation": "project_invitation_binding_resolve",
         }
     }
@@ -687,7 +687,7 @@ async def test_project_authorization_runs_through_request_bound_bundle_operation
         return service
 
     monkeypatch.setattr(module, "_automation_access_service", _access_service)
-    # W389: the authorize operations read through the lean service.
+    # The authorize operations read through the lean service.
     monkeypatch.setattr(module, "_project_authorization_service", lambda _entrypoint: _access_service())
     monkeypatch.setattr(
         module,
@@ -878,7 +878,7 @@ async def test_project_control_create_resolves_membership_through_bundle_operati
         return _CreateService()
 
     monkeypatch.setattr(module, "_automation_access_service", _access_service)
-    # W389: the authorize operations read through the lean service.
+    # The authorize operations read through the lean service.
     monkeypatch.setattr(module, "_project_authorization_service", lambda _entrypoint: _access_service())
     monkeypatch.setattr(
         module,
@@ -987,7 +987,7 @@ async def test_project_control_create_resolves_membership_through_bundle_operati
 
 @pytest.mark.asyncio
 async def test_bind_project_passes_only_project_and_person(entrypoint) -> None:
-    """W502: the request never names the project's Control Card; the host's decision does."""
+    """The request never names the project's Control Card; the host's decision does."""
     request = SimpleNamespace(state=SimpleNamespace(request_id="host-request-bind-project"), scope={})
     await entrypoint.module.ConnectionHubEntrypoint.project_person_control_bind_project(
         entrypoint.instance,
@@ -1005,7 +1005,7 @@ async def test_bind_project_passes_only_project_and_person(entrypoint) -> None:
 
 @pytest.mark.asyncio
 async def test_the_read_of_several_people_takes_its_actor_from_the_session_and_only_names(entrypoint) -> None:
-    """W2203: ``project_person_controls_get`` forwards the project and the names, never an actor or a request id."""
+    """``project_person_controls_get`` forwards the project and the names, never an actor or a request id."""
     request = SimpleNamespace(state=SimpleNamespace(request_id="host-request-people"), scope={})
     forged = {"project_ref": "work:project:quickstart", "target_subjects": ["platform-user-2", "platform-user-3"],
               "actor_subject": "forged-admin", "request_id": "forged-request", "_active": "forged-catalog"}

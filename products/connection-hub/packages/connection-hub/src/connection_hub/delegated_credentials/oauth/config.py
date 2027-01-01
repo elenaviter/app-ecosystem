@@ -32,6 +32,9 @@ DEFAULT_PUBLIC_CLIENT_GRANT_TYPES: tuple[str, ...] = (
     "authorization_code",
     "refresh_token",
 )
+from connection_hub.delegated_credentials.named_service_policy import (
+    only_for_the_host, only_through_the_project, only_where_asked, project_tool_needs, said_beside_the_tick, without_asked_only,
+)
 from connection_hub.operation_groups import offered_on_person_card, parse_operation_groups
 
 
@@ -76,9 +79,17 @@ class OAuthDelegatedToolConfig:
     # every descriptor digest and never raises catalog drift.
     group: str = ""
     # False when the service decides this operation for a person by role
-    # alone (W360): a project person's Control Card does not offer it.
+    # alone: a project person's Control Card does not offer it.
     # Presentation too, so it stays out of every descriptor digest.
     person_card: bool = True
+    # What a project that decides about this resource allows with this tool: (rights, accounts). None: it can't.
+    project_needs: tuple[tuple[str, ...], Mapping[str, tuple[str, ...]]] | None = None
+    # Under a project it is called only through that project's own door, which checks what this address can't.
+    project_door_only: bool = False
+    # Outside a project too, only a door that asks the account's owner may call it.
+    asked_only: bool = False
+    # Only this app calls it, with the Card of a loan: no page offers it.
+    for_host: bool = False
 
 
 @dataclass(frozen=True)
@@ -119,6 +130,8 @@ class OAuthDelegatedCapabilityConfig:
     delegable_roles: tuple[str, ...] = ()
     delegable_permissions: tuple[str, ...] = ()
     connected_accounts: tuple[OAuthDelegatedAccountRequirement, ...] = ()
+    # Said by a server for its own tools (``server_rights``), not written in the settings: no other resource can hold it.
+    from_server: bool = False
 
 
 @dataclass(frozen=True)
@@ -131,10 +144,16 @@ class OAuthDelegatedResourceConfig:
     named_services: Mapping[str, Any] = field(default_factory=dict)
     admin_only: bool = False
     resource_selection: bool = False
-    # W937: a Card holding this row is admitted only at or under its own entry_resource
+    # A Card holding this row is admitted only at or under its own entry_resource
     # (entry_binding). Authorization, so inside the catalog digest.
     entry_bound: bool = False
+    # Each project decides about this resource: under a project, a tool here also needs that
+    # project's own Card to name it, whatever the project's rule for joining Cards says.
+    project_decides: bool = False
     selector_type: str = ""
+    # Who may give the rights that this resource's server says for its tools and ``capabilities`` doesn't declare. Read only
+    # beside ``tools_from_server``. Empty: only a declared right can be given.
+    delegable_roles: tuple[str, ...] = ()
     authorization_profiles: tuple[OAuthDelegatedAuthorizationProfileConfig, ...] = ()
     # How this resource's operations are grouped for a Card editor (see
     # parse_operation_groups); presentation only, outside every digest.
@@ -144,18 +163,30 @@ class OAuthDelegatedResourceConfig:
     # upsert that adds or removes one is refused (managed_grant_not_editable).
     managed_grants: tuple[str, ...] = ()
     # The operations a PERSON's Card decides for this resource, as the application declares
-    # them (W667). A person's Card editor shows only these (minus person_card: false); every
+    # them. A person's Card editor shows only these (minus person_card: false); every
     # other operation is hidden there, never edited. Empty: not declared, every operation shown.
     # Presentation only, outside every digest.
     person_card_operations: tuple[str, ...] = ()
-    # W748: the operations every member of the application's scope (a project) holds by membership,
+    # The operations every member of the application's scope (a project) holds by membership,
     # whatever their Card holds. A person's Card editor shows them ticked ("in effect for you"),
     # disabled; any other operation no person Card decides shows unticked. Presentation only.
     person_member_operations: tuple[str, ...] = ()
-    # W775: the operations only an agent's own channel calls (the application's declaration). A person's Card
+    # The operations only an agent's own channel calls (the application's declaration). A person's Card
     # editor folds them away under "Agent-only tools (not for people)" with no Control warning; an agent's
     # Card is unchanged. Presentation only, outside every digest; never a selection or save rule.
     person_agent_operations: tuple[str, ...] = ()
+    # The server behind this resource says itself, in its answer to ``tools/list``, which tools it
+    # has and which access each needs (``connection_hub.mcp_tool_access``). The entry then lists
+    # none, and one written here is not read, so there are never two lists. A Card still names each
+    # tool it may use, and the account rights are checked at the call. Authorization, so inside the
+    # catalog digest.
+    tools_from_server: bool = False
+
+    @property
+    def bounds_claims(self) -> bool:
+        """Whether ``grants`` is a ceiling. An entry whose server says its tools may leave it to
+        the server; the rights written on it are a ceiling as on every other entry."""
+        return bool(self.grants) or not self.tools_from_server
 
 
 @dataclass(frozen=True)
@@ -286,7 +317,7 @@ class OAuthDelegatedClientConfig:
             )
             if grants:
                 return grants
-        return tuple(item.grant for item in self.capabilities)
+        return tuple(item.grant for item in self.capabilities if not item.from_server)
 
     def supported_scopes(self, resource: str | None = None) -> tuple[str, ...]:
         """OAuth request scopes, including request-only profile selectors."""
@@ -506,10 +537,14 @@ def _parse_tool(item: Any) -> OAuthDelegatedToolConfig | None:
     return OAuthDelegatedToolConfig(
         name=name,
         label=_coerce_str(item.get("label")) or name,
-        description=_coerce_str(item.get("description")) or "",
+        description=said_beside_the_tick(_coerce_str(item.get("description")), only_where_asked(item)),
         grants=_coerce_string_tuple(item.get("grants") or item.get("scopes") or item.get("required_grants")),
         group=_coerce_str(item.get("group")) or "",
         person_card=offered_on_person_card(item),
+        project_needs=project_tool_needs(item),
+        project_door_only=only_through_the_project(item),
+        asked_only=only_where_asked(item),
+        for_host=only_for_the_host(item),
     )
 
 
@@ -634,14 +669,14 @@ def _person_card_operations(raw: Any, tools: tuple[Any, ...]) -> tuple[str, ...]
 
 
 def _person_member_operations(raw: Any, tools: tuple[Any, ...], decided: tuple[str, ...]) -> tuple[str, ...]:
-    """W748: the declared membership operations, in catalog order, among the resource's own tools and never
+    """The declared membership operations, in catalog order, among the resource's own tools and never
     one a person's Card decides (that one's tick is the Card's own)."""
     declared = set(_coerce_string_tuple(raw)) - set(decided)
     return tuple(tool.name for tool in tools if tool.name in declared)
 
 
 def _person_agent_operations(raw: Any, tools: tuple[Any, ...], person: tuple[str, ...]) -> tuple[str, ...]:
-    """W775: the declared agent-only operations, in catalog order, among the resource's own tools and never one
+    """The declared agent-only operations, in catalog order, among the resource's own tools and never one
     a person's Card decides or a member holds (an operation a person may call is never folded away)."""
     declared = set(_coerce_string_tuple(raw)) - set(person)
     return tuple(tool.name for tool in tools if tool.name in declared)
@@ -675,7 +710,8 @@ def _parse_resources(raw: Any) -> tuple[OAuthDelegatedResourceConfig, ...]:
         resource = _coerce_str(item.get("resource") or item.get("url") or item.get("pattern"))
         if not resource:
             continue
-        tools_raw = (
+        tools_from_server = item.get("tools_from_server") is True
+        tools_raw = () if tools_from_server else (
             item.get("tools")
             or item.get("operations")
             or item.get("allowed_tools")
@@ -693,7 +729,7 @@ def _parse_resources(raw: Any) -> tuple[OAuthDelegatedResourceConfig, ...]:
         else:
             tools = tuple(tool for tool in (_parse_tool(row) for row in (tools_raw or ())) if tool is not None)
         explicit_grants = _coerce_string_tuple(item.get("grants") or item.get("scopes"))
-        named_services = dict(item.get("named_services") or {}) if isinstance(item.get("named_services"), Mapping) else {}
+        named_services = without_asked_only(item.get("named_services")) if isinstance(item.get("named_services"), Mapping) else {}
         namespace_grants = _nested_named_service_grants(named_services)
         out.append(
             OAuthDelegatedResourceConfig(
@@ -714,6 +750,8 @@ def _parse_resources(raw: Any) -> tuple[OAuthDelegatedResourceConfig, ...]:
                     item.get("entry_bound") or item.get("entryBound"),
                     default=False,
                 ),
+                # Any mark but a plain false counts: a typo only closes.
+                project_decides=item.get("project_decides") not in (None, False),
                 selector_type=_coerce_str(
                     item.get("selector_type") or item.get("selectorType")
                 )
@@ -733,6 +771,8 @@ def _parse_resources(raw: Any) -> tuple[OAuthDelegatedResourceConfig, ...]:
                     item.get("person_agent_operations"), tools,
                     (*_person_card_operations(item.get("person_card_operations"), tools),
                      *_coerce_string_tuple(item.get("person_member_operations")))),
+                tools_from_server=tools_from_server,
+                delegable_roles=_coerce_string_tuple(item.get("delegable_roles")) if tools_from_server else (),
             )
         )
     return tuple(out)

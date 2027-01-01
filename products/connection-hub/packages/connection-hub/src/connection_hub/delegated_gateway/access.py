@@ -32,7 +32,13 @@ ACCESS_DESCRIBE_SCHEMA = {
         "include_requestable": {
             "type": "boolean",
             "description": "Include owner-visible requestable resources when permitted.",
-        }
+        },
+        "for_tool": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Check the current availability of one exact tool name.",
+        },
     },
     "additionalProperties": False,
 }

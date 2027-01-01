@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""A person's custom MCP connectors on their agent's Card change only by that person (W918).
+"""A person's custom MCP connectors on their agent's Card change only by that person.
 
 Any admin of a project the agent attends may edit the agent's Card, but "the
 actual "custom mcp services" to not fall into that category" (operator,

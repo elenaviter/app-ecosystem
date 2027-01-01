@@ -36,7 +36,7 @@ class HandshakeAttempt:
     ``_refusal_payload`` shapes them), or None when that handshake failed
     before the server answered, or when this is the episode's first.
     ``renewal`` is True when the client itself replaced the transport to renew
-    a session about to lapse (W1140): the source should present a credential
+    a session about to lapse: the source should present a credential
     newer than the one the session was admitted with.
     """
 
@@ -105,7 +105,7 @@ _STATUS_CODE = re.compile(r"\bstatus code (\d{3})\b")
 
 
 def _failure_chain(error: BaseException) -> str:
-    """The exception types of a failure chain, outermost first (W461).
+    """The exception types of a failure chain, outermost first.
 
     python-socketio reports every transport failure as "Connection error";
     the chain says whether it was DNS, a refused or reset TCP connection, a
@@ -121,7 +121,7 @@ def _failure_chain(error: BaseException) -> str:
 
 
 def _failure_facts(error: BaseException) -> str:
-    """Safe, allowlisted facts about a failure chain (W461).
+    """Safe, allowlisted facts about a failure chain.
 
     Exception text can carry hosts, headers or response bodies, so none of it
     is copied. What is kept: the first OS error number in the chain, and an
@@ -397,7 +397,7 @@ def _jittered_reconnect_delay(
 # since the request was sent marks the transport as silent, and the client
 # replaces it at once instead of waiting for Engine.IO to notice. A timer that
 # fired this much late or more means the event loop was not running, so the
-# silence is not evidence about the transport (W448).
+# silence is not evidence about the transport.
 _SILENT_TRANSPORT_MAX_TIMER_OVERRUN_SECONDS = 1.0
 # How long after a transport drop the client still calls its own reconnect a
 # transient recovery. Past it, an owner that would replace the session does so.
@@ -407,7 +407,7 @@ _TRANSPORT_RECOVERY_WINDOW_SECONDS = 60.0
 # this many transports retiring at once, a new one is released at once.
 _RETIRE_TRANSPORT_GRACE_SECONDS = 5.0
 _MAX_RETIRING_TRANSPORTS = 4
-# W1140: a session whose credential names when the gateway stops honouring it
+# A session whose credential names when the gateway stops honouring it
 # (``session_expires_at``) is renewed this long before, plus a spread of up to
 # a quarter of it so sockets admitted together do not all renew at once (every
 # relay restart reconnects every socket in the same second). Renewals are at
@@ -415,7 +415,7 @@ _MAX_RETIRING_TRANSPORTS = 4
 # asked again a bounded number of times before the session lapses.
 _SESSION_RENEWAL_MARGIN_SECONDS = 120.0
 # The ingress capability, and its request, for renewing a delegated Card's
-# credential on the live socket (W294): no drop, the rooms and input stay.
+# credential on the live socket: no drop, the rooms and input stay.
 CREDENTIAL_RENEW_CAPABILITY = "data_bus.credential_renew.v1"
 CREDENTIAL_RENEW_EVENT = "data_bus.credential.renew"
 # Refusals after which the same in-place renewal may be asked again.
@@ -505,7 +505,7 @@ class FederatedDataBusClient:
         self._closed = False
         self._reconnect_task: asyncio.Task[None] | None = None
         self._reconnect_delay_seconds = _RECONNECT_DELAY_SECONDS
-        # W1140: the gateway refuses a socket once the bearer it was admitted
+        # The gateway refuses a socket once the bearer it was admitted
         # with lapses, even for an active Card. The client renews the session
         # before that, through the same replacement a silent transport gets.
         self.session_renewal_margin_seconds = max(0.0, float(session_renewal_margin_seconds))
@@ -517,7 +517,7 @@ class FederatedDataBusClient:
         # The newer credential a renewal obtained before it dropped the
         # transport; the renewal's first handshake presents it.
         self._renewal_credential: DataBusCredential | None = None
-        # W573: the owner may say which connect failures are permanent. Such
+        # The owner may say which connect failures are permanent. Such
         # a refusal ends this client's own reconnect in a named terminal state
         # instead of being retried on the capped delay forever; the client
         # knows no owner codes. Without a classifier every failure is retried
@@ -541,7 +541,7 @@ class FederatedDataBusClient:
         self._socket_id = ""
         # Disconnects of the active transport over this client's lifetime. A
         # request compares it before and after, so a failure says whether the
-        # transport dropped while it waited (W448).
+        # transport dropped while it waited.
         self._disconnect_count = 0
         # When the active transport last dropped (monotonic), until the next
         # connect. It bounds what transport_recovering calls transient.
@@ -660,7 +660,7 @@ class FederatedDataBusClient:
 
     @property
     def terminal_refusal(self) -> dict[str, Any] | None:
-        """The permanent refusal that ended this client's reconnect, or None (W573).
+        """The permanent refusal that ended this client's reconnect, or None.
 
         Set only when the owner's ``refusal_classifier`` called a connect
         failure permanent: ``state`` is ``refused_permanent``, with the error
@@ -758,7 +758,7 @@ class FederatedDataBusClient:
             task.cancel()
 
     def _schedule_session_renewal(self, socket: Any, token: object) -> None:
-        """Plan the renewal of the session just admitted, when its credential says it lapses (W1140).
+        """Plan the renewal of the session just admitted, when its credential says it lapses.
 
         The gateway stores the admitted bearer's expiry and refuses every
         publish after it, naming it ``delegated_card_expired`` although the
@@ -855,7 +855,7 @@ class FederatedDataBusClient:
         await self._drop_and_retire(socket, token, "session renewal")
 
     async def _renew_in_place(self, socket: Any, token: object, fresh: DataBusCredential) -> bool:
-        """Renew a delegated Card's credential on the live socket, when ingress supports it (W294).
+        """Renew a delegated Card's credential on the live socket, when ingress supports it.
 
         The socket, its rooms and the input in flight stay. True when ingress
         applied it; False to renew by a new transport instead (no capability,
@@ -916,7 +916,7 @@ class FederatedDataBusClient:
         return False
 
     async def _renewal_credential_now(self) -> DataBusCredential | None:
-        """A credential newer than the current one, from the source, or None (W1140).
+        """A credential newer than the current one, from the source, or None.
 
         Newer means it lapses later, or, when neither names a time, carries a
         different secret. A source that fails, returns something else, or
@@ -1167,7 +1167,7 @@ class FederatedDataBusClient:
         began. These fields describe it when the wait ended: whether it
         dropped meanwhile, and how late the timer fired. A timer that fires
         well after its deadline means the event loop or the process was not
-        running, which no transport timeout can explain (W448).
+        running, which no transport timeout can explain.
         """
 
         elapsed = max(0.0, time.monotonic() - waited_from)
@@ -1318,7 +1318,7 @@ class FederatedDataBusClient:
         One hook per ``key``: setting it again replaces it, ``None`` removes it. A hook must not block; it may
         schedule work. A failing hook is logged and never stops delivery. A hook that returns ``True`` consumes
         the event: every hook still sees it, but it is not queued for ``wait_for_event``, so content that must
-        live only where its hook put it (W1068: a console read's input) leaves no copy in the generic queue.
+        live only where its hook put it (a console read's input) leaves no copy in the generic queue.
         """
 
         if hook is None:
@@ -1463,7 +1463,7 @@ class FederatedDataBusClient:
             )
         if self._terminal_refusal is not None:
             # Terminal has no reset: the owner closes this client and builds a
-            # new one, for example with a new credential (W573).
+            # new one, for example with a new credential.
             raise DataBusClientError(
                 str(self._terminal_refusal["code"]),
                 "The Data Bus client stopped after a permanent refusal; close it and create a new one.",
@@ -1530,8 +1530,8 @@ class FederatedDataBusClient:
                 # still fires connect_error for that, with "Connection error", so
                 # the refusal it left says nothing about the server. During a
                 # platform restart the ingress answers the upgrade with 404 and
-                # reading it as a refusal ended the relay process (dev-main,
-                # 2026-09-26 03:55Z). Callers classify this as transient.
+                # reading it as a refusal once ended the
+                # whole process. Callers classify this as transient.
                 self._connect_refusal = None
                 self._episode_refusal = None
                 raise
@@ -1611,7 +1611,7 @@ class FederatedDataBusClient:
         attempt = 0
         try:
             # A terminal client never reconnects; the fence holds however the
-            # loop is entered (W573).
+            # loop is entered.
             while not self._closed and self._terminal_refusal is None:
                 await asyncio.sleep(delay)
                 if self._closed or self._terminal_refusal is not None:

@@ -16,7 +16,7 @@ async def _world(monkeypatch, tmp_path, unavailable, *, successor=False):
     package_tests = Path(__file__).resolve().parents[3] / "packages/connection-hub/tests"
     monkeypatch.syspath_prepend(str(package_tests))
     from test_card_version_policy_settlement import _saved
-    from test_w661_card_versions import DIGEST, SUBJECT_HASH, WHEN
+    from test_card_versions import DIGEST, SUBJECT_HASH, WHEN
 
     store, cards, before, after, policies, authority = await _saved(tmp_path, monkeypatch)
     if successor:

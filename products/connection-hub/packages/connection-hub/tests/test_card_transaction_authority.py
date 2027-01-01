@@ -1,4 +1,4 @@
-"""W578: the Hub stages or materializes only what a signed authority record proves (Ops 11:29)."""
+"""The Hub stages or materializes only what a signed authority record proves."""
 
 from __future__ import annotations
 
@@ -62,7 +62,7 @@ def test_a_signed_undecided_unexpired_record_proves_a_stage():
     assert verified.intent_digest == ta.intent_digest(verified.record)
 
 
-# ── Ops' eight required negatives ──────────────────────────────────────────
+# ── The eight required negatives ──────────────────────────────────────────
 
 
 @pytest.mark.parametrize("field,value", [("label", "widened")])
@@ -190,7 +190,7 @@ def test_a_short_secret_is_refused():
         _signed(_record(), secret="short")
 
 
-# ── Ops findings on b2101fa2 (11:38) ───────────────────────────────────────
+# ── Findings of a review ───────────────────────────────────────
 
 
 def test_the_timestamp_is_inside_the_signature():
@@ -210,7 +210,7 @@ def test_a_malformed_request_echo_is_refused(echo):
     _refused("card_transaction_request_echo_invalid", _signed(_record()), request_echo=echo)
 
 
-# Cross-implementation vectors (Ops finding 4): the authority's own JSON must
+# Cross-implementation vectors: the authority's own JSON must
 # reproduce these exactly. The intent digest uses ASCII-escaped canonical JSON
 # (issuer_payload_digest); the candidate digest uses UTF-8 canonical JSON
 # (change_digest); integers stay integers.

@@ -1,4 +1,4 @@
-"""Author fail-closed capability/recovery tests; real Cluster proof is Mint's."""
+"""Author fail-closed capability/recovery tests; the proof on a real Cluster is separate."""
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock

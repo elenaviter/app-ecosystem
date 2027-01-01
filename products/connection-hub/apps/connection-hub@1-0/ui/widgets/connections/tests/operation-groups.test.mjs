@@ -5,7 +5,7 @@ import test from 'node:test'
 import { OTHER_GROUP_LABEL, groupOperations } from '../src/features/delegatedAccess/operationGroupsModel.ts'
 import { cardReadOnlyReason } from '../src/features/delegatedAccess/cardEditability.ts'
 
-// W260 (operator ruling, 2026-09-26): Connection Hub is the only Card editor,
+// Connection Hub is the only Card editor,
 // and the service catalog declares how operations are grouped.
 
 const source = (path) => readFileSync(new URL(`../${path}`, import.meta.url), 'utf8')
@@ -44,14 +44,14 @@ test('a declared group with no offered operation is not shown', () => {
 
 test('all three operation lists render through the declared groups', () => {
   const panel = source('src/features/delegatedAccess/DelegatedAccessPanel.tsx')
-  // W667: both editor lists render only the visible operations (a person's Card hides what it does not decide).
+  // Both editor lists render only the visible operations (a person's Card hides what it does not decide).
   assert.match(panel, /renderOperationGroups\(visibleOperations\(item\.operations\), \(operation\) => operation\.group, item\.operation_groups,/)
-  // W775: the visible ones split first; the agent-only ones (a person's Card) fold away, the rest go through the groups.
+  // The visible ones split first; the agent-only ones (a person's Card) fold away, the rest go through the groups.
   assert.match(panel, /splitAgentOnly\(visibleOperations\(resourceOption\.operations\)\)/)
   assert.match(panel, /renderOperationGroups\(regular, \(operation\) => operation\.group, resourceOption\.operation_groups,/)
   assert.match(panel, /<summary>Agent-only tools \(not for people\)<\/summary>/)
   const catalog = source('src/features/delegatedAccess/DelegatedResourceCatalog.tsx')
-  // W739: the named-service list draws every shown row, managed ones included, through the groups.
+  // The named-service list draws every shown row, managed ones included, through the groups.
   assert.match(catalog, /renderOperationGroups\(shownRows, \(row\) => row\.group, namespace\.operation_groups,/)
   assert.match(catalog, /group: String\(policy\.group \|\| tool\.group \|\| ''\)/)
 })

@@ -108,6 +108,11 @@ class ProviderClaim:
     label: str = ""
     description: str = ""
     provider_scopes: tuple[str, ...] = ()
+    # What an app that offers "Connect" asks for when a person connects a first account: only what is marked,
+    # so no app decides it by a provider's name. Anything but a plain ``true`` is no.
+    first_sign_in: bool = False
+    # It opens the person's mailbox: asked for by who connects one, also where a first account isn't asked for it.
+    opens_mailbox: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -115,6 +120,8 @@ class ProviderClaim:
             "label": self.label,
             "description": self.description,
             "provider_scopes": list(self.provider_scopes),
+            "first_sign_in": self.first_sign_in,
+            "opens_mailbox": self.opens_mailbox,
         }
 
     @classmethod
@@ -125,6 +132,8 @@ class ProviderClaim:
             label=as_str(data.get("label")),
             description=as_str(data.get("description")),
             provider_scopes=as_str_list(data.get("provider_scopes") or data.get("scopes")),
+            first_sign_in=data.get("first_sign_in") is True,
+            opens_mailbox=data.get("opens_mailbox") is True,
         )
 
     @classmethod
@@ -135,6 +144,8 @@ class ProviderClaim:
             label=as_str(data.get("label")),
             description=as_str(data.get("description")),
             provider_scopes=as_str_list(data.get("provider_scopes") or data.get("scopes")),
+            first_sign_in=data.get("first_sign_in") is True,
+            opens_mailbox=data.get("opens_mailbox") is True,
         )
 
 
@@ -427,7 +438,7 @@ class ConnectedAccount:
     connected_at: str = ""
     updated_at: str = ""
     metadata: dict[str, Any] = field(default_factory=dict)
-    # W578: random per connection established by consent (every upsert, a
+    # Random per connection established by consent (every upsert, a
     # reconnect included), kept by status changes, so a delayed cleanup of one
     # connection never removes a later reconnection of the same account id.
     incarnation: str = ""

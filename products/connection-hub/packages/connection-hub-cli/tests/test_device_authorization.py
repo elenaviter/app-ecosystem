@@ -195,7 +195,7 @@ def _oauth_failure(code: str) -> AuthorizationError:
 
 @pytest.mark.asyncio
 async def test_device_request_for_an_existing_card_carries_its_continuity_proof():
-    """W414: the Card's last refresh token goes in the device request body as
+    """The Card's last refresh token goes in the device request body as
     continuity proof; it is never sent when none is held."""
     transport = _Transport()
     transport.values["https://auth.example.test/oauth/device_authorization"] = {
@@ -347,7 +347,7 @@ async def test_device_flow_maps_denial_to_stable_client_error():
 
 @pytest.mark.asyncio
 async def test_device_flow_names_an_unproven_existing_card():
-    """W414: consent reached an existing Card this request did not prove."""
+    """Consent reached an existing Card this request did not prove."""
     client = _ScriptedClient([_oauth_failure("card_continuity_required")])
     clock = _Clock()
     flow = DeviceAuthorizationFlow(client=client, sleep=clock.sleep, monotonic=clock.monotonic)

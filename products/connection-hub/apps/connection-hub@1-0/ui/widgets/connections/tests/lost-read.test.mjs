@@ -1,9 +1,9 @@
-// W3046: a read the network lost is asked again by itself; a refusal of the server, and a change, never are.
+// A read the network lost is asked again by itself; a refusal of the server, and a change, never are.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-import { LOST_CHANGE, LOST_READ, changeOnce, readThroughDrops } from '../src/api/lostRead.ts'
+import { LOST_CHANGE, LOST_READ, askAgainOnce, changeOnce, readThroughDrops } from '../src/api/lostRead.ts'
 
 const lost = () => { throw new TypeError('Failed to fetch') }
 
@@ -44,6 +44,20 @@ test('a change is sent once, and when its answer is lost the page says to look f
   let sent = 0
   await assert.rejects(changeOnce(async () => { sent += 1; return lost() }), { message: LOST_CHANGE })
   assert.equal(sent, 1)
+})
+
+test('the token before a change is asked for once more when it was lost; the change itself is not', async () => {
+  let asked = 0
+  assert.equal(await askAgainOnce(async () => { asked += 1; return asked < 2 ? lost() : 'token' }, 0), 'token')
+  asked = 0
+  await assert.rejects(changeOnce(() => askAgainOnce(async () => { asked += 1; return lost() }, 0)), { message: LOST_CHANGE })
+  assert.equal(asked, 2, 'it stops')
+  asked = 0
+  await assert.rejects(askAgainOnce(async () => { asked += 1; throw new Error('Not yours') }, 0), { message: 'Not yours' })
+  assert.equal(asked, 1, 'a refusal is an answer')
+  const client = readFileSync(new URL('../src/api/client.ts', import.meta.url), 'utf8')
+  assert.match(client, /askAgainOnce\(\(\) => operationCsrfToken\(/)
+  assert.equal(client.match(/askAgainOnce\(/g).length, 1, 'nothing else goes this way')
 })
 
 test('only reads go through the repeated way', () => {

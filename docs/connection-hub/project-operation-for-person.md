@@ -2,10 +2,10 @@
 
 `project_operation_authorize_for_person` decides one project operation for a
 person a registered service **proves through their provider edge**. It exists
-for W615: Project Board's Telegram webhook runs under one bound caller, so the
+for an application whose Telegram webhook runs under one bound caller, so the
 ordinary `project_operation_authorize` (which decides for the request's
 signed-in caller) would decide a member's Telegram reply for that caller. The
-board then correctly refused the mismatched person, and the member's reply was
+application then correctly refused the mismatched person, and the member's reply was
 not delivered.
 
 ## How it differs
@@ -28,7 +28,7 @@ request's caller is never used.**
   "provider": "telegram", "provider_subject": "<the sender's Telegram user id>",
   "resource": "<the application resource>", "operation": "control.enqueue",
   "required_grants": ["…"], "request_resource": "", "surface": "application",
-  "service_proof": {"service_id": "problem-board", "timestamp": "<unix seconds>",
+  "service_proof": {"service_id": "project-app", "timestamp": "<unix seconds>",
                     "nonce": "<random>", "signature": "<hex>"}
 }
 ```
@@ -40,8 +40,8 @@ HMAC-SHA256 with the service's **own** signing secret over, joined by `\n`:
 `nonce`, `project_operation_authorize_for_person`,
 `urn:kdcube:project-operation:<provider>`, and the SHA-256 of the canonical JSON
 of every request field above except the proof. The domain is distinct from the
-W609 lookup's, so neither proof can stand for the other. Contract vector:
-`tests/test_w615_project_operation_for_person.py` (also pinned on the board).
+provider-subject lookup's proof, so neither proof can stand for the other. The Hub
+and the project app both pin the contract vector in their tests.
 
 ## Who may call it, and when it answers
 
@@ -67,18 +67,18 @@ and outcome; never the provider subject.
 
 ## Registering a service
 
-Add the resource to the service's row, for example Project Board's:
+Add the resource to the service's row, for example the project app's:
 
 ```yaml
-problem-board:
+project-app:
   enabled: true
-  secret_ref: "connections.delegated_credentials.admission.services.problem-board.signing_secret"
+  secret_ref: "connections.delegated_credentials.admission.services.project-app.signing_secret"
   resources:
   - "urn:kdcube:identity:provider-subject:telegram"
   - "urn:kdcube:project-operation:telegram"
 ```
 
-No new secret is needed when the service already has its own (W612).
+No new secret is needed when the service already has its own.
 
 ## Source
 

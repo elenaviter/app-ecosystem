@@ -1,11 +1,11 @@
 /**
- * Application-managed grants (W661 S5): a catalog resource row may declare `managed_grants`, permissions
+ * Application-managed grants: a catalog resource row may declare `managed_grants`, permissions
  * that only the owning application sets through its own operations. A Card editor shows them as the Card
  * holds them, never changes them, and never sends a change to them; the Hub also refuses such a client
  * upsert (managed_grant_not_editable). Generic: nothing here names an application or a grant.
  */
 export const MANAGED_GRANT_NOTE = 'Managed by the application';
-/** W560: an operation the application decides for a person (catalog `person_card: false`), on their Control Card. */
+/** An operation the application decides for a person (catalog `person_card: false`), on their Control Card. */
 export const MANAGED_OPERATION_NOTE = 'Set by the application';
 
 export function managedGrantsOf(option?: { managed_grants?: string[] } | null): Set<string> {

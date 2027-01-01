@@ -1,9 +1,9 @@
-"""A same-owner agent link (holder_subject left empty) passes the agent save and lifecycle checks (10 Oct 2026).
+"""A same-owner agent link (holder_subject left empty) passes the agent save and lifecycle checks.
 
 attach_control_card records holder_subject only when P's holder is not the Card's own grantor; the resolver
 reads ``holder_subject or grantor_subject``. The agent save target check (managed_card_selection_plan) and the
 agent lifecycle check (agent_lifecycle_plan) read the RAW holder, so an agent owned by P's own holder - the
-operator's agents under her own project - was refused although its link is exactly right (codex-infra's
+operator's agents under her own project - was refused although its link is exactly right (a reviewer's
 corrected probe: 18 of 20 roster agents). Both checks now use the resolved holder, as the resolver does.
 """
 from __future__ import annotations
@@ -23,8 +23,8 @@ from connection_hub.delegated_credentials.project_authorization import ProjectCo
 
 from test_p0_legacy_binding_repair import _dsn, _live_card_transactions
 from test_project_person_access import PROJECT_REF
-from test_w502_person_control_binding import CREATOR, _project_control, _service
-from test_w580_bound_card_writers import redis_client  # noqa: F401 - fixture
+from test_person_control_binding import CREATOR, _project_control, _service
+from test_bound_card_writers import redis_client  # noqa: F401 - fixture
 
 P_ID = control_card_id_for_issuer("application", PROJECT_REF, grantor_subject=CREATOR)
 
@@ -75,8 +75,8 @@ async def test_a_same_owner_agent_save_plans_with_card_transactions_on(tmp_path,
     from connection_hub.delegated_credentials.project_authorization import (
         LifecyclePlanAuthorization, LifecyclePlanAuthorizationRequest, LifecyclePlanStep, ProjectAuthorizationDecision,
     )
-    from test_w502_my_card_fence_real_path import ADMIN, GRANT
-    from test_w580_bound_card_writers import _memories
+    from test_my_card_fence_real_path import ADMIN, GRANT
+    from test_bound_card_writers import _memories
 
     if not _dsn():
         pytest.skip("needs CONNECTION_HUB_TEST_POSTGRES_DSN(_FILE): a disposable PostgreSQL")

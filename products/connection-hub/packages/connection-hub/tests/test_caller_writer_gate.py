@@ -1,4 +1,4 @@
-"""W578: a bound owner write is decided by its binding's policy, before and inside the commit."""
+"""A bound owner write is decided by its binding's policy, before and inside the commit."""
 
 from __future__ import annotations
 
@@ -175,7 +175,7 @@ def test_non_update_actions_bind_their_exact_change(action):
     assert request.action == action and request.change_digest == gate.change_digest(change)
 
 
-# ── Ops B1 (12:14): the Control binding is pinned ──────────────────────────
+# ── The Control binding is pinned ──────────────────────────
 
 
 @pytest.mark.parametrize("action", ["update", "reset", "replace", "extend", "oauth_grant", "renew", "fold",
@@ -346,7 +346,7 @@ def test_reset_also_resets_that_services_named_service_selection_only():
     assert "object.search" in text and "object.list" in text  # this service reset, the other kept
 
 
-# ── W580/B: every writer of a bound Card names its action ──────────────────
+# ── Every writer of a bound Card names its action ──────────────────
 
 
 class _Cards:

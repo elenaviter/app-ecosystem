@@ -2,7 +2,7 @@ import { LOST_CHANGE } from '../../api/lostRead.ts';
 
 /** What a decision that failed says. A server that is away for a moment (it is reloaded, or can't be reached) answers
  *  with no sentence of its own; the person's request is still open, so the same button works again afterwards. */
-export const CONSENT_SERVER_AWAY = "Connection Hub isn't answering right now. Your choices are still here: wait a moment, then try again.";
+export const CONSENT_SERVER_AWAY = "There is no answer right now. Your choices are still here: wait a moment, then try again.";
 export const DECISION_UNKNOWN = 'The connection dropped, and this request is closed now. Look in the program that asked whether it went through.';
 function answerLost(error: unknown): boolean {
   const { code, status } = (error && typeof error === 'object' ? error : {}) as { code?: unknown; status?: unknown };

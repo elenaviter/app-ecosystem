@@ -1,17 +1,17 @@
-"""Two opt-in modes that re-run the Hub Card suites under the W661 lock stack; both may be on at once.
+"""Two opt-in modes that re-run the Hub Card suites under the lock stack; both may be on at once.
 
-W661 Card lock option R: an opt-in mode that re-runs the Hub suites with the per-Card KDCube Redis lock.
+An opt-in mode that re-runs the Hub suites with the per-Card KDCube Redis lock.
 
-With W661_CARD_LOCK_R_MODE=1 and W661_TEST_REDIS_URL set, every DelegatedCardService takes the R lock (the SDK's
+In Redis-lock mode, every DelegatedCardService takes the R lock (the SDK's
 observed_redis_lock_async per Card, renewed) INSIDE the test's own lock (its pause points model "before the lock"),
 and every BundleStorageDelegatedCardStore checks, before each write made inside an R operation, that the operation
 still owns every Card key it holds. Writes outside any R operation are test fixtures seeding the store; production
 Card writers all run inside the lock (the b-core PG-mode run showed the only unlocked writes were fixtures). Off by
 default.
 
-W661 option P (b-core): an opt-in mode that re-runs the Card suites with PostgreSQL pointer and marker rows.
+An opt-in mode that re-runs the Card suites with PostgreSQL pointer and marker rows.
 
-With W661_BCORE_PG_MODE=1 and W661_TEST_PG_DSN set, every BundleStorageDelegatedCardStore gets PostgreSQL pointer
+In PostgreSQL mode, every BundleStorageDelegatedCardStore gets PostgreSQL pointer
 and marker rows (its own schema per store) and every DelegatedCardService's lock opens the row context
 (locks.row_fenced_lock) inside the test's own lock. The same assertions then run against the row authority. Off by default.
 """
@@ -28,23 +28,23 @@ from functools import partial
 
 import pytest
 
-# The W661 option-P infrastructure tests import asyncpg, redis and the KDCube SDK at module level, before
+# The option-P infrastructure tests import asyncpg, redis and the KDCube SDK at module level, before
 # their own skipif can apply, so a clean `pip install -e .[test]` (the release gate) cannot even collect them.
 # Without their owned PostgreSQL (and Redis) they are left uncollected, exactly as their skipif would skip them.
-_W661_PG = bool(os.environ.get("W661_TEST_PG_DSN"))
-_W661_PG_REDIS = _W661_PG and bool(os.environ.get("W661_TEST_REDIS_URL"))
+_CARD_STORE_POSTGRES = bool(os.environ.get("W661_TEST_PG_DSN"))
+_CARD_STORE_POSTGRES_REDIS = _CARD_STORE_POSTGRES and bool(os.environ.get("W661_TEST_REDIS_URL"))
 collect_ignore = [
     name
     for name, available in (
-        ("test_w661_p_delayed_claim_read_infra.py", _W661_PG_REDIS),
-        ("test_w661_p_fence_order_ops.py", _W661_PG_REDIS),
-        ("test_w661_p_marker_actual_r_gap_infra.py", _W661_PG_REDIS),
-        ("test_w661_p_marker_late_hint_infra.py", _W661_PG),
-        ("test_w661_p_public_marker_aba_infra.py", _W661_PG_REDIS),
-        ("test_w661_p_public_pointer_actual_r_infra.py", _W661_PG_REDIS),
-        ("test_w661_p_row_fence_after_owner_guard_infra.py", _W661_PG_REDIS),
-        ("test_w661_p_row_late_claim_ordered_fence.py", _W661_PG_REDIS),
-        ("test_w661_p_row_write_owner_guard.py", _W661_PG_REDIS),
+        ("test_p_delayed_claim_read_infra.py", _CARD_STORE_POSTGRES_REDIS),
+        ("test_p_fence_order_ops.py", _CARD_STORE_POSTGRES_REDIS),
+        ("test_p_marker_actual_r_gap_infra.py", _CARD_STORE_POSTGRES_REDIS),
+        ("test_p_marker_late_hint_infra.py", _CARD_STORE_POSTGRES),
+        ("test_p_public_marker_aba_infra.py", _CARD_STORE_POSTGRES_REDIS),
+        ("test_p_public_pointer_actual_r_infra.py", _CARD_STORE_POSTGRES_REDIS),
+        ("test_p_row_fence_after_owner_guard_infra.py", _CARD_STORE_POSTGRES_REDIS),
+        ("test_p_row_late_claim_ordered_fence.py", _CARD_STORE_POSTGRES_REDIS),
+        ("test_p_row_write_owner_guard.py", _CARD_STORE_POSTGRES_REDIS),
     )
     if not available
 ]
@@ -68,9 +68,9 @@ def create_pool(request):
 _R_MODE = os.environ.get("W661_CARD_LOCK_R_MODE") == "1" and bool(os.environ.get("W661_TEST_REDIS_URL"))
 _PG_MODE = os.environ.get("W661_BCORE_PG_MODE") == "1" and bool(os.environ.get("W661_TEST_PG_DSN"))
 
-# A reviewer witness retained byte-for-byte (W700 P, Infra's) that needs the real PostgreSQL and Redis but carries
+# A witness kept byte for byte that needs the real PostgreSQL and Redis but carries
 # no skip of its own: skipped here, as its sibling P tests skip themselves, so a run without them shows no false red.
-_REVIEWER_REAL_PG_REDIS_MODULES = {"test_w661_p_delayed_claim_read_infra.py"}
+_REVIEWER_REAL_PG_REDIS_MODULES = {"test_p_delayed_claim_read_infra.py"}
 
 
 def pytest_collection_modifyitems(config, items):
@@ -211,10 +211,10 @@ class _LazyRows:
 
 
 def _audit_unlocked_write(kind: str) -> None:
-    """W661_PG_AUDIT=<file>: record each pointer/marker write made outside any Card row operation, as
+    """When an audit file is configured, record each pointer or marker write outside a Card row operation as
     "<kind> <entry> <- <test>". The entry is the first source frame below the test: a store or transaction_store
     function means the test drives the store directly (a fixture seeding it); a service, participant or Hub
-    method there would be a production writer outside the Card lock, which P refuses (Ops' N1)."""
+    method there would be a production writer outside the Card lock, which P refuses."""
     path = os.environ.get("W661_PG_AUDIT")
     if not path:
         return
@@ -331,7 +331,7 @@ def install_pg_mode(set_attr):
     return pool
 
 
-# The R-mode Redis clients of the running test. W707: they were never closed, so their connections were
+# The R-mode Redis clients of the running test. They were never closed, so their connections were
 # finalized later, inside whatever ran next; on CPython 3.11 < 3.11.8 a finalizer error inside ast.parse
 # raised "AST constructor recursion depth mismatch" in test_issuer_gate (cpython issue 106905).
 _R_CLIENTS: list = []
@@ -339,7 +339,7 @@ _R_CLIENTS: list = []
 
 @pytest.fixture(autouse=True)
 def _w661_card_lock_r_mode(monkeypatch, request):
-    # A module that builds its own R locks (W661_OWN_R_LOCK) is not wrapped again: a second, production-TTL
+    # A module that builds its own R locks is not wrapped again: a second, production-TTL
     # lock around a test's short-TTL lock would hold the key the test expects to expire.
     if not _R_MODE or getattr(request.module, "W661_OWN_R_LOCK", False):
         yield
@@ -369,7 +369,7 @@ def _w661_card_lock_r_mode(monkeypatch, request):
                                                    project=project, base_lock=no_file_lock)
 
     def _record_outside():
-        # Diagnostic (W661_CARD_LOCK_R_AUDIT=<file>): which SOURCE caller wrote outside any R operation.
+        # Diagnostic: which SOURCE caller wrote outside any R operation.
         audit = os.environ.get("W661_CARD_LOCK_R_AUDIT")
         if not audit:
             return
@@ -418,7 +418,7 @@ def _w661_card_lock_r_mode(monkeypatch, request):
 
 @pytest.fixture(autouse=True)
 async def _w661_card_lock_r_mode_clients(_w661_card_lock_r_mode):
-    """Close this test's R-mode Redis clients in its own event loop, before that loop closes (W707)."""
+    """Close this test's R-mode Redis clients in its own event loop, before that loop closes."""
     yield
     clients, _R_CLIENTS[:] = list(_R_CLIENTS), []
     for client in clients:

@@ -29,6 +29,7 @@ from connection_hub.delegated_credentials.controls.snapshot import (
     CONTROL_SNAPSHOT_STATE_EXACT,
 )
 from connection_hub.delegated_credentials.oauth.surface_policy import (
+    _declared_access_digest,
     authorize_credential_boundary,
     authorize_mcp_capabilities,
     authorize_rest_capabilities,
@@ -459,3 +460,30 @@ def test_wildcard_role_row_does_not_steal_the_resource_match() -> None:
         public_base="https://host.example",
     )
     assert exact.allowed and exact.matched_resource == door
+
+
+def test_a_realm_resolved_mail_send_keeps_its_access_fingerprint():
+    metadata = {
+        "service": {"id": "mail", "label": "Mail"},
+        "grants": ["mail:send"],
+        "accounts": None,
+        "read_only": False,
+        "recipients": ["bcc", "cc", "to"],
+        "sends": True,
+        "not_given": ["attachments_base64", "body_html", "files"],
+        "shown_files": ["files"],
+    }
+    assert _declared_access_digest("productivity_mail_send", metadata) == "b20cada5dfe66236cfc1590a407b3b37"
+
+
+def test_a_realm_resolved_file_draft_gets_a_valid_access_fingerprint():
+    metadata = {
+        "service": {"id": "mail", "label": "Mail"},
+        "grants": ["mail:draft"],
+        "accounts": None,
+        "read_only": False,
+        "recipients": ["bcc", "cc", "to"],
+        "not_given": ["attachments_base64", "file_as_sent", "files"],
+        "shown_files": ["files"],
+    }
+    assert _declared_access_digest("productivity_mail_draft", metadata)

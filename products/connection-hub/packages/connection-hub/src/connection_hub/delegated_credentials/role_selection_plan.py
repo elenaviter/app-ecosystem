@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W661: a role change's Card side as a STAGE update (``role_selection``), EMain 18:16Z.
+"""A role change's Card side as a STAGE update (``role_selection``).
 
-PB decides roles; the Hub knows Cards. PB sends only a fixed policy delta for its
+the project host decides roles; the Hub knows Cards. The project host sends only a fixed policy delta for its
 own resource (grants and operations to add, operations to remove, and for a
 removal its declared operation-to-grant map) and no Card content. The Hub reads
 the person's current C or My, applies the delta to that one resource, and builds
@@ -11,9 +11,9 @@ the candidate through the ordinary reselect builder, so catalog resolution, the
 person Control's audit and its snapshot are exactly those of any selection edit.
 The Hub learns nothing about roles or admins: it applies the sets it is given.
 
-W810: one update may also remove and add at once (a demotion removes the admin
+One update may also remove and add at once (a demotion removes the admin
 operations and adds the member defaults the Card misses). The operations become
-(current - remove) | add, and the grants are recomputed from PB's declared map
+(current - remove) | add, and the grants are recomputed from the project host's declared map
 over that whole set, so a removal and an addition never race in two saves.
 """
 
@@ -28,7 +28,7 @@ from .cards.model import CardAuthority
 ROLE_KEYS = frozenset({"kind", "target_subject", "access_id", "subject_hash", "original_revision", "resource",
                        "add_grants", "add_operations", "remove_operations", "operation_grants"})
 _MAX_ITEMS = 128  # a list's entries
-_MAX_OPERATIONS = 256  # operation_grants: PB declares every operation it has (94 today)
+_MAX_OPERATIONS = 256  # operation_grants: the project host declares every operation it has (94 today)
 
 
 def _names(value: Any) -> bool:
@@ -37,9 +37,9 @@ def _names(value: Any) -> bool:
 
 
 def role_update_shape_valid(raw: Mapping[str, Any]) -> bool:
-    """The closed shape: add (a promotion), remove, or remove and add together (a demotion, W810).
+    """The closed shape: add (a promotion), remove, or remove and add together (a demotion).
 
-    Any removal carries PB's declared operation-to-grant map; an add-only update carries none.
+    Any removal carries the project host's declared operation-to-grant map; an add-only update carries none.
     An operation is never both removed and added.
     """
     if set(raw) != ROLE_KEYS or raw.get("original_revision") != 0:
@@ -73,7 +73,7 @@ def role_selection(original: CardAuthority, update: Mapping[str, Any]) -> dict[s
         if missing:
             raise DecisionRefused("card_plan_role_operation_unknown")  # never guess a grant
         operations[resource] = kept
-        # Recomputed over the whole final set, after the removal and the addition (W810).
+        # Recomputed over the whole final set, after the removal and the addition.
         grants[resource] = sorted({grant for op in kept for grant in update["operation_grants"][op]}
                                   | set(update["add_grants"]))
     else:

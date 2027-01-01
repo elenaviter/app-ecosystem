@@ -41,7 +41,7 @@ _MAX_CHUNKS = 512
 def secret_service_lock_state(backend: KeyringBackend) -> str:
     """"unlocked", "locked", "missing" or "unknown" for a Secret Service backend, never prompting.
 
-    W558 (host mint, 2026-10-05): keyring's Secret Service backend unlocks a
+    Keyring's Secret Service backend unlocks a
     locked collection before every call, and secretstorage creates a missing
     default one; over SSH both wait for a prompt nobody sees. A relay that
     started while the store was locked blocked its one custody thread forever.
@@ -489,7 +489,7 @@ class NativeSecretValueStore:
         return complete
 
     def _require_unlocked(self) -> None:
-        """Refuse at once when the Secret Service store is locked or missing (W558).
+        """Refuse at once when the Secret Service store is locked or missing.
 
         The backend would otherwise ask for an unlock or a new store with a
         prompt, which waits forever without a screen.

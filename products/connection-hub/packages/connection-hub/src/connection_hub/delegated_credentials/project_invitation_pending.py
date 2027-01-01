@@ -337,7 +337,7 @@ class ProjectInvitationPendingCards:
         invitation_ref: str,
         request_id: str,
     ) -> dict[str, Any]:
-        """What this viewer may do with the invitation's Card (W489).
+        """What this viewer may do with the invitation's Card.
 
         The widget gates Edit on ``viewer.can_edit`` for every project-held
         person Card, an invitation's included. Without it a project admin saw
@@ -353,7 +353,7 @@ class ProjectInvitationPendingCards:
             request_id=f"{request_id}:viewer",
         )
         if isinstance(admin, dict) and (admin.get("retryable") or int(admin.get("status") or 0) >= 500):
-            # W587 follow-up C (EMain 15:54): the policy port could not answer
+            # The policy port could not answer
             # (for example the board was reloading). That is not a refusal, so
             # the viewer is not told "a project admin decides this"; the save
             # is still decided by the port.

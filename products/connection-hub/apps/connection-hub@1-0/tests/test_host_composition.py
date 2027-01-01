@@ -118,6 +118,8 @@ async def test_automation_access_composes_the_real_kdcube_postgresql_adapters(
     assert service._store is grant_store
     assert service._catalog_resolver is catalog_resolver
     assert service._invocation_policies is invocation_policies
+    without = await module._automation_access_service_for(entrypoint, config=object(), with_policies=False)
+    assert without._invocation_policies is None
     assert (
         service._project_person_controls._authorization_port
         is entrypoint.project_authorization_port

@@ -1,10 +1,10 @@
-"""W578: the Hub's Card participant in the ONE generalized commit protocol (W581 kernel).
+"""The Hub's Card participant in the ONE generalized commit protocol.
 
 The generic ``Coordinator`` runs prepare, one durable decision and finish for
 one participant or several; this module is the Hub's ``Participant`` for it.
 It never takes a candidate from the caller of ``prepare``: it resolves the
 transaction's exact intent BY TRANSACTION ID from a trusted intent source,
-stages it through the existing W578 participant (fence, serving marker,
+stages it through the existing participant (fence, serving marker,
 prepared receipt with its effects), and on ``finish`` materializes exactly
 the decision the coordinator's store recorded (applying effects only for
 COMMITTED). One-Card and multi-Card edits use this same code.
@@ -57,7 +57,7 @@ def receipt_digest(receipt: Mapping[str, Any]) -> str:
 
 def dependency_revisions(reads: Sequence[Mapping[str, Any]] = (), *, catalog_version_digest: str = "",
                          ) -> dict[str, int]:
-    """The projection's ``dependency_revisions`` for read reservations (W502; kernel: values int >= 1).
+    """The projection's ``dependency_revisions`` for read reservations.
 
     ``card:<subject_hash>:<access_id>`` -> the unchanged Card's exact revision;
     ``card-absent:<subject_hash>:<access_id>`` -> 1, meaning that Card must not exist;
@@ -80,9 +80,9 @@ def reads_from_dependencies(dependencies: Any) -> list[dict[str, Any]]:
 
     A reservation is exclusive: while one transaction is prepared on a
     dependency Card, another that reads or writes it is refused
-    (card_dependency_reserved). Within one Problem Board project the
+    (card_dependency_reserved). Within one project of the host the
     board's own fence already serializes; this is only seen across projects
-    that share a Control (EMain #603).
+    that share a Control.
     """
     if not isinstance(dependencies, Mapping):
         raise DecisionRefused("card_dependency_invalid")
@@ -122,24 +122,24 @@ def hub_participant_input(*, original: CardAuthority, candidate: CardAuthority, 
                           effects: Sequence[Mapping[str, Any]] = (),
                           reads: Sequence[Mapping[str, Any]] = (),
                           catalog_version_digest: str = "") -> dict[str, Any]:
-    """The Hub's v2 ``participant_inputs[PARTICIPANT]`` for one Card change (W581 v2 kernel).
+    """The Hub's v2 ``participant_inputs[PARTICIPANT]`` for one Card change.
 
-    This is the ONLY shape the Hub stages (EMain C1, 2026-10-06): an initiator
-    such as Problem Board writes exactly these values; the shared vectors in
-    ``tests/fixtures/w502_hub_participant_vectors.json`` pin them for both sides.
+    This is the ONLY shape the Hub stages: an initiator
+    such as the project host writes exactly these values. The shared test vectors
+    pin them for both sides.
 
     - ``binding_kind`` is ``connection-hub.card``; ``binding_ref`` the access id;
       ``target_scope`` the Card's storage scope, sha256(grantor_subject) hex.
     - ``target_incarnation`` is max(1, base Card revision). A Card is never
       recreated under the same access id (ids are minted, revisions only grow,
-      a revoked Card keeps its id), so the revision is the incarnation
-      (EMain N2); it adds no identity beyond ``before_revision``.
+      a revoked Card keeps its id), so the revision is the incarnation;
+      it adds no identity beyond ``before_revision``.
     - ``dependency_revisions`` is ``{}``; ``provisioning`` is ``{}``.
     - ``actor_kind`` is ``caller`` (an authenticated actor other than the
       grantor, such as a project admin) or ``grantor``; the initiator's own
       projection keeps its own vocabulary (human/agent), never normalized here.
     - ``candidate_digest`` binds the base revision, the complete candidate and
-      every effect (Ops B1), so the one global digest decides on exactly what
+    every effect, so the one global digest decides on exactly what
       the Hub applies. The actor is the authenticated caller's, never a payload's.
     """
     return {
@@ -163,12 +163,12 @@ def hub_projection(intent: GlobalIntent) -> dict[str, Any]:
 
 def card_intent_payload_digest(*, original: CardAuthority, candidate: CardAuthority,
                                effects: Sequence[Mapping[str, Any]] = ()) -> str:
-    """The Hub projection's ``candidate_digest`` for this Card change (Ops B1; W502 v2).
+    """The Hub projection's ``candidate_digest`` for this Card change.
 
     sha256 of the kernel's canonical bytes of {access_id, original_revision,
     candidate, effects}, effect order kept: the value Apps freezes as
-    ``participant_candidates["connection-hub.card"]`` and hashes the same way
-    (CodeApp 16:58). It binds the base revision, the complete candidate and
+    ``participant_candidates["connection-hub.card"]`` and hashes the same way.
+    It binds the base revision, the complete candidate and
     every effect, so the one global decision covers exactly what the Hub applies.
     """
     return candidate_value_digest(candidate_value(original=original, candidate=candidate, effects=effects))
@@ -197,19 +197,19 @@ class CardIntent:
     original: CardAuthority
     candidate: CardAuthority
     effects: tuple[Mapping[str, Any], ...] = ()
-    # The authenticated action and actor this change was staged under (CodeApp
-    # 17:25): kept with the intent and compared EXACTLY with the projection.
+    # The authenticated action and actor this change was staged under:
+    # kept with the intent and compared EXACTLY with the projection.
     action: str = ""
     actor_subject: str = ""
     actor_kind: str = ""
-    # W502 read reservations: unchanged dependency Cards held through finish.
+    # Unchanged dependency Cards held through finish.
     reads: tuple[Mapping[str, Any], ...] = ()
-    # W502 inbound participant: the configured authority that staged this
+    # The configured authority that staged this
     # intent ("" = the Hub's own decision store) and the verified scope value
     # it was staged under. Readers route the decision by the authority.
     authority: str = ""
     scope: str = ""
-    # W502: the active catalog version digest this transaction reserves ("" when none).
+    # The active catalog version digest this transaction reserves ("" when none).
     catalog: str = ""
 
     # Frozen version supplied by a pre-begin plan. These are storage inputs,
@@ -270,7 +270,7 @@ class CardGroupMemberIntent:
 
 @dataclass(frozen=True)
 class CardGroupIntent:
-    """W578: what one transaction may do to several Cards; immutable once recorded.
+    """What one transaction may do to several Cards; immutable once recorded.
 
     The members are in the group's canonical (subject_hash, access_id) order;
     the group's reads, catalog and effects are staged on its lead member.
@@ -286,7 +286,7 @@ class CardGroupIntent:
     authority: str = ""
     scope: str = ""
     catalog: str = ""
-    # W502 lane D: the group's dependencies by reference to a Hub-sealed collection (never with reads).
+    # The group's dependencies by reference to a Hub-sealed collection (never with reads).
     collection: Mapping[str, Any] | None = None
 
     def candidate_value(self) -> dict[str, Any]:
@@ -327,7 +327,7 @@ class CardGroupIntent:
 
 @dataclass(frozen=True)
 class CardReadSetIntent:
-    """W578: the Cards, absences and catalog one transaction holds without changing any Card."""
+    """The Cards, absences and catalog one transaction holds without changing any Card."""
 
     transaction_id: str
     intent_digest: str
@@ -337,7 +337,7 @@ class CardReadSetIntent:
     actor_kind: str = ""
     authority: str = ""
     scope: str = ""
-    # W502 lane D: a bounded reference to a Hub-sealed collection instead of reads (never both).
+    # A bounded reference to a Hub-sealed collection instead of reads (never both).
     collection: Mapping[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
@@ -366,7 +366,7 @@ class CardReadSetIntent:
 
 @dataclass(frozen=True)
 class CardEffectsIntent:
-    """W578: one owner's bounded effects under one decision, changing no Card (card_effects.py)."""
+    """One owner's bounded effects under one decision, changing no Card (card_effects.py)."""
 
     transaction_id: str
     intent_digest: str
@@ -514,7 +514,7 @@ class HubCardParticipant:
         projection = hub_projection(record.intent)
         collection = getattr(intent, "collection", None)
         if collection is not None and record.intent.expires_at > collection["deadline"]:
-            # W502 lane D (CodeApp 23:37Z): the decision never outlives the collection it holds.
+            # The decision never outlives the collection it holds.
             raise DecisionRefused("card_intent_not_bound")
         if isinstance(intent, CardGroupIntent):
             return cls._bound_group(intent, projection)
@@ -525,8 +525,8 @@ class HubCardParticipant:
         expected = card_intent_payload_digest(original=intent.original, candidate=intent.candidate,
                                               effects=intent.effects)
         # The global intent names exactly this Card change. Every projection
-        # field the Hub acts on is compared, not only the candidate digest
-        # (Ops, 16:55): a matching digest with another revision, target or
+        # field the Hub acts on is compared, not only the candidate digest:
+        # a matching digest with another revision, target or
         # incarnation must not stage.
         if (projection["candidate_digest"] != expected
                 or projection["participant"] != PARTICIPANT
@@ -548,11 +548,11 @@ class HubCardParticipant:
 
     @staticmethod
     def _bound_read_set(intent: "CardReadSetIntent", projection: Mapping[str, Any]) -> "CardReadSetIntent":
-        """W578: the read set the intent holds is exactly the projection's, field by field."""
+        """The read set the intent holds is exactly the projection's, field by field."""
         from .card_read_set import read_set_candidate_value, verify_read_collection_projection, verify_read_set_projection
         if intent.collection is not None:
-            # W502 lane D: the reference, field by field; the Hub's own collection holds the reads. Its scope
-            # is the verified intent's own qualified scope (CodeApp 23:37Z), never another project's.
+            # The reference, field by field; the Hub's own collection holds the reads. Its scope
+            # is the verified intent's own qualified scope, never another project's.
             if (intent.reads or not intent.scope or intent.collection.get("scope") != intent.scope
                     or verify_read_collection_projection(projection, intent.collection)["catalog"] != intent.catalog):
                 raise DecisionRefused("card_intent_not_bound")
@@ -565,7 +565,7 @@ class HubCardParticipant:
 
     @staticmethod
     def _bound_effects(intent: "CardEffectsIntent", projection: Mapping[str, Any]) -> "CardEffectsIntent":
-        """W578: the owner and effects the intent applies are exactly the projection's, field by field."""
+        """The owner and effects the intent applies are exactly the projection's, field by field."""
         from .card_effects import effects_candidate_value, verify_effects_projection
         checked = verify_effects_projection(projection, effects_candidate_value(intent.subject_hash, intent.effects))
         if (checked["effects"] != [dict(effect) for effect in intent.effects]
@@ -576,13 +576,13 @@ class HubCardParticipant:
 
     @staticmethod
     def _bound_group(intent: "CardGroupIntent", projection: Mapping[str, Any]) -> "CardGroupIntent":
-        """W578: every aggregate field and member the group intent stages, compared with the projection."""
+        """Every aggregate field and member the group intent stages, compared with the projection."""
         from .card_group import verify_group_projection
         if projection.get("binding_kind") != "connection-hub.card-group":
             raise DecisionRefused("card_intent_not_bound")
         verify_group_projection(projection, intent.candidate_value())
         if intent.collection is not None:
-            # W502 lane D: the codec bound the reference; the deps name the collection, never reads.
+            # The codec bound the reference; the deps name the collection, never reads.
             from .card_read_set import read_collection_dependencies
             if (intent.reads or not intent.scope or intent.collection.get("scope") != intent.scope
                     or dict(projection["dependency_revisions"]) != read_collection_dependencies(intent.collection)
@@ -730,7 +730,7 @@ class HubCardParticipant:
         except DecisionRefused as exc:
             if str(exc) != "card_intent_unknown" or decision != "aborted":
                 raise
-            # Ops R1: the initiator crashed between the coordinator's begin and
+            # The initiator crashed between the coordinator's begin and
             # recording this intent. Without an intent nothing was ever staged
             # here (prepare needs it), so the ABORT is a tombstone by id; a late
             # stage is refused anyway by the recorded decision.
@@ -748,7 +748,7 @@ class HubCardParticipant:
             return await self._finish_effects(intent, transaction_id, decision)
         if decision == "aborted" and await read_state(self._store, transaction_id=transaction_id) is None:
             # Never durably prepared here (a lost prepare reply, or a stage
-            # that crashed first): an idempotent abort tombstone (W581 F1),
+            # that crashed first): an idempotent abort tombstone,
             # written under the Card's own section so it cannot race a stage.
             tombstone = await self._service.abort_unstaged_transaction(
                 transaction_id=transaction_id, subject_hash=intent.subject_hash,
@@ -768,7 +768,7 @@ class HubCardParticipant:
         return await self._receipt(decided)
 
     async def _finish_read_set(self, intent: "CardReadSetIntent", transaction_id: str, decision: str) -> Receipt:
-        """W578: an unprepared read set aborts by tombstone; a prepared one releases its fences."""
+        """An unprepared read set aborts by tombstone; a prepared one releases its fences."""
         if decision == "aborted" and await read_state(self._store, transaction_id=transaction_id) is None:
             from .transaction_store import abort_unstaged
             try:
@@ -787,7 +787,7 @@ class HubCardParticipant:
         return await self._receipt(decided)
 
     async def _finish_effects(self, intent: "CardEffectsIntent", transaction_id: str, decision: str) -> Receipt:
-        """W578: an unprepared effects-only transaction aborts by tombstone and releases its fence."""
+        """An unprepared effects-only transaction aborts by tombstone and releases its fence."""
         if decision == "aborted" and await read_state(self._store, transaction_id=transaction_id) is None:
             tombstone = await self._service.abort_unstaged_effects(
                 transaction_id=transaction_id, intent_digest=intent.intent_digest, effects=intent.effects)
@@ -805,7 +805,7 @@ class HubCardParticipant:
         return await self._receipt(decided)
 
     async def _finish_group(self, intent: "CardGroupIntent", transaction_id: str, decision: str) -> Receipt:
-        """W578: an unstaged group aborts by tombstone under its lead's section; otherwise every member."""
+        """An unstaged group aborts by tombstone under its lead's section; otherwise every member."""
         if decision == "aborted" and await read_state(self._store, transaction_id=transaction_id) is None:
             lead = intent.members[0]
             tombstone = await self._service.abort_unstaged_transaction(
@@ -874,7 +874,7 @@ class HubLocalReceiptVerifier:
             local = await read_receipt(self._store, receipt.transaction_id)
         if local is None and "aborted" in states:
             # The Hub's own abort tombstone (R1: no intent recorded; F1: never
-            # staged) is its durable receipt for an ABORT finish (EMain 18:35).
+            # staged) is its durable receipt for an ABORT finish.
             from .transaction_store import tombstone_path
             tombstone = await read_json_or_none(tombstone_path(self._store, receipt.transaction_id))
             if isinstance(tombstone, Mapping) and tombstone.get("transaction_id") == receipt.transaction_id:

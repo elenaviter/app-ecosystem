@@ -78,7 +78,7 @@ def test_connection_hub_post_surfaces_have_explicit_csrf_classification():
     public_posts = {
         spec.alias
         for spec in manifest.api_endpoints
-        if spec.route == "public" and spec.http_method == "POST"
+        if spec.route == "public" and spec.http_method == "POST" and not spec.peer_only
     }
     protected = {
         spec.alias

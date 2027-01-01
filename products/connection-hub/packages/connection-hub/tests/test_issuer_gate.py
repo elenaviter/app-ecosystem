@@ -204,7 +204,7 @@ def test_new_gate_has_no_domain_imports_or_domain_literals():
 
 
 def test_existing_core_domain_coupling_may_only_shrink_from_frozen_base():
-    """Source-derived semantic sets from AE 0a70e21c, not a fungible count.
+    """Source-derived semantic sets, not a fungible count.
 
     Generic authority projection and project_legacy_operations are projections,
     not external issuer policy. The remaining seven domain modules and six
@@ -226,8 +226,8 @@ def test_existing_core_domain_coupling_may_only_shrink_from_frozen_base():
         "connection_hub.delegated_credentials.project_person_access": {"ProjectPersonControlLifecycle"},
     }
     literal_hashes = {
-        "d56746cb3172cf2e7ae14594a613f3f8bb488ba471b0c3e5c9abbbc9bb1e5dad",
-        "a540b93b209946bd580ec329d27ba83247c9f6cb726e6e55cac3c52f4edc7846",
+        "5184c163004722279d64478a82ca9ae285d5034794f7300db4e06e7fe534d45f",
+        "0bd1a5ff79e0030e2f1ce65fa9ed7b730218b9d3d142cb2f5d3af6dc66c4a97a",
         "14898462758d22d38aacc8ba3297704724549f4e1d649e14171f6a0900c627f0",
         "06ed40204c58d75ab21d9ccb9696d36729917dbe5ba09a56aa3365a89d2efa60",
         "923dd485b40ca3018d1abe3e4bac0a6339fe06c939d81ccc6115cf2a6726f011",

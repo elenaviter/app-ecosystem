@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""A project's External MCP switch over its members' own connectors (W918).
+"""A project's External MCP switch over its members' own connectors.
 
 A person's or agent's custom MCP connectors are their own resources, one per
 connector (``urn:connection-hub:remote-mcp:<connector-id>``), resolved under
@@ -61,7 +61,7 @@ EXTERNAL_MCP_FAMILY_ID = "user_external_mcp"
 EXTERNAL_A2A_FAMILY_ID = "user_external_a2a"
 
 # The closed set of the caller's own connector kinds a project switch decides
-# (W937 adds remote A2A next to W918's remote MCP): the resource kind, its URN
+# (remote MCP and remote A2A): the resource kind, its URN
 # prefix, the Hub's own connector predicate, and the project Control property
 # that switches it. Each kind has its own switch; neither ever folds.
 FAMILY_KINDS = {

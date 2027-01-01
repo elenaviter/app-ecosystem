@@ -1,4 +1,4 @@
-"""W502 phase 3: the Hub transport reads its provider, operation and refusal map from binding configuration."""
+"""The Hub transport reads its provider, operation and refusal map from binding configuration."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from connection_hub.delegated_credentials.cards.authority_transport import (
 from connection_hub.delegated_credentials.cards.card_participant import PARTICIPANT
 from connection_hub.delegated_credentials.cards.transaction_authority_v2 import PROTOCOL, TransactionAuthorityRefused
 
-# Problem Board's values (CodeApp 18:06, Apps 8e1e2e12) live in ITS binding configuration, not Hub source.
+# the project host's values live in ITS binding configuration, not Hub source.
 PB_BINDING = {
     "bundle_id": "problem-board@1-0",
     "operation": "project_card_transaction_authority",
@@ -146,7 +146,7 @@ async def test_end_to_end_with_the_real_board_signer_behind_the_configured_call(
 
 @pytest.mark.asyncio
 async def test_the_platform_adds_no_session_identity_to_the_signed_authority_request():
-    """Live 2026-10-09 23:01Z (managed edit): a flat body took the session's user_id and the host refused it."""
+    """Seen live: a flat body took the session's user_id and the host refused it."""
     seen = {}
 
     async def route(*, bundle_id, operation, data):

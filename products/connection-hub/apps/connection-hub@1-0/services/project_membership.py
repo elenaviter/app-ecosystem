@@ -53,7 +53,7 @@ BundleOperationCaller = Callable[..., Awaitable[Mapping[str, Any]]]
 
 
 def _named_authorities(entrypoint: Any) -> dict[str, AuthorityConfig] | None:
-    """W374: the descriptor's named ``authorities``, or None to read the legacy block.
+    """The descriptor's named ``authorities``, or None to read the legacy block.
 
     A non-empty ``authorities`` block replaces ``project_membership.provider``
     entirely; the two are never mixed. An invalid block raises by name.
@@ -91,7 +91,7 @@ def _legacy_provider(entrypoint: Any) -> Mapping[str, Any]:
 
 
 def _scope_fields(scope_ref: str) -> dict[str, str]:
-    """W374 (b): the authority's scope, sent both ways for one transition.
+    """The authority's scope, sent both ways for one transition.
 
     ``scope_ref`` is the generic name and ``project_ref`` the one older hosts
     read; both carry the same value. The Hub never parses it: only the host
@@ -183,7 +183,7 @@ class BundleOperationProjectMembershipResolver:
                 data={**_scope_fields(project_ref), "subject": subject},
             )
         except Exception as exc:
-            # W587 follow-up C: the host application still starting (a board
+            # The host application still starting (a board
             # reload) is named, so the Card says it is restarting. A string,
             # not the package constant: this file reloads without a rebuild.
             reason = (
@@ -223,7 +223,7 @@ class BundleOperationProjectMembershipResolver:
                 if isinstance(membership.get("evidence"), Mapping)
                 else {}
             ),
-            # W502: the host's exact project Control Card, if it has one.
+            # The host's exact project Control Card, if it has one.
             project_control=membership.get("project_control"),
         )
 
@@ -232,7 +232,7 @@ DEFAULT_AGENT_CARD_OPERATION = "project_agent_card_authorize"
 
 
 class BundleOperationAgentCardAuthorizer:
-    """Ask the project host whether this person may open or change an agent's Card (W319).
+    """Ask the project host whether this person may open or change an agent's Card.
 
     Request-bound like the membership question: the host answers for the
     person whose session made the Connection Hub call.
@@ -282,7 +282,7 @@ def descriptor_agent_card_port(
     *,
     caller: BundleOperationCaller = call_bundle_operation,
 ) -> BundleOperationAgentCardAuthorizer | RefusingAgentCardAuthorizationPort:
-    """The agent Card question goes to the ``agent_card`` authority (W374).
+    """The agent Card question goes to the ``agent_card`` authority.
 
     Without named authorities, ``project_membership.provider.agent_card_operation``
     names the operation as before; without a bundle it fails closed.
@@ -312,7 +312,7 @@ DEFAULT_CONTROL_CARD_OPERATION = "project_control_card_authorize"
 
 
 class BundleOperationControlCardAuthorizer:
-    """Ask the project host whether this person may read or change the project's Control Card (W260).
+    """Ask the project host whether this person may read or change the project's Control Card.
 
     Request-bound like the membership question: the host answers for the
     person whose session made the Connection Hub call, and names the Card's
@@ -367,7 +367,7 @@ def descriptor_control_card_port(
     *,
     caller: BundleOperationCaller = call_bundle_operation,
 ) -> BundleOperationControlCardAuthorizer | RefusingProjectControlCardAuthorizationPort:
-    """The Control Card question goes to the ``control_card`` authority (W374).
+    """The Control Card question goes to the ``control_card`` authority.
 
     Without named authorities, ``project_membership.provider.control_card_operation``
     names the operation as before; without a bundle it fails closed.
@@ -453,7 +453,7 @@ SecretResolver = Callable[[str], Awaitable[str]]
 
 
 class BundleOperationGitHubAuthorizer:
-    """Ask the project host whether an agent may use GitHub for one repository (W371).
+    """Ask the project host whether an agent may use GitHub for one repository.
 
     Not request-bound: the question is asked for an agent whose Card bearer
     Connection Hub authenticated, so there is no person session to forward.
@@ -485,10 +485,10 @@ class BundleOperationGitHubAuthorizer:
         not_configured = {
             "ok": False,
             "error": "project_github_peer_proof_not_configured",
-            "message": "GitHub access waits for the board peer proof.",
+            "message": "GitHub access waits for the project app's peer proof.",
         }
         if self._config_error:
-            # W374: an invalid authorities block refuses by its own name.
+            # An invalid authorities block refuses by its own name.
             return {"ok": False, "error": self._config_error,
                     "message": "GitHub access waits for a valid credential_release authority."}
         if not self._bundle_id or not self._secret_ref:
@@ -514,11 +514,11 @@ class BundleOperationGitHubAuthorizer:
             )
         except Exception as exc:
             if "does not support operation" in str(exc):
-                # A board released before W371 has no such operation.
+                # An older project host has no such operation.
                 return {
                     "ok": False,
                     "error": "project_github_board_update_required",
-                    "message": "GitHub access waits for a board update.",
+                    "message": "GitHub access waits for an update of the project app.",
                 }
             _log_provider_failure(
                 "project_github_provider_unavailable", self._bundle_id, self._operation, exc
@@ -558,13 +558,22 @@ def _guard_denial(response: Any) -> str:
     return reason or f"http_{status}"
 
 
+def credential_release_authority(entrypoint: Any) -> tuple[str, str]:
+    """The application Connection Hub asks with its own signature, and where their shared secret stands."""
+    named, authority = _named_authority(entrypoint, CREDENTIAL_RELEASE)
+    if named:
+        return (authority.bundle_id, authority.peer_proof_secret_ref) if authority is not None else ("", "")
+    provider = _legacy_provider(entrypoint)
+    return clean_text(provider.get("bundle_id")), clean_text(provider.get("peer_proof_secret_ref"))
+
+
 def descriptor_github_authorizer(
     entrypoint: Any,
     *,
     resolve_secret: SecretResolver,
     caller: BundleOperationCaller = call_bundle_operation,
 ) -> BundleOperationGitHubAuthorizer:
-    """The GitHub question goes to the ``credential_release`` authority (W374).
+    """The GitHub question goes to the ``credential_release`` authority.
 
     Without named authorities, ``project_membership.provider`` names the
     operation (``github_authorize_operation``) and ``peer_proof_secret_ref``
@@ -600,6 +609,7 @@ __all__ = [
     "BundleOperationGitHubAuthorizer",
     "BundleOperationProjectMembershipResolver",
     "RefusingProjectAuthorizationPort",
+    "credential_release_authority",
     "descriptor_github_authorizer",
     "descriptor_project_authorization_port",
     "project_membership_config",

@@ -87,7 +87,7 @@ class RedisCardCredentialHandleStore:
         await self._store.remove(authority.access_id)
 
     async def binding_identity(self, access_id: str) -> None:
-        """W606: Redis records are read by Card id alone and bind no revision, so nothing can go stale."""
+        """Redis records are read by Card id alone and bind no revision, so nothing can go stale."""
         return None
 
 
@@ -111,7 +111,7 @@ class PostgresCardCredentialHandleStore:
         self._resident_secrets = resident_secrets
 
     async def binding_identity(self, access_id: str) -> dict[str, Any] | None:
-        """W606: the active row's pinned identity for a coordinated edit, or None (no row, or not active).
+        """The active row's pinned identity for a coordinated edit, or None (no row, or not active).
 
         Read when the edit's intent is built, so the identity is fixed in the
         decision before STAGE; the bearer itself is never read here.
@@ -135,7 +135,7 @@ class PostgresCardCredentialHandleStore:
             created_at=binding["prepared_at"], expires_at=binding["expires_at"])
 
     async def stage_rewrap(self, transaction_id: str, access_id: str, binding: Mapping[str, Any]) -> None:
-        """W606 STAGE for an agent row: prepare the same bearer's envelope at the AFTER Card under its fixed ref.
+        """Prepare the same bearer's envelope at the AFTER Card under its fixed ref.
 
         A resident secret's envelope is bound to the Card revision and expiry
         (``resident_secrets.resolve``), so the row can only move to a fresh
@@ -146,7 +146,7 @@ class PostgresCardCredentialHandleStore:
         await self._resident_secrets.prepare_rewrap(self._rewrap_record(transaction_id, access_id, binding))
 
     async def commit_rewrap(self, transaction_id: str, access_id: str, binding: Mapping[str, Any]) -> str:
-        """W606 COMMIT: install the prepared envelope on the row still pinned at STAGE; ``applied`` or ``superseded``."""
+        """Install the prepared envelope on the row still pinned at STAGE; ``applied`` or ``superseded``."""
         from connection_hub.delegated_credentials.cards.handle_binding import binding_identity_digest
         from connection_hub.delegated_credentials.cards.handle_metadata import CardHandleMetadataConflict
 
@@ -169,11 +169,11 @@ class PostgresCardCredentialHandleStore:
         return "applied"
 
     async def discard_rewrap(self, transaction_id: str, access_id: str, binding: Mapping[str, Any]) -> None:
-        """W606 ABORT, or a superseded COMMIT: the prepared envelope goes; the active row keeps its old ref."""
+        """The prepared envelope goes; the active row keeps its old ref."""
         await self._resident_secrets.discard_rewrap(self._rewrap_record(transaction_id, access_id, binding))
 
     async def advance_binding(self, access_id: str, **binding: Any) -> str:
-        """W606: the compare-and-set the ``handle_binding`` effect applies at COMMIT."""
+        """The compare-and-set the ``handle_binding`` effect applies at COMMIT."""
         advance = getattr(self._metadata, "advance_binding", None)
         if advance is None:
             raise CardCredentialHandleUnavailable("card_handle_binding_unavailable", access_id=access_id)
@@ -221,7 +221,7 @@ class PostgresCardCredentialHandleStore:
         authority: CardAuthority,
         metadata: CardHandleMetadata,
     ) -> None:
-        """A credential belongs to its Card, not to one Card revision (operator, 2026-10-09).
+        """A credential belongs to its Card, not to one Card revision.
 
         A Card edit or a refresh moves the Card's revision and expiry; the credential stays valid until its own
         revocation or expiry, or the Card's revocation (checked on the live Card at use). So a read checks only

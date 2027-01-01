@@ -12,7 +12,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Literal
 
 ACCESS_DESCRIBE_TOOL = "connection_hub_access_describe"
 DISCOVER_REQUESTABLE = "discover_requestable"
@@ -568,6 +568,8 @@ class ProviderTool:
     description: str = ""
     input_schema: Mapping[str, Any] = field(default_factory=dict)
     output_schema: Mapping[str, Any] | None = None
+    shown_files: tuple[str, ...] = ()   # arguments that hold files a person opens before the call goes out
+    place_for_files: bool = False   # it only gives a place where the caller's program lays a file, for a call that names it
 
     def __post_init__(self) -> None:
         operation = _operation(self.operation, reason="provider_tool_invalid")
@@ -650,6 +652,8 @@ class GatewayTool:
     description: str
     input_schema: Mapping[str, Any]
     output_schema: Mapping[str, Any] | None = None
+    shown_files: tuple[str, ...] = ()   # arguments that hold files a person opens before the call goes out
+    place_for_files: bool = False   # it only gives a place where the caller's program lays a file, for a call that names it
 
     def __post_init__(self) -> None:
         name = str(self.name or "").strip()
@@ -693,6 +697,8 @@ class GatewayTool:
                     "accepted_descriptor_identity": (
                         self.route.accepted_descriptor_identity
                     ),
+                    **({"shown_files": list(self.shown_files)} if self.shown_files else {}),
+                    **({"place_for_files": True} if self.place_for_files else {}),
                 }
             }
         return result
@@ -720,11 +726,37 @@ class ProviderCallAdmission:
         object.__setattr__(self, "retryable", bool(self.retryable))
 
 
+FieldErrorKind = Literal["missing", "unknown", "kind"]
+
+
+@dataclass(frozen=True)
+class FieldError:
+    name: str
+    wrong: FieldErrorKind
+
+
+@dataclass(frozen=True)
+class OwnRefusal:
+    """Details produced by a local check and carried outside the provider result."""
+
+    reason: str
+    fields: tuple[FieldError, ...]
+    more: int
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "reason": self.reason,
+            "fields": [{"name": error.name, "wrong": error.wrong} for error in self.fields],
+            "more": self.more,
+        }
+
+
 @dataclass(frozen=True)
 class ProviderCallResult:
     structured_content: Any
     content: tuple[Mapping[str, Any], ...] = ()
     is_error: bool = False
+    own_refusal: OwnRefusal | None = None
 
     def __post_init__(self) -> None:
         object.__setattr__(
@@ -786,6 +818,8 @@ class GatewayCallResult:
                 "replay": self.replay,
             }
         }
+        if self.result.own_refusal is not None:
+            payload["_meta"]["connection_hub"]["own_refusal"] = self.result.own_refusal.to_public_dict()
         return payload
 
 

@@ -1,7 +1,7 @@
 """The loopback callback that receives a browser authorization response.
 
 Adapted from KDCube's ``kdcube_cli.management.callback`` (MIT, same copyright
-holder) so the caller layer needs no KDCube package (W322).
+holder) so the caller layer needs no KDCube package.
 """
 
 from __future__ import annotations

@@ -187,7 +187,7 @@ device authorization was available. Reconnect still uses that profile's recorded
 `client_id`, so the Card stays the same. Device login is built into the server:
 every public native dynamic client (application type `native`, token endpoint
 authentication `none`) holds the device grant. New registrations get it, and
-the Connection Hub release with the W414 Card continuity check grants it to
+the Connection Hub release with the Card continuity check grants it to
 existing clients itself; a release step later records it in their stored
 registrations, adding only that grant and changing nothing else. After
 that release, `connection-hub profile reconnect <profile> --device` works for an

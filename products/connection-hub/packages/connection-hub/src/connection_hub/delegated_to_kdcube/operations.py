@@ -14,9 +14,10 @@ import logging
 
 import inspect
 import time
-from typing import Any, Callable, Mapping
+from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import urlencode
 
+from connection_hub.connect_return import require_person_who_started
 from connection_hub.delegated_to_kdcube.adapters import resolve_adapter
 from connection_hub.delegated_to_kdcube.broker import DelegatedToKdcubeBroker
 from connection_hub.delegated_to_kdcube.models import (
@@ -36,6 +37,7 @@ from connection_hub.delegated_to_kdcube.oauth import (
 )
 from connection_hub.delegated_to_kdcube.refresh_lock import RefreshLock, default_refresh_lock
 from connection_hub.delegated_to_kdcube.store import (
+    AccountLockUnavailable,
     DelegatedToKdcubeStore,
     account_id_for,
     credential_id_for,
@@ -103,6 +105,23 @@ async def _resolve_client_secret(
 LOGGER = logging.getLogger("kdcube.connections.delegated_to_kdcube")
 
 
+class NothingGranted(ValueError):
+    """The person finished the sign-in and allowed none of the requested claims."""
+
+    def __init__(self, provider_label: str, left_out: list[str]) -> None:
+        super().__init__("nothing_granted")
+        self.provider_label = provider_label
+        self.left_out = left_out
+
+
+def _sign_in(adapter_id: str) -> str:
+    """``window``: the provider's own page asks. ``password``: Connection Hub's page takes one. ``""``: nobody can connect it."""
+    try:
+        return "password" if resolve_adapter(adapter_id).kind == "app_password" else "window"
+    except KeyError:
+        return ""
+
+
 class DelegatedToKdcubeOperations:
     """Operation facade used by Connection Hub routes and tests."""
 
@@ -112,9 +131,14 @@ class DelegatedToKdcubeOperations:
         config: DelegatedToKdcubeConfig,
         store: DelegatedToKdcubeStore,
         consent_granted_notifier: Callable[..., Any] | None = None,
+        connects_new: Callable[[str, str], Awaitable[bool]] | None = None,
     ) -> None:
         self.config = config
         self.store = store
+        # Asked with provider and account id before an account that isn't there is stored. The id is made from the account,
+        # so one that was removed comes back under it: what was allowed to the earlier one must have ended. False: it is not
+        # certain, and nothing is connected.
+        self.connects_new = connects_new
         # Called (best-effort) after a consent persists, with the granted
         # facts — the hub binds it to author `connections.consent.granted`
         # conversation events for pending demands (see consent_demand.py).
@@ -166,10 +190,14 @@ class DelegatedToKdcubeOperations:
             self.config.enabled,
             len(accounts),
         )
+        providers = self.config.to_dict(include_client_ids=True)["providers"]
+        for position, (key, provider) in enumerate(self.config.providers.items()):
+            # the order of the settings, and how a person connects an account
+            providers[key].update(position=position, sign_in=_sign_in(provider.adapter))
         return {
             "ok": True,
             "enabled": self.config.enabled,
-            "providers": self.config.to_dict(include_client_ids=True)["providers"],
+            "providers": providers,
             "accounts": [await self._public_account(account) for account in accounts],
         }
 
@@ -182,7 +210,8 @@ class DelegatedToKdcubeOperations:
         # provider may refuse a token whose stored expiry still looks valid.
         metadata = dict(account.metadata or {})
         persisted = as_str(metadata.get("credential_status"))
-        if persisted in {"reconnect_required", "missing", "revoked"}:
+        # "missing" is never taken from the record: what was just read says it better.
+        if persisted in {"reconnect_required", "revoked"}:
             data["credential_status"] = persisted
             data["reconnect_required"] = persisted != "revoked"
             data["credential_message"] = (
@@ -190,7 +219,7 @@ class DelegatedToKdcubeOperations:
                 if persisted == "reconnect_required"
                 else data.get("credential_message") or ""
             )
-        for key in ("credential_status_at", "last_error", "last_error_at"):
+        for key in () if persisted == "missing" else ("credential_status_at", "last_error", "last_error_at"):
             value = metadata.get(key)
             if value:
                 data[key] = value
@@ -339,10 +368,21 @@ class DelegatedToKdcubeOperations:
         )
         from .store import AccountDisconnectPending
 
+        unavailable = {"ok": False, "error": "account_storage_unavailable", "retryable": True, "status": 503,
+                       "message": "It could not be connected. Try again."}
+        if self.connects_new is not None:
+            account_id = account.account_id or account_id_for(
+                provider_id=provider_id, connector_app_id=connector_app_id,
+                external_subject=account.external_subject, workspace=account.workspace)
+            if (await self.store.get_account(account_id, for_write=True) is None
+                    and not await self.connects_new(provider_id, account_id)):
+                return unavailable
         try:
             stored = await self.store.upsert_account(account)
+        except AccountLockUnavailable:
+            return unavailable
         except AccountDisconnectPending:
-            # W578: a disconnect of this account is being decided; the person retries.
+            # A disconnect of this account is being decided; the person retries.
             return {"ok": False, "error": "account_disconnect_pending", "retryable": True, "status": 409,
                     "message": "This account is being disconnected. Try connecting it again in a moment."}
         credential_id = stored.credential_id or credential_id_for(stored.account_id)
@@ -388,6 +428,8 @@ class DelegatedToKdcubeOperations:
                         metadata=stored.metadata,
                     )
                 )
+            except AccountLockUnavailable:
+                return unavailable
             except AccountDisconnectPending:
                 return {"ok": False, "error": "account_disconnect_pending", "retryable": True, "status": 409,
                         "message": "This account is being disconnected. Try connecting it again in a moment."}
@@ -528,6 +570,8 @@ class DelegatedToKdcubeOperations:
         state_store: OAuthStateStore,
         state_secret: str,
         client_secret_resolver: Callable[..., Any],
+        signed_in_user_id: str,
+        consumed_state: Mapping[str, Any] | None = None,
         refresh_lock: RefreshLock | None = None,
     ) -> dict[str, Any]:
         LOGGER.info(
@@ -536,10 +580,18 @@ class DelegatedToKdcubeOperations:
             state_digest(state),
             bool(code),
         )
-        payload = await consume_oauth_state(state_store, state=state, secret=state_secret)
+        # The callback consumes an opaque state itself to learn whose store to
+        # open; it hands the consumed payload over instead of consuming twice.
+        payload = (
+            dict(consumed_state)
+            if consumed_state is not None
+            else await consume_oauth_state(state_store, state=state, secret=state_secret)
+        )
         user_id = as_str(payload.get("user_id"))
         if user_id != self.store.user_id:
             raise ValueError("OAuth state user does not match integration store")
+        # Before the exchange, so that a refused return leaves nothing at the provider either.
+        require_person_who_started(started_by=user_id, signed_in=signed_in_user_id)
         provider_id = as_str(payload.get("provider_id"))
         connector_app_id = as_str(payload.get("connector_app_id"))
         account_id = as_str(payload.get("account_id"))
@@ -580,8 +632,8 @@ class DelegatedToKdcubeOperations:
         # Google returns the ACTUALLY-granted scopes in the token response's
         # `scope`. It can be narrower than requested (granular consent, or a
         # scope not registered on the OAuth consent screen), which is exactly
-        # how "insufficient authentication scopes" happens at call time while
-        # the account still shows the claim. Log requested-vs-granted verbatim.
+        # how "insufficient authentication scopes" happens at call time. Only
+        # the claims it covers are kept, below. Log requested-vs-granted verbatim.
         LOGGER.info(
             "[delegated.oauth] token exchanged user=%s provider=%s connector=%s has_access_token=%s has_refresh_token=%s expires_in=%s granted_scope=[%s] requested_claims=[%s] state=%s",
             user_id,
@@ -607,7 +659,15 @@ class DelegatedToKdcubeOperations:
             bool(profile.get("display_name") or profile.get("name") or profile.get("email")),
             state_digest(state),
         )
-        claims = tuple(as_str_list(payload.get("claims")))
+        requested = as_str_list(payload.get("claims"))
+        claims = tuple(adapter.granted_claims(requested, provider.claims, token.get("scope")))
+        left_out = [
+            provider.claims[claim].label or claim
+            for claim in requested if claim not in claims and claim in provider.claims
+        ]
+        if requested and not claims:
+            # Nothing is stored, and an account that is connected already stays as it is.
+            raise NothingGranted(adapter.label or provider_id, left_out)
         credential = {
             "oauth": True,
             **token,
@@ -665,6 +725,8 @@ class DelegatedToKdcubeOperations:
             "connector_app_id": connector_app_id,
             "user_id": user_id,
             "account": connected.get("account"),
+            "provider_label": adapter.label or provider_id,
+            "left_out": left_out,
             "return_hint": as_str(payload.get("return_hint")),
         }
 
@@ -684,6 +746,10 @@ class DelegatedToKdcubeOperations:
         """True when this account's provider can be told that the access it gave ends."""
         adapter, _ = self._access_adapter(account)
         return bool(adapter is not None and adapter.access_settings_url)
+
+    @staticmethod
+    def disconnect_not_now() -> dict[str, Any]:
+        return {"ok": False, "removed": False, "error": "account_storage_unavailable", "retryable": True, "status": 503}
 
     async def disconnect_ending_access(
         self,
@@ -709,6 +775,8 @@ class DelegatedToKdcubeOperations:
             credential = await self.store.get_credential(credential_id)
             try:
                 result = dict(await remove())
+            except AccountLockUnavailable:
+                return self.disconnect_not_now()  # nothing was removed, so the access stays as it is
             except Exception:
                 await self._end_access(account, credential, client_secret_resolver=client_secret_resolver)
                 raise
@@ -720,7 +788,9 @@ class DelegatedToKdcubeOperations:
         result.update({"provider_access": "not_confirmed", "provider_settings_url": adapter.access_settings_url})
         if result.get("removed"):
             label = adapter.label or account.provider_id
-            result["message"] = (f"Disconnected here. {label} did not confirm that the access it gave has ended, "
+            result["message"] = (f"Disconnected here, and our key is deleted. End the access at {label} too, in your {label} settings."
+                                 if not adapter.can_end_access else
+                                 f"Disconnected here. {label} did not confirm that the access it gave has ended, "
                                  f"so it can work for some hours more. End it now in your {label} settings.")
         return result
 
@@ -731,6 +801,8 @@ class DelegatedToKdcubeOperations:
         ended, reason = False, ""
         try:
             adapter, connector_app = self._access_adapter(account)
+            if adapter is not None and not adapter.can_end_access:
+                return False
             client_secret = await _resolve_client_secret(
                 client_secret_resolver,
                 provider_id=account.provider_id,

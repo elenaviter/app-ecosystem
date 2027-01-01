@@ -213,7 +213,7 @@ def resource_selection_rows(
     requested_selector, _requested_literal = resolve_declared_resource(cfg, resource)
     # The request's own row is never offered again as a child: neither its
     # selector nor, for an exact secret that resolves to itself, its row
-    # pattern, which would cover every secret (W929).
+    # pattern, which would cover every secret.
     seen = {
         selector
         for selector in (requested_selector, str(request_cfg.resource or "").strip())
@@ -223,7 +223,7 @@ def resource_selection_rows(
     for candidate in cfg.resources:
         if candidate.resource == "*" or candidate.selector_type == "kdcube_secret":
             # Secrets are offered one by one, as the request; the secret row's
-            # pattern is never a child row (W929).
+            # pattern is never a child row.
             continue
         selector, literal = resolve_declared_resource(cfg, candidate.resource)
         if not selector or selector in seen:

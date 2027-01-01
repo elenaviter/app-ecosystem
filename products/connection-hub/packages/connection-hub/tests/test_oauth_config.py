@@ -153,10 +153,10 @@ def test_resource_authorization_profiles_expand_against_its_operation_catalog():
 
 
 def test_a_profile_belongs_only_to_the_resource_that_declares_it():
-    """W272, 2026-09-24: `pb worker authorize --replace-card` requests no
+    """`worker authorize --replace-card` requests no
     resource, and the consent page showed the worker operations under "All
-    platform and application APIs" as well as under Problem Board. The
-    operator: "why the permissions that have nothing to do with 'all
+    platform and application APIs" as well as under the project host. The
+    the rule: "why the permissions that have nothing to do with 'all
     services' are there? remove that". A profile's operations live on the
     service that declares the profile and nowhere else."""
 

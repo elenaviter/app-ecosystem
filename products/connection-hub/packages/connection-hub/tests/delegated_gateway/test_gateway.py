@@ -432,6 +432,30 @@ async def test_access_describe_is_complete_current_and_secret_free():
 
 
 @pytest.mark.asyncio
+async def test_describe_one_tool_distinguishes_an_outage_from_a_removed_grant():
+    entry = resource("urn:external:a", operations=("search",))
+    provider = FakeProvider.for_resources("external", "fake_external", entry)
+    gateway, cards, _policy, _audit = gateway_for(card(entry), provider)
+    tool = next(one for one in await gateway.list_tools(caller()) if one.route is not None)
+
+    async def current():
+        answer = await gateway.call_tool(
+            caller(), tool_name=ACCESS_DESCRIBE_TOOL, arguments={"for_tool": tool.name}, invocation_id="",
+        )
+        return answer.result.structured_content["tool"]
+
+    assert await current() == {"name": tool.name, "available": True}
+    provider.fail_descriptor.add(entry.resource_id)
+    assert await current() == {
+        "name": tool.name, "available": False, "reason": "resource_provider_unavailable", "retryable": True,
+    }
+
+    cards.current = card(replace(entry, state="disabled"), revision=2)
+    assert await current() == {"name": tool.name, "available": False, "reason": "tool_not_in_current_card"}
+    assert provider.calls == []
+
+
+@pytest.mark.asyncio
 async def test_requestable_discovery_requires_capability_and_applies_all_bounds():
     granted = resource("urn:req:granted")
     provider = FakeProvider.for_resources("external", "fake_external", granted)
@@ -555,6 +579,16 @@ async def test_argument_result_inventory_and_audit_limits_are_fail_closed():
     assert oversized_arguments.value.reason == "tool_arguments_too_large"
     assert policy.begins == []
     assert provider.calls == []
+
+    # a provider may take more, up to what it says and never past the gateway's own end
+    provider.argument_limit = lambda context: 60
+    with pytest.raises(DelegatedGatewayError) as past_the_provider:
+        await gateway.call_tool(caller(), tool_name=tool.name, arguments={"value": "x" * 100}, invocation_id="larger-args")
+    assert past_the_provider.value.reason == "tool_arguments_too_large" and provider.calls == []
+    provider.argument_limit = lambda context: 10**9
+    with pytest.raises(DelegatedGatewayError) as past_the_end:
+        await gateway.call_tool(caller(), tool_name=tool.name, arguments={"value": "x" * (10 * 1024 * 1024)}, invocation_id="huge-args")
+    assert past_the_end.value.reason == "tool_arguments_too_large" and provider.calls == []
 
     with pytest.raises(DelegatedGatewayError) as not_json:
         await gateway.call_tool(

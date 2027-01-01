@@ -207,7 +207,7 @@ func TestNoTransitionWithoutLegacyNames(t *testing.T) {
 
 // An upgrade after a rollback: the older release wrote the old name last, so
 // the new release must read that value, not the one it wrote before the
-// rollback (claude-dev@spark1's HOLD on #1562: it read v2, not v3).
+// rollback.
 func TestTransitionUpgradeAfterRollbackReadsTheCurrentValue(t *testing.T) {
 	ctx := context.Background()
 	backend := NewMemoryBackend()
@@ -348,7 +348,7 @@ func TestAFailedMoveIsTriedOncePerProcess(t *testing.T) {
 					t.Fatalf("read %d: the old value must still be used, got ok=%v err=%v", read, ok, err)
 				}
 			}
-			// A store rebuilt in the same process (pb builds one per command) remembers it too.
+			// A store rebuilt in the same process (the client builds one per command) remembers it too.
 			if _, _, err := transitionServicesOnSameProcess(t, tc.goos, tc.backend, events).Credentials.Get(ctx, "cred-one"); err != nil {
 				t.Fatal(err)
 			}

@@ -94,7 +94,9 @@ setConnectionsCallOperation(async (_method, operation, data) => {
   if (operation === 'delegated_access_list') {
     return { ok: true, platform_user_id: 'person-1', items: [], grant_options: given ? given.resources.flatMap((row) => row.grants.map((grant) => ({ grant })))
       : ['work:relay', 'library:use', 'library:run', 'library:own'].map((grant) => ({ grant })).concat([
-        { grant: 'library:alone', label: 'Hold the keys' }, { grant: 'mail:send_as_you', label: 'Send mail as you' }] as never), resources: resources() } as never
+        { grant: 'library:alone', label: 'Hold the keys' }, { grant: 'mail:send_as_you', label: 'Send mail as you' }] as never), resources: resources(),
+      // ?projects=1: a server where some project may share accounts and servers
+      ...(new URLSearchParams(window.location.search).has('projects') ? { project_accounts: true, project_accounts_taken_out: false } : {}) } as never
   }
   return { ok: true } as never
 })

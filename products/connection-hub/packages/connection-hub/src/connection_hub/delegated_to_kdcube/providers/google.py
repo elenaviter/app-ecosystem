@@ -22,6 +22,10 @@ class GoogleOAuthAdapter(DelegatedToKdcubeAdapter):
     authorize_url = "https://accounts.google.com/o/oauth2/v2/auth"
     token_url = "https://oauth2.googleapis.com/token"
     oauth_default_scopes = ("openid", "email", "profile")
+    # Only the person ends it, there. Google's revocation is wider than one account here: it "removes all OAuth 2.0 scopes
+    # previously granted to a project, invalidating any issued access or refresh tokens for all clients registered under
+    # that project", so it would also end a sign-in that has just replaced this one.
+    access_settings_url = "https://myaccount.google.com/connections"
 
     def authorize_extra_params(self) -> dict:
         # No include_granted_scopes: KDCube's own claim selection (and the
@@ -51,6 +55,10 @@ class GoogleOAuthAdapter(DelegatedToKdcubeAdapter):
             for scope in scopes
             if not (scope.endswith(suffix) and scope[: -len(suffix)] in present)
         ]
+
+    def scope_granted(self, wanted: str, granted: set) -> bool:
+        # The read-only one of a pair isn't requested beside the other, see above.
+        return wanted in granted or wanted.removesuffix(".readonly") in granted
 
     async def fetch_profile(self, *, access_token: str, token: dict | None = None) -> dict:
         del token

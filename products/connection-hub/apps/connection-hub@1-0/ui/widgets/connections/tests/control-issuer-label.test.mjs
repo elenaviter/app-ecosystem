@@ -5,7 +5,7 @@ import test from 'node:test'
 import { controlIssuerLabel, isOpaqueIdentifier, isPersonIssuer } from '../src/features/delegatedAccess/cardLabels.ts'
 import { accessCardFocusRequest } from '../src/features/delegatedAccess/accessCardFocus.ts'
 
-// Operator, 2026-09-26: on a person's Control Card and My Card the composition
+// On a person's Control Card and My Card the composition
 // panel read "Card composed with cognito:<id> (AND)" and "Open cognito:<id>".
 // A person is named, never by raw id (the board's rule, #188 and #191).
 
@@ -47,12 +47,12 @@ test('every place that names a Control Card by its issuer uses controlIssuerLabe
   const panel = readFileSync(new URL('../src/features/delegatedAccess/DelegatedAccessPanel.tsx', import.meta.url), 'utf8')
   assert.doesNotMatch(panel, /issuer_label \|\| binding\.issuer_ref/)
   assert.doesNotMatch(panel, /binding\?\.issuer_label\s*\|\|\s*linkedControl\?\.binding\?\.issuer_ref/)
-  // W1018 A adds the fifth: the agent Card consent review names the agent's Control.
+  // The agent Card consent review names the agent's Control.
   assert.equal(panel.match(/controlIssuerLabel\(/g)?.length, 5)
   assert.match(panel, /record\.issuer_ref && !isPersonIssuer\(record\) \?/)
 })
 
-// W424: a stored label that is only an account id or UUID is not a name.
+// A stored label that is only an account id or UUID is not a name.
 test('a UUID or account-id label is never shown as the Control Card name', () => {
   assert.equal(isOpaqueIdentifier('42d5a4e4-e0e1-7040-f598-86c2845fae28'), true)
   assert.equal(isOpaqueIdentifier('cognito:42d5a4e4-e0e1-7040-f598-86c2845fae28'), true)

@@ -71,7 +71,7 @@ def test_entrypoint_and_install_template_expose_same_secret_management_contract(
     _assert_secret_management_contract(_template_config())
 
 
-# W890: kdcube's delegated user props import (kdcube_ai_app/apps/chat/proc/rest/management/user_props_contracts.py).
+# Kdcube's delegated user props import (kdcube_ai_app/apps/chat/proc/rest/management/user_props_contracts.py).
 # Literal names, so this test does not depend on which kdcube revision is on the path.
 USER_PROPS_IMPORT_OPERATION = "kdcube.management.user_props.import"
 USER_PROPS_RESOURCE_SELECTOR = "urn:kdcube:management:user-props:*:*"

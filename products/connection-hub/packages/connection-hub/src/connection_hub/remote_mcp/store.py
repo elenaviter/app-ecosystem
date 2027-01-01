@@ -15,6 +15,7 @@ from connection_hub.delegated_credentials.durable_io import (
     DurableStorageError,
     list_child_names,
     read_json_or_none,
+    unlink_guarded_async,
     write_json_atomic,
 )
 from connection_hub.remote_mcp.models import (
@@ -74,6 +75,10 @@ class RemoteMCPConnectorStore(Protocol):
         self, *, owner_hash: str, pointer: RemoteMCPCurrentPointer
     ) -> None: ...
 
+    async def drop_other_revisions(
+        self, *, owner_hash: str, pointer: RemoteMCPCurrentPointer
+    ) -> None: ...
+
     async def list_connector_ids(self, *, owner_hash: str) -> list[str]: ...
 
 
@@ -115,23 +120,27 @@ class BundleStorageRemoteMCPConnectorStore:
     async def read_current_connector(
         self, *, owner_hash: str, connector_id: str
     ) -> tuple[RemoteMCPCurrentPointer, RemoteMCPConnector] | None:
-        pointer_payload = await read_json_or_none(
-            self.current_path(owner_hash=owner_hash, connector_id=connector_id)
-        )
-        if pointer_payload is None:
-            return None
-        pointer = RemoteMCPCurrentPointer.from_mapping(pointer_payload)
-        payload = await read_json_or_none(
-            self.revision_path(
-                owner_hash=owner_hash,
-                connector_id=connector_id,
-                revision_name=pointer.revision_name,
+        payload = before = None
+        while payload is None:
+            pointer_payload = await read_json_or_none(
+                self.current_path(owner_hash=owner_hash, connector_id=connector_id)
             )
-        )
-        if payload is None:
-            raise RemoteMCPStorageError("current_revision_missing")
+            if pointer_payload is None:
+                return None
+            pointer = RemoteMCPCurrentPointer.from_mapping(pointer_payload)
+            if pointer.revision_name == before:
+                raise RemoteMCPStorageError("current_revision_missing")
+            # changed between the two readings: the earlier record is removed then, and the pointer names the new one
+            before = pointer.revision_name
+            payload = await read_json_or_none(
+                self.revision_path(
+                    owner_hash=owner_hash,
+                    connector_id=connector_id,
+                    revision_name=before,
+                )
+            )
         connector = RemoteMCPConnector.from_mapping(payload)
-        if connector.content_hash() != pointer.content_hash:
+        if not connector.has_content_hash(pointer.content_hash):
             raise RemoteMCPRecordError("revision_content_hash_mismatch")
         if connector.revision != pointer.revision:
             raise RemoteMCPRecordError("revision_number_mismatch")
@@ -171,6 +180,19 @@ class BundleStorageRemoteMCPConnectorStore:
             ),
             pointer.to_dict(),
         )
+
+    async def drop_other_revisions(
+        self, *, owner_hash: str, pointer: RemoteMCPCurrentPointer
+    ) -> None:
+        """Every earlier record holds the address whole."""
+        directory = self.revision_path(
+            owner_hash=owner_hash,
+            connector_id=pointer.connector_id,
+            revision_name=pointer.revision_name,
+        ).parent
+        for name in await list_child_names(directory):
+            if name != pointer.revision_name:
+                await unlink_guarded_async(directory / name)
 
     async def list_connector_ids(self, *, owner_hash: str) -> list[str]:
         names = await list_child_names(self.owner_path(owner_hash))

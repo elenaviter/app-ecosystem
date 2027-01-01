@@ -1,4 +1,4 @@
-"""W667: an application declares the operations a PERSON's Card decides on its resource row.
+"""An application declares the operations a PERSON's Card decides on its resource row.
 
 Operator, 2026-10-09: "eveyrthing that is not controlled and cannot be controlled must be hidden!". Connection
 Hub stays generic: it reads the declared ``person_card_operations`` (only the row's own operations, in catalog

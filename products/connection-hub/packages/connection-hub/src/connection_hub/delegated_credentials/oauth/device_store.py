@@ -70,7 +70,7 @@ return cjson.encode({status='not_found'})
 # cjson cannot tell an empty array from an empty object, so decoding and
 # re-encoding it turned a selection like {resource: []} into {resource: {}},
 # and the token step then failed on a "list" that had become an object
-# (claude-app device authorization, 2026-09-25 22:04Z). Python writes and
+# (seen with a device authorization). Python writes and
 # reads it; Lua only moves it.
 _DECIDE_DEVICE_REQUEST = """
 -- connection_hub_device_decide_v2

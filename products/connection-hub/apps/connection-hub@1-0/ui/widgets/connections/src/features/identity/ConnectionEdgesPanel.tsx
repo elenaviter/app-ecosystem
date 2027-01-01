@@ -1,4 +1,3 @@
-import { FormEvent, useState } from 'react';
 import { useAppDispatch, useAppSelector } from '../../app/hooks';
 import { PaneGroup } from '../../components/Pane';
 import { InfoMark } from '../../components/InfoMark';
@@ -7,10 +6,7 @@ import {
   createTelegramLinkChallenge,
   loadConnectionEdges,
   removeConnectionEdge,
-  upsertConnectionEdge,
 } from './identitySlice';
-
-const providerOptions = ['google', 'telegram', 'slack', 'bundle'];
 
 interface ConnectionEdgesPanelProps {
   telegramConnectStatus?: 'idle' | 'connecting' | 'connected' | 'failed';
@@ -19,24 +15,9 @@ interface ConnectionEdgesPanelProps {
 export function ConnectionEdgesPanel({ telegramConnectStatus = 'idle' }: ConnectionEdgesPanelProps) {
   const dispatch = useAppDispatch();
   const { edges, telegramChallenge, busy, loading, read } = useAppSelector((s) => s.identity);
-  const [provider, setProvider] = useState(providerOptions[0]);
-  const [subject, setSubject] = useState('');
-  const [label, setLabel] = useState('');
-  // The add-edge form is folded behind its call to action.
-  const [addOpen, setAddOpen] = useState(false);
   const challenge = telegramChallenge?.challenge;
   const challengePending = challenge?.status === 'pending';
   const telegramLinked = challenge?.status === 'completed' || telegramConnectStatus === 'connected';
-
-  const submit = async (event: FormEvent) => {
-    event.preventDefault();
-    if (!provider.trim() || !subject.trim()) return;
-    await dispatch(upsertConnectionEdge({ provider: provider.trim(), providerSubject: subject.trim(), label: label.trim() })).unwrap().catch(() => undefined);
-    setSubject('');
-    setLabel('');
-    setAddOpen(false);
-    void dispatch(loadConnectionEdges());
-  };
 
   const remove = async (authorityId: string, providerValue: string, subjectValue: string) => {
     await dispatch(removeConnectionEdge({ authorityId, provider: providerValue, providerSubject: subjectValue })).unwrap().catch(() => undefined);
@@ -54,11 +35,6 @@ export function ConnectionEdgesPanel({ telegramConnectStatus = 'idle' }: Connect
           <span className="whose-list-label">{read ? `${edges.length} linked identit${edges.length === 1 ? 'y' : 'ies'}` : 'Linked identities'}</span>
           <InfoMark text="An identity on another channel, such as a Telegram account, that KDCube recognises as you. Linking proves it is yours; it grants no access by itself." />
         </span>
-        {!addOpen ? (
-          <button className="btn" type="button" onClick={() => setAddOpen(true)}>
-            Link an identity
-          </button>
-        ) : null}
       </div>
 
       <div className="proof-link">
@@ -147,56 +123,10 @@ export function ConnectionEdgesPanel({ telegramConnectStatus = 'idle' }: Connect
     </section>
   );
 
-  // The edge form is folded behind its call to action - the pane reads as
-  // "who is linked", and the form opens only when the user adds one.
-  const addPane = (
-    <section className="card">
-      <form className="form form-flush" onSubmit={submit}>
-        <p className="muted" style={{ margin: 0 }}>
-          Record an external identity (email, Telegram id, external user id)
-          that may represent this platform user.
-        </p>
-        <div className="inline-fields">
-          <select className="input input-inline" value={provider} onChange={(event) => setProvider(event.target.value)}>
-            {providerOptions.map((option) => (
-              <option key={option} value={option}>{option}</option>
-            ))}
-          </select>
-          <input
-            className="input"
-            value={subject}
-            onChange={(event) => setSubject(event.target.value)}
-          placeholder="provider subject, email, telegram id, external user id"
-          />
-        </div>
-        <input
-          className="input"
-          value={label}
-          onChange={(event) => setLabel(event.target.value)}
-          placeholder="optional display label"
-        />
-        <div className="form-actions">
-          <button className="btn" type="submit" disabled={busy || !subject.trim()}>
-            Add edge
-          </button>
-          <button className="btn btn-ghost" type="button" onClick={() => setAddOpen(false)}>
-            Cancel
-          </button>
-        </div>
-      </form>
-    </section>
-  );
-
-  // The add form is summoned from the tab's action row; until then the linked
-  // list spans the full width.
   return (
     <>
       <PaneGroup
         panes={[
-          // The summoned add surface leads while it is open.
-          ...(addOpen ? [{
-            id: 'edge-add', title: 'Link an identity', content: addPane, lead: true,
-          }] : []),
           { id: 'edges', title: 'Linked identities', content: linkedPane },
         ]}
       />

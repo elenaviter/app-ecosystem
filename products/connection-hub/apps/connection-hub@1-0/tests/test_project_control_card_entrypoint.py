@@ -1,6 +1,6 @@
-"""The project path to a project's Control Card, at the app boundary (W260).
+"""The project path to a project's Control Card, at the app boundary.
 
-Connection Hub asks the project host (Problem Board) "may this person read or
+Connection Hub asks the project host (the project host) "may this person read or
 change this project's Control Card" under the person's session, and serves two
 operations that act through that answer. The creator's own
 ``control_card_get``/``control_card_update`` are unchanged.
@@ -52,7 +52,7 @@ def test_the_control_card_question_goes_to_the_project_host_under_the_session():
     port = module.BundleOperationControlCardAuthorizer(bundle_id="problem-board@1-0", caller=caller)
     decision = asyncio.run(port.authorize_project_control_card(**REQUEST))
     assert calls == [{"bundle_id": "problem-board@1-0", "operation": "project_control_card_authorize",
-                      "data": {**REQUEST, "scope_ref": REQUEST["project_ref"]}}]  # W374 (b): both fields
+                      "data": {**REQUEST, "scope_ref": REQUEST["project_ref"]}}]  # Both fields
     assert decision.allowed and decision.via == "project_admin" and decision.grantor_subject == "owner-one"
     assert decision.evidence == {"role": "admin", "operation": "project.control.update"}
 
@@ -70,7 +70,7 @@ def test_an_attach_question_names_the_agent_card():
     port = module.BundleOperationControlCardAuthorizer(bundle_id="problem-board@1-0", caller=caller)
     asyncio.run(port.authorize_project_control_card(**attach, access_id=" aut_agent "))
     asyncio.run(port.authorize_project_control_card(**attach))
-    wire = {**attach, "scope_ref": attach["project_ref"]}  # W374 (b): both fields
+    wire = {**attach, "scope_ref": attach["project_ref"]}  # Both fields
     assert calls == [{**wire, "access_id": "aut_agent"}, wire]
 
 
@@ -120,7 +120,7 @@ def test_the_descriptor_names_the_operation_and_fails_closed_without_a_provider(
     refusing = module.descriptor_control_card_port(SimpleNamespace(bundle_props={}))
     assert isinstance(refusing, RefusingProjectControlCardAuthorizationPort)
 
-    # W374: the template configures this port through its named control_card authority.
+    # The template configures this port through its named control_card authority.
     template = yaml.safe_load((BUNDLE_ROOT / "config" / "bundles.template.yaml").read_text())
     from_template = module.descriptor_control_card_port(SimpleNamespace(bundle_props=template["bundles"]["items"][0]["config"]))
     assert from_template._operation == "project_control_card_authorize"
@@ -211,7 +211,7 @@ def test_attach_and_detach_are_csrf_protected_posts_hidden_from_menus():
 
 
 def test_no_request_field_names_a_control_card_holder(monkeypatch):
-    """Review condition (claude-main): the holder comes only from the project host's answer."""
+    """The holder comes only from the project host's answer."""
 
     module = _entrypoint_module()
     calls = []

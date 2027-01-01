@@ -48,7 +48,7 @@ Before the pair is prepared (the plan still pending), the durable current Card
 must be exactly the plan's original, or authoritatively absent for a first
 consent. That original may be revoked: a fresh, approved re-consent after a
 revoke reuses the Card's stable id and commits its next revision (see
-[Delegated Cards](delegated-cards.md) and W571), so requiring the original to be
+[Delegated Cards](delegated-cards.md)), so requiring the original to be
 active would refuse every such re-consent with `original_exchange_target_moved`.
 A changed or newer current Card, an absent one where the plan has a base, and an
 elapsed reservation or deadline still refuse. The candidate itself must be

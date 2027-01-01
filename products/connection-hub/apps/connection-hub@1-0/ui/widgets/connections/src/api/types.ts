@@ -72,25 +72,25 @@ export interface DelegatedAccessOperationOption {
   label?: string;
   description?: string;
   grants?: string[];
-  /** The group the service declares for this operation (W260). */
+  /** The group the service declares for this operation. */
   group?: string;
-  /** False when the service decides this operation for a person by role alone (W360). */
+  /** False when the service decides this operation for a person by role alone. */
   person_card?: boolean;
-  /** W560: listed on a person's Control Card as the Card holds it, never editable there. */
+  /** Listed on a person's Control Card as the Card holds it, never editable there. */
   managed?: boolean;
-  /** W667: on a person's Card, an operation that Card does not decide: not shown, kept as the Card holds it. */
+  /** On a person's Card, an operation that Card does not decide: not shown, kept as the Card holds it. */
   hidden?: boolean;
-  /** W739: an operation a person's Card does not decide, shown managed and disabled; Save keeps its grants. */
+  /** An operation a person's Card does not decide, shown managed and disabled; Save keeps its grants. */
   person_undecided?: boolean;
-  /** W748: for such an operation, whether it is in effect for the person (a membership operation); absent when
+  /** For such an operation, whether it is in effect for the person (a membership operation); absent when
    *  the application declares no membership operations (the tick then shows what the Card holds). */
   in_effect?: boolean;
-  /** W775: on a person's Card, an operation only an agent's own channel calls (the application's
+  /** On a person's Card, an operation only an agent's own channel calls (the application's
    *  `person_agent_operations`): folded under "Agent-only tools (not for people)", never warned about. */
   agent_only?: boolean;
 }
 
-/** One operation group a service declares, in display order (W260). */
+/** One operation group a service declares, in display order. */
 export interface DelegatedAccessOperationGroup {
   group: string;
   label?: string;
@@ -98,13 +98,13 @@ export interface DelegatedAccessOperationGroup {
 }
 
 export interface DelegatedAccessNamedServiceOperationOption {
-  /** The group the service declares for this operation (W260). */
+  /** The group the service declares for this operation. */
   group?: string;
-  /** False when the service decides this operation for a person by role alone (W360). */
+  /** False when the service decides this operation for a person by role alone. */
   person_card?: boolean;
-  /** W739: shown on a person's Card although that Card does not decide it: disabled, never sent by Save. */
+  /** Shown on a person's Card although that Card does not decide it: disabled, never sent by Save. */
   person_undecided?: boolean;
-  /** W748: whether that operation is in effect for the person (see DelegatedAccessOperationOption.in_effect). */
+  /** Whether that operation is in effect for the person (see DelegatedAccessOperationOption.in_effect). */
   in_effect?: boolean;
   label?: string;
   description?: string;
@@ -146,13 +146,13 @@ export interface DelegatedAccessResourceOption {
   identity_scope?: string;
   grants?: string[];
   admin_only?: boolean;
-  /** Grants only the owning application sets; shown, never editable or sent as a change (W661 S5). */
+  /** Grants only the owning application sets; shown, never editable or sent as a change. */
   managed_grants?: string[];
-  /** W667: the operations a person's Card decides, as the application declares them; absent = all shown. */
+  /** The operations a person's Card decides, as the application declares them; absent = all shown. */
   person_card_operations?: string[];
-  /** W748: the operations every member holds by membership, whatever their Card holds (shown ticked, disabled). */
+  /** The operations every member holds by membership, whatever their Card holds (shown ticked, disabled). */
   person_member_operations?: string[];
-  /** W775: the operations only an agent's own channel calls; a person's Card folds them away. */
+  /** The operations only an agent's own channel calls; a person's Card folds them away. */
   person_agent_operations?: string[];
   resource_selection?: boolean;
   selectable_resources?: string[];
@@ -263,7 +263,7 @@ export interface DelegatedControlCardView {
   authority?: DelegatedControlCardAuthority;
   composition_mode?: 'and' | 'or' | string;
   properties?: Record<string, unknown>;
-  /** W918: how the project's External MCP switch decides this Card's own
+  /** How the project's External MCP switch decides this Card's own
    *  MCP connectors on its project chain; absent off a project chain. */
   external_mcp_family?: 'on' | 'off' | string;
   resolution?: {
@@ -274,7 +274,7 @@ export interface DelegatedControlCardView {
   };
 }
 
-/** How this person reached another person's agent Card (W319): through a
+/** How this person reached another person's agent Card: through a
  *  project the agent attends (its admin), or as a platform admin (read). */
 export interface ProjectAgentCardAccess {
   via: 'owner' | 'project_admin' | 'platform_admin' | string;
@@ -283,7 +283,7 @@ export interface ProjectAgentCardAccess {
   worker_name?: string;
 }
 
-/** How this person reached a project's Control Card (W260): through the project. */
+/** How this person reached a project's Control Card: through the project. */
 export interface ProjectControlCardAccess {
   via: 'owner' | 'project_admin' | 'project_member' | string;
   can_edit: boolean;
@@ -301,10 +301,16 @@ export interface ProjectAgentCardGetResult {
 }
 
 export interface DelegatedAccessRecord {
+  /** Whether this agent uses the project's accounts, as the server decides it; only on a Card that has the switch. */
+  project_accounts_on?: boolean;
+  /** Its project uses no accounts now; the choice counts as soon as it does. */
+  project_accounts_none_now?: boolean;
+  /** Its owner said no, and it works in no project now: no switch here, but another approval starts with off. */
+  project_accounts_no?: boolean;
   access_id: string;
-  /** Set when this Card was opened through the project path, not the owner's list (W319). */
+  /** Set when this Card was opened through the project path, not the owner's list. */
   project_agent_card?: ProjectAgentCardAccess;
-  /** Set when this Control Card was opened through its project (W260). */
+  /** Set when this Control Card was opened through its project. */
   project_control_card?: ProjectControlCardAccess;
   /** Current durable Card state. Exact-card reads include revoked Cards so a
    *  linking application can explain why its gate is closed. */
@@ -520,6 +526,10 @@ export interface DelegatedAccessListResult {
   grant_options?: DelegatedAccessGrantOption[];
   resources?: DelegatedAccessResourceOption[];
   items?: DelegatedAccessRecord[];
+  /** Some project can use accounts of its owners and admins here, so a new agent's approval offers the switch. */
+  project_accounts?: boolean;
+  /** This person took all their agents out of some project, so a new agent's approval starts with the switch off. */
+  project_accounts_taken_out?: boolean;
   error?: string;
   message?: string;
 }
@@ -527,11 +537,11 @@ export interface DelegatedAccessListResult {
 export interface DelegatedAccessCreateResult {
   ok?: boolean;
   access?: DelegatedAccessRecord;
-  /** W638/W727: a project-managed Card's change, made by the project's transaction. */
+  /** A project-managed Card's change, made by the project's transaction. */
   managed_card_edit?: { state?: string; card_revision?: number; transaction_id?: string };
-  /** W727: 'card_committed_policy_pending' when the Card committed and its invocation policy did not. */
+  /** 'card_committed_policy_pending' when the Card committed and its invocation policy did not. */
   outcome?: string;
-  /** W755: the whole new Card equals the stored revision; nothing was written. */
+  /** The whole new Card equals the stored revision; nothing was written. */
   unchanged?: boolean;
   card_revision?: number;
   access_id?: string;
@@ -555,7 +565,7 @@ export interface DelegatedAccessCreateResult {
   };
 }
 
-/** W260: what the viewer may do with a project-held person Control Card.
+/** What the viewer may do with a project-held person Control Card.
  *  Connection Hub is its only editor: a project admin changes it here, anyone
  *  else reads it. */
 export interface ProjectPersonControlViewer {
@@ -581,9 +591,9 @@ export type DelegatedAccessRenewResult = DelegatedAccessCreateResult;
 
 export interface DelegatedAccessRevokeResult {
   ok?: boolean;
-  /** W2212: the Card as read again before Revoke, when a right changed and nothing was sent. */
+  /** The Card as read again before Revoke, when a right changed and nothing was sent. */
   current?: DelegatedAccessRecord;
-  /** W2212: the revision the page sent after reading the Card again. */
+  /** The revision the page sent after reading the Card again. */
   sent_card_revision?: number;
   removed?: boolean;
   session_removed?: boolean;
@@ -621,6 +631,8 @@ export interface RemoteMcpTool {
 }
 
 export interface RemoteMcpConnector {
+  /** The return address its own app was registered with. Absent where the server can't say it. */
+  oauth_callback_url?: string;
   connector_id: string;
   label: string;
   endpoint: string;
@@ -650,6 +662,8 @@ export interface RemoteMcpConnector {
 export interface RemoteMcpConnectorsResult {
   ok?: boolean;
   items?: RemoteMcpConnector[];
+  /** Where a sign-in with a new app of one's own returns. The page never puts it together itself. */
+  oauth_callback_url?: string;
   error?: string;
   message?: string;
 }
@@ -673,6 +687,7 @@ export interface RemoteMcpOAuthStartResult {
   oauth_client_source?: 'client_metadata_document' | 'dynamic_registration' | 'provisioned' | string;
   error?: string;
   message?: string;
+  details?: { secret_hosts?: string[]; before?: string; now?: string };
 }
 
 export interface ConnectionEdgeChallengeResult {
@@ -887,6 +902,7 @@ export interface DelegatedToKdcubeProvider {
   label?: string;
   adapter?: string;
   enabled?: boolean;
+  dedicated_connection?: boolean;
   claims?: Record<string, DelegatedToKdcubeClaim>;
   connector_apps?: Record<string, DelegatedToKdcubeConnectorApp>;
 }

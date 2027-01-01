@@ -41,6 +41,7 @@ from connection_hub.delegated_credentials.change_signal import (
     announce_authority_changed, authority_changes_stream, change_entry_args, with_change_entries,
 )
 from connection_hub.delegated_credentials.cards.model import (
+    CHECKED_CARD_WITHOUT_ACCESS,
     CardAuthority,
     CardFacts,
     CardRecordError,
@@ -318,6 +319,7 @@ def _encode_card(authority: CardAuthority, *, for_asked: bool = False) -> str:
     """
     facts = authority.to_dict()
     rest = {"resource_acceptance": facts.pop("resource_acceptance")}
+    facts["accepted_access"] = authority.accepted_access
     return encode_cache_value({
         **(_asked_parts(facts) if for_asked else {}),
         "kind": CARD_CACHE_KIND_CARD,
@@ -536,6 +538,9 @@ class DelegatedCardRuntimeCache:
                            else CheckedCard.from_mapping(unpack_cache_value(payload.get("check"))))
                 _require_same_outside(payload, checked)
             except CardRecordError as exc:
+                if exc.reason == CHECKED_CARD_WITHOUT_ACCESS:  # once for each record from before: this check reads
+                    await self._prepare_for_asked(access_id)   # the whole Card, the next one finds it here
+                    raise CardCacheUnusable("cached_card_without_accepted_access") from exc
                 raise self._unusable(access_id, exc) from exc
             if for_asked and "ops" not in payload:
                 await self._prepare_for_asked(access_id)

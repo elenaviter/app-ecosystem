@@ -5,8 +5,8 @@ import test from 'node:test'
 
 import { controlCardLabel, controlCardNoun } from '../src/features/delegatedAccess/controlCardKind.ts'
 
-// Operator, 2026-09-24: a person's Card per project is a Control Card, "similar
-// to project card". One name per Card (W300).
+// A person's Card per project is a Control Card, "similar
+// to project card". One name per Card.
 
 test('every credentialless Card is labelled a control card, whatever its issuer kind', () => {
   for (const kind of ['operator', 'application', 'kdcube_agent_descriptor', undefined]) {

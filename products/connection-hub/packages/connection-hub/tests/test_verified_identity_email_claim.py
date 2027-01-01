@@ -1,4 +1,4 @@
-"""An upstream's email_verified claim keeps "not said" apart from "not verified" (W260)."""
+"""An upstream's email_verified claim keeps "not said" apart from "not verified"."""
 
 from __future__ import annotations
 

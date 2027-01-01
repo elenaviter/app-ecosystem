@@ -286,7 +286,7 @@ async def test_prolonging_refusals(tmp_path):
 
 @pytest.mark.asyncio
 async def test_prolonging_a_card_with_an_unresolved_transaction_extends_nothing(tmp_path):
-    # W580 finding 1: the fenced precondition read comes BEFORE the credential
+    # The fenced precondition read comes BEFORE the credential
     # extension, and its refusal is a structured answer, not an exception.
     from connection_hub.delegated_credentials.cards.service import CardConflict
     harness = _Harness(tmp_path)
@@ -310,7 +310,7 @@ async def test_prolonging_a_card_with_an_unresolved_transaction_extends_nothing(
 
 @pytest.mark.asyncio
 async def test_prune_reports_a_card_it_could_not_prune_instead_of_skipping_it(tmp_path):
-    # W580 finding 2: a binding left on a Card revives on reconnect, so a Card
+    # A binding left on a Card revives on reconnect, so a Card
     # the prune could not change (here: an unresolved transaction) is named.
     from connection_hub.delegated_credentials.cards.service import CardConflict
     harness = _Harness(tmp_path)
@@ -407,7 +407,7 @@ def _registry(policy):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("allow", [True, False])
 async def test_prolonging_a_bound_card_is_decided_by_its_binding_policy(tmp_path, allow):
-    # W580/B: prolongation changes the duration of authority, so it is governed.
+    # Prolongation changes the duration of authority, so it is governed.
     harness = _Harness(tmp_path)
     harness.service._store = _ProlongingGrantStore()
     created = await _manual_card(harness, ttl=3600)
@@ -441,7 +441,7 @@ async def test_prolonging_an_unbound_card_asks_no_policy(tmp_path):
     assert policy.calls == []
 
 
-# ── Ops B2/B3 (12:14): the single write paths themselves, not a stub ──────
+# ── The single write paths themselves, not a stub ──────
 
 
 async def _bound_card(tmp_path, *, allow=True):
@@ -503,7 +503,7 @@ async def test_an_unbound_card_is_written_and_revoked_as_before(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_refused_bound_prolong_extends_no_credential(tmp_path):
-    # W580 F5: the policy decides before the credential's life is touched.
+    # The policy decides before the credential's life is touched.
     harness = _Harness(tmp_path)
     store = _ProlongingGrantStore()
     harness.service._store = store
@@ -518,7 +518,7 @@ async def test_a_refused_bound_prolong_extends_no_credential(tmp_path):
 
 
 class _LiveCheckingGrantStore(_ProlongingGrantStore):
-    """Adds the SQL authority's read-only live check (Ops 13:19)."""
+    """Adds the SQL authority's read-only live check."""
 
     def __init__(self, *, live: bool) -> None:
         super().__init__()
@@ -551,7 +551,7 @@ async def _coordinated_prolong(tmp_path, *, live: bool):
 
 @pytest.mark.asyncio
 async def test_a_coordinated_prolong_of_an_ended_credential_is_refused_and_stages_nothing(tmp_path):
-    # Ops 13:19: today's refusal is kept; the live check is read-only and runs before the stage.
+    # Today's refusal is kept; the live check is read-only and runs before the stage.
     harness, store, access_id, before, persisted, result = await _coordinated_prolong(tmp_path, live=False)
     assert result["ok"] is False and result["error"] == "delegated_access_credential_expired", result
     assert store.live_checks == [access_id]
@@ -577,7 +577,7 @@ async def test_a_coordinated_prolong_of_a_live_credential_stages_only_its_lifeti
 @pytest.mark.asyncio
 @pytest.mark.parametrize("coordinated", [True, False])
 async def test_an_ended_bound_prolong_leaves_no_policy_decision_open(tmp_path, coordinated):
-    # W580 F6 (Mint 3c7e7ccb, Ops 13:32): under the coordinator the live check runs before the
+    # Under the coordinator the live check runs before the
     # policy is asked; on the direct path a decision already asked is finalized refused.
     harness = _Harness(tmp_path)
     store = _LiveCheckingGrantStore(live=False)

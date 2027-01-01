@@ -1,4 +1,4 @@
-"""Alias of ``connection_hub.caller.paths`` (W322).
+"""Alias of ``connection_hub.caller.paths``.
 
 The caller layer moved to the connection-hub package. This module is that
 module, so code importing the old path shares one module object with it.

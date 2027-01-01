@@ -4,7 +4,7 @@ title: "Refresh Retry After A Lost Token Response"
 summary: "The current refresh-retry policy, approved on 2026-09-30: a client retries a refresh whose response was lost after the server rotated, bound to the same attempt, within 1200 seconds and at most five times, and every other reuse still revokes the family."
 status: current
 tags: ["connection-hub", "oauth", "refresh", "rotation", "security", "policy"]
-keywords: ["refresh token rotation", "reuse detection", "lost response", "ReadError", "refresh attempt", "credential family", "W408"]
+keywords: ["refresh token rotation", "reuse detection", "lost response", "ReadError", "refresh attempt", "credential family"]
 updated_at: 2026-10-03
 see_also:
   - ./durable-authority-generations.md
@@ -13,7 +13,7 @@ see_also:
 
 # Refresh Retry After A Lost Token Response
 
-Status: current policy (W408). The project operator approved it on 2026-09-30 after independent security review, and it runs on client and server from that date.
+Status: current policy. The project operator approved it on 2026-09-30 after independent security review, and it runs on client and server from that date.
 
 ## Why this exists
 
@@ -21,7 +21,7 @@ Connection Hub rotates a refresh token on every use and treats a second use of a
 
 On 2026-09-30 a worker's relay sent a refresh. The server committed the rotation, and the client's read of the response failed (`ReadError`). The client kept the token it had sent, as it must, because no new token arrived. The relay reopened the channel 105 s later with that token. Reuse detection revoked the family, and every later renewal was refused until a person reauthorized the worker.
 
-The test `products/connection-hub/packages/connection-hub/tests/test_w408_lost_refresh_response_postgres.py` reproduces this with the real client and the real PostgreSQL authority store. `test_w408_refresh_retry_postgres.py` covers the policy below.
+The Hub package tests cover response loss with the real client and PostgreSQL authority store, including the retry policy below.
 
 ## What each failure leaves behind
 
@@ -68,7 +68,7 @@ Out of scope: an attacker who holds the whole native credential store. They alre
 
 On a retry, the unused successor is revoked and a new successor is minted from the presented generation, carrying the retry count. Repeated post-send losses (a flaky tunnel) are therefore retried again, up to the cap. The window runs from the presented generation's first consumption, so retries never extend it. Anything else, including a sixth retry of the same attempt, keeps the reuse rule: the family is revoked.
 
-**Compatibility.** A server without this protocol ignores `refresh_attempt`. A client without it sends none, and the server applies the reuse rule. W291 post-rotation issuance compensation is unchanged: rolling back a retried rotation restores the presented generation exactly as it does after an ordinary rotation.
+**Compatibility.** A server without this protocol ignores `refresh_attempt`. A client without it sends none, and the server applies the reuse rule. Post-rotation issuance compensation is unchanged: rolling back a retried rotation restores the presented generation exactly as it does after an ordinary rotation.
 
 ## The retry window
 

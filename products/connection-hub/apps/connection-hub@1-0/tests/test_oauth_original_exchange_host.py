@@ -125,7 +125,7 @@ async def test_pending_fence_checks_exact_original_or_authoritative_absence(host
 
 
 def _revoked_original_scene(host, *, linked=False):
-    """A re-consent planned on top of a revoked Card (W33): the plan's original is the revoked revision."""
+    """A re-consent planned on top of a revoked Card: the plan's original is the revoked revision."""
     scene = (_linked_scene if linked else _scene)(host)
     revoked = replace(scene.original, state="revoked")
     scene.original = revoked
@@ -148,7 +148,7 @@ def _revoked_original_scene(host, *, linked=False):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("linked", [False, True])
 async def test_pending_fence_admits_the_exact_revoked_original_of_a_re_consent(host, linked):
-    """W33: re-consent after a revoke continues the Card's revision chain (delegated-cards.md, W571), so the
+    """Re-consent after a revoke continues the Card's revision chain (delegated-cards.md), so the
     pending fence admits the plan's exact original although it is revoked; the candidate stays active."""
     scene = _revoked_original_scene(host, linked=linked)
     original, candidate = await scene.target.candidate(scene.plan)
@@ -296,8 +296,8 @@ async def test_host_fences_refuse_changed_or_unavailable_original_evidence(host,
 
 
 def _linked_scene(host, *, create=False):
-    """The row as a W661 scope B Hub stores it: no authority snapshot (operations, resource grants and
-    operations), and the plan's Cards as version links the Hub reads (W929: the token step answered a
+    """The row as the Hub stores it: no authority snapshot (operations, resource grants and
+    operations), and the plan's Cards as version links the Hub reads (the token step answered a
     silent 503 for every authorization-code exchange, because the host re-parsed the row as Card bodies)."""
     from connection_hub.delegated_credentials.cards.version_link import version_link
     scene = _scene(host, create=create)

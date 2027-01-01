@@ -96,14 +96,24 @@ async def _claim_nonce(
     nonce: str,
     ttl_seconds: int,
 ) -> bool:
-    if context.replay_claims is not None:
-        claimed = await context.replay_claims.claim(
+    return await claim_admission_nonce(
+        replay_claims=context.replay_claims, redis=context.redis, tenant=context.tenant,
+        project=context.project, service_id=service_id, nonce=nonce, ttl_seconds=ttl_seconds,
+    )
+
+
+async def claim_admission_nonce(
+    *, replay_claims: AdmissionReplayClaimStore | None, redis: Any, tenant: str, project: str,
+    service_id: str, nonce: str, ttl_seconds: int,
+) -> bool:
+    if replay_claims is not None:
+        claimed = await replay_claims.claim(
             service_id=service_id,
             nonce=nonce,
             ttl_seconds=ttl_seconds,
         )
         try:
-            purge_expired = getattr(context.replay_claims, "purge_expired", None)
+            purge_expired = getattr(replay_claims, "purge_expired", None)
             if purge_expired is not None:
                 await purge_expired(limit=32)
         except Exception:
@@ -113,10 +123,8 @@ async def _claim_nonce(
             )
         return claimed
     digest = hashlib.sha256(f"{service_id}\n{nonce}".encode("utf-8")).hexdigest()
-    key = (
-        f"connection-hub:admission:{context.tenant}:{context.project}:nonce:{digest}"
-    )
-    claimed = await context.redis.set(
+    key = f"connection-hub:admission:{tenant}:{project}:nonce:{digest}"
+    claimed = await redis.set(
         key,
         "1",
         ex=max(1, int(ttl_seconds)),
@@ -159,7 +167,7 @@ def _guard_denial_facts(response: Any) -> tuple[str, str, dict[str, Any]]:
 _RESOURCE_BOUNDARY_REFUSALS = frozenset({
     "delegated credential resource mismatch",
     "delegated credential resource is missing",
-    "delegated credential is bound to another entry",  # resource_outside_entry (W937)
+    "delegated credential is bound to another entry",  # resource_outside_entry
 })
 
 
@@ -575,7 +583,7 @@ async def handle_delegated_admission(
             and isinstance(requested, Mapping)
             and str(requested.get("kind") or "") == "outer_operation"
         )
-        # W929: a caller's Card that does not yet hold this registered resource is refused at the resource
+        # A caller's Card that does not yet hold this registered resource is refused at the resource
         # boundary, before any operation check, so the consent that adds it was never offered (the Connection
         # Hub CLI authorizes the deployment resource only, and its first secret request ended in a bare 403).
         # The service registers the resource (allows_resource passed above): the same consent link extends the
@@ -941,7 +949,7 @@ async def handle_delegated_admission(
                 and view.registry_access_id
                 and context.operation_grant_url_builder is not None
             ):
-                # W929: a used-up Once offers the same Once/Always choice as a first request, through the same
+                # A used-up Once offers the same Once/Always choice as a first request, through the same
                 # Card-grant consent the CLI and chat already follow; approving it commits the policy again
                 # (the operation stays on the Card), and the identical request is retried.
                 change_id = admission_request.invocation_id or f"admission-{decision_id}"

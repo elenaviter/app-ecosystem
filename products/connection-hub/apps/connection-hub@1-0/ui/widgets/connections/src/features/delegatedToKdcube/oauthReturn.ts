@@ -1,4 +1,4 @@
-// The return from a provider's approval tab (W371).
+// The return from a provider's approval tab.
 //
 // The approval happens in another tab. The callback page broadcasts on the
 // same-origin channel, and a returning focus refreshes once; neither reaches

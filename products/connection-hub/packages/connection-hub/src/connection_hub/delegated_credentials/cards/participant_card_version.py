@@ -1,7 +1,7 @@
-"""W661 piece 2: ``card_version``, Problem Board's STAGE / PUBLISH / ROLLBACK of one Card save.
+"""``card_version``, the project host's STAGE / PUBLISH / ROLLBACK of one Card save.
 
-PB calls the Hub; the Hub never calls PB during a save (design v2, contract
-v6.2). It replaces, for PB's save path, the Hub-to-PB ``plan-authorize`` and
+the project host calls the Hub; the Hub never calls the project host during a save (design v2, contract
+v6.2). It replaces, for the project host's save path, the Hub-to-host ``plan-authorize`` and
 ``transaction_authority`` pulls and the Hub's intent copy of the Card:
 
 - authenticates exactly like ``card_lifecycle_plan``: the caller is the
@@ -9,12 +9,12 @@ v6.2). It replaces, for PB's save path, the Hub-to-PB ``plan-authorize`` and
   field, the nonce is durable and single-use, and the request is frozen
   before any await; a caller saves only in scopes its descriptor entitles it
   to plan in (``plan_scope_prefix``);
-- STAGE: PB authorized the save by role, so the request carries PB's
+- STAGE: the project host authorized the save by role, so the request carries the project host's
   ``delegable_grants`` (and the project Control locator), and the Hub turns
-  them into one allow per step for the generic planner (W594). The planner
+  them into one allow per step for the generic planner. The planner
   builds each new version from its base (``original_revision`` is the
   contract's ``base_version``); piece 1's store then writes it, not yet final,
-  under the Card's lock. The answer carries version links. Problem Board can
+  under the Card's lock. The answer carries version links. The project host can
   request bounded pre-save drift evidence beside those links with
   ``stage_with_drift``;
 - PUBLISH and ROLLBACK carry the ``txn`` alone: piece 1's marker names the
@@ -80,46 +80,46 @@ _HASH = re.compile(r"[0-9a-f]{64}\Z")
 _BOUNDED = 256
 
 # The contract's codes (section 3-5). A planner refusal that means "the base is
-# not what PB authorized against" is card_changed; any other is edit_invalid.
+# not what the project host authorized against" is card_changed; any other is edit_invalid.
 REFUSALS = {"save_preview_unsupported": 409, "save_preview_invalid": 400,
             "save_preview_stale": 409, "save_preview_overflow": 413,
             "save_preview_policy_unavailable": 503,
             "txn_closed": 409, "txn_unknown": 404, "card_changed": 409, "stage_catalog_moved": 409,
             "edit_invalid": 422, "effects_pending": 503, "storage_unavailable": 503,
             "request_scope_invalid": 403, "stage_txn_conflict": 409, "txn_not_staged": 409,
-            # v6.3 items 5 and 7 (Ops 19:21Z): a link that is not its version file; a compensation that a
+            # v6.3 items 5 and 7: a link that is not its version file; a compensation that a
             # successor version superseded, or that this version cannot take (no recorded base, or credentials).
             "card_version_link_mismatch": 409, "compensation_superseded": 409, "compensation_unsupported": 409,
-            # S5 (EMain 18:27Z): the person sees why a manual edit was refused; a fixed code, no free text.
+            # S5: the person sees why a manual edit was refused; a fixed code, no free text.
             "card_edit_admin_grant_role_only": 409, "invocation_mode_required": 409,
             "invocation_modes_invalid": 400, "invocation_policy_unavailable": 503,
-            # W872 live (20:06Z): a policy whose earlier Card change is not settled yet is named as that, not as
+            # A policy whose earlier Card change is not settled yet is named as that, not as
             # card_changed, so the editor can say what blocked the Save.
             "invocation_policy_earlier_change_undecided": 409,
-            # W918: an agent Card's save names why it was refused (operator: each refusal shows its named
+            # An agent Card's save names why it was refused (each refusal shows its named
             # reason): a personal MCP server only its owner changes, an addition only its owner can prove,
             # and an owner's authority proof that does not verify for this edit.
-            "card_custom_mcp_owner_only": 403, "card_grantor_inventory_unavailable": 409,
+            "card_custom_mcp_owner_only": 403, "card_account_owner_only": 403, "card_grantor_inventory_unavailable": 409,
             "card_grantor_proof_invalid": 409,
-            # W941 rehearsal: an addition beyond what this saver may add is named, not collapsed to edit_invalid.
+            # An addition beyond what this saver may add is named, not collapsed to edit_invalid.
             "delegated_access_grants_not_delegable": 409,
-            # W997: actions selected without the grants they declare are named, not collapsed to edit_invalid.
+            # Actions selected without the grants they declare are named, not collapsed to edit_invalid.
             "invalid_named_service_operation_selection": 409}
 # Planner refusals STAGE names as they are (fixed codes, no request content), instead of edit_invalid.
-_NAMED_PLANNER_REFUSALS = frozenset({"card_edit_admin_grant_role_only", "card_custom_mcp_owner_only",
+_NAMED_PLANNER_REFUSALS = frozenset({"card_edit_admin_grant_role_only", "card_custom_mcp_owner_only", "card_account_owner_only",
                                      "card_grantor_inventory_unavailable", "card_grantor_proof_invalid",
                                      "delegated_access_grants_not_delegable",
                                      "invalid_named_service_operation_selection"})
-# W941: the one refusal that also names what it refused: the permission names (never values or request
+# The one refusal that also names what it refused: the permission names (never values or request
 # content), sorted, at most this many, each a plain grant name. Anything else is left out, never sent.
 GRANTS_NAMED_REFUSAL = "delegated_access_grants_not_delegable"
 MAX_REFUSED_GRANTS = 32
 _GRANT_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:*/-]{0,127}\Z")
-# W997: the selection refusal names each action selected without its grants, as
+# The selection refusal names each action selected without its grants, as
 # {namespace, operation, grants}: plain names only, sorted, at most this many actions.
 OPERATIONS_NAMED_REFUSAL = "invalid_named_service_operation_selection"
 MAX_REFUSED_OPERATIONS = 32
-# Store codes PB sees under the contract's name: a txn staged under another scope or caller is out of scope.
+# Store codes the project host sees under the contract's name: a txn staged under another scope or caller is out of scope.
 _ALIASES = {"txn_scope_mismatch": "request_scope_invalid"}
 _CARD_CHANGED = frozenset({"card_plan_original_revision_changed", "card_plan_update_target_absent",
                            "card_plan_target_exists", "card_plan_revision_invalid",
@@ -143,7 +143,7 @@ class CardVersionRefused(Exception):
 
 
 def refused_grant_names(grants: Any) -> tuple[str, ...]:
-    """The permission names a not-delegable refusal carries: plain names only, sorted, bounded (W941)."""
+    """The permission names a not-delegable refusal carries: plain names only, sorted, bounded."""
     if not isinstance(grants, (list, tuple, set, frozenset)):
         return ()
     names = sorted({grant for grant in grants if isinstance(grant, str) and _GRANT_NAME.match(grant)})
@@ -151,7 +151,7 @@ def refused_grant_names(grants: Any) -> tuple[str, ...]:
 
 
 def refused_operations(operations: Any) -> tuple[dict[str, Any], ...]:
-    """The actions a selection refusal names, each with its missing grants (W997).
+    """The actions a selection refusal names, each with its missing grants.
 
     Each row is ``{namespace, operation, grants}`` with plain names only and its
     grants sorted and bounded; a row with any other value is left out, never sent.
@@ -177,10 +177,10 @@ class _AlreadyApplied(Exception):
 
 
 class CardVersionStore(Protocol):
-    """Piece 1's (Ops) store, as piece 2 calls it. Every call runs under the members' Card locks.
+    """Piece 1's store, as piece 2 calls it. Every call runs under the members' Card locks.
 
     ``effects`` are opaque to the store. STAGE writes the marker ``staging``
-    first, naming the members and the effects (Infra K4), and only then calls
+    first, naming the members and the effects, and only then calls
     ``prepare``, writes the not-yet-final bodies and sets ``staged``. So
     nothing ``prepare`` writes (an agent's re-wrap) exists without a marker
     that names it. The store hands each effect without a recorded result to
@@ -192,7 +192,7 @@ class CardVersionStore(Protocol):
     PUBLISH or ROLLBACK that names another refuses ``txn_scope_mismatch``.
     ROLLBACK also gets STAGE's answer ``links`` and STAGE's ``at``: a
     completed PUBLISH removes the marker, and the version file they name
-    (carrying this txn) then answers ``already_published`` (EMain D2).
+    (carrying this txn) then answers ``already_published``.
     ``outcome`` (v6.3 item 5) reads, under the linked Cards' locks and writing
     nothing, whether the txn is ``published``, ``staged``/``staging`` or
     ``unknown_txn``, and whether each Card's current version is this txn's.
@@ -236,7 +236,7 @@ def _bounded(value: Any) -> bool:
 
 
 def _at(value: Any) -> datetime | None:
-    """STAGE's ``at``: the request's own time, ISO 8601 with an offset (EMain 16:41Z). A retry sends the same."""
+    """STAGE's ``at``: the request's own time, ISO 8601 with an offset. A retry sends the same."""
     if not _bounded(value):
         return None
     try:
@@ -253,7 +253,7 @@ def stage_digest(data: Mapping[str, Any]) -> str:
     marker; a different edit under the same txn does not (stage_txn_conflict). The signed answer still
     binds the exact call through ``request_digest``.
 
-    W918 H1: an agent Card owner's ``grantor_proof`` is an attestation of the edit, not part of it: a retry
+    An agent Card owner's ``grantor_proof`` is an attestation of the edit, not part of it: a retry
     of the same Save carries the Hub's fresh proof, so the digest leaves it out. Every STAGE still verifies
     the proof it receives against this edit.
     """
@@ -283,7 +283,7 @@ def _valid_stage(data: Mapping[str, Any]) -> bool:
 
 
 def _valid_links(links: Any) -> bool:
-    """ROLLBACK's links: exactly STAGE's answer, which PB keeps in its DECIDED row (EMain D2); [] when it has none.
+    """ROLLBACK's links: exactly STAGE's answer, which the project host keeps in its DECIDED row; [] when it has none.
 
     A STAGE link names its fenced base_version too; ROLLBACK accepts it as returned and does not use it.
     """
@@ -315,10 +315,10 @@ def _valid_request(data: Any) -> bool:
     if data["op"] in _STAGE_OPS:
         return _valid_stage(data) and data["links"] is None
     # PUBLISH names the txn alone (its marker names the members). ROLLBACK also carries STAGE's answer
-    # links, so it can find a version whose marker a completed PUBLISH already removed (EMain D2).
+    # links, so it can find a version whose marker a completed PUBLISH already removed.
     if data["op"] == "publish":
         return data["links"] is None and all(data[name] is None for name in STAGE_FIELDS)
-    # ROLLBACK also carries STAGE's `at`: the version file name derives from it (Ops, D2). OUTCOME (v6.3 item 5)
+    # ROLLBACK also carries STAGE's `at`: the version file name derives from it. OUTCOME (v6.3 item 5)
     # carries the same pair; COMPENSATE (item 7) also its own time and at least one link.
     if data["op"] == "compensate" and (not data["links"] or _at(data["compensation_at"]) is None):
         return False
@@ -334,9 +334,9 @@ def _refusal(code: str, grants: Sequence[str] = (), operations: Sequence[Mapping
     code = code if code in REFUSALS else "storage_unavailable"
     result = {"kind": "refused", "code": code, "status": REFUSALS[code]}
     if code == GRANTS_NAMED_REFUSAL and grants:
-        result["grants"] = list(grants)  # W941: the person sees which permissions were beyond the saver's
+        result["grants"] = list(grants)  # The person sees which permissions were beyond the saver's
     if code == OPERATIONS_NAMED_REFUSAL and operations:
-        result["operations"] = [dict(row) for row in operations]  # W997: each action and the grants it lacks
+        result["operations"] = [dict(row) for row in operations]  # Each action and the grants it lacks
     return result
 
 
@@ -359,7 +359,7 @@ def _links(answer: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _outcome_links(answer: Mapping[str, Any], sent: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
     """OUTCOME's member links, each with ``current``: whether the Card's current version is this txn's.
 
-    When both PB and the store name members, they are the same links (Mint, 19:45Z): another Card or version
+    When both the project host and the store name members, they are the same links: another Card or version
     is refused, never passed through. ``unknown_txn`` names none; with ``links: []`` the marker names its own.
     """
     members = answer.get("members")
@@ -375,7 +375,7 @@ def _reset_reads(updates: Sequence[Mapping[str, Any]], plan_reads: Sequence[Mapp
                  ) -> list[dict[str, Any]]:
     """The Controls a My Reset was computed from, as store read members: locked and fenced, never written.
 
-    Only a reset's own Control is fenced (EMain, 18:10Z); the planner's other reads (chain parents) are not.
+    Only a reset's own Control is fenced; the planner's other reads (chain parents) are not.
     """
     wanted = {(update["control"]["subject_hash"], update["control"]["access_id"])
               for update in updates if update.get("kind") == "reset_to_control"}
@@ -389,14 +389,14 @@ def _reset_reads(updates: Sequence[Mapping[str, Any]], plan_reads: Sequence[Mapp
 
 def _agent_parent_reads(updates: Sequence[Mapping[str, Any]], cards: Sequence[Mapping[str, Any]],
                         plan_reads: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    """W918 H2: the project Control an agent Card's bound was computed from, fenced like a reset's Control.
+    """The project Control an agent Card's bound was computed from, fenced like a reset's Control.
 
     The planner bounds an agent Card's save by the resources its project Control P lists; P must not move
     between PLAN and COMMIT unseen, so its exact read is a locked, fenced, never-written read member.
     """
     from .store import subject_hash_for
 
-    # Every entrance that bounds an agent Card by P: its own edit, and its W850 role follow (a role_selection
+    # Every entrance that bounds an agent Card by P: its own edit, and its role follow (a role_selection
     # whose target is the agent Card itself; a person's role change targets the person and is not this).
     targets = {(update["subject_hash"], update["access_id"]) for update in updates
                if update.get("kind") == "reselect_agent_card"
@@ -419,12 +419,12 @@ def _agent_parent_reads(updates: Sequence[Mapping[str, Any]], cards: Sequence[Ma
 
 
 def invitation_seed_evidence(creations: list[Mapping[str, Any]]) -> tuple[list[Mapping[str, Any]], dict[str, dict]]:
-    """W746: a join's person Control seeded from an invitation names the redeemer's verified email digest.
+    """A join's person Control seeded from an invitation names the redeemer's verified email digest.
 
     The planner binds the pending invitation Card to the redeemer by
-    ``decision.evidence["invitation_email_digest"]`` (as the legacy PLAN callback supplied it). On STAGE, PB
+    ``decision.evidence["invitation_email_digest"]`` (as the legacy PLAN callback supplied it). On STAGE, the project host
     sends that digest as ``identity.invitation.email_digest`` of the seed creation: it is the
-    normalized_email_digest of the provider-verified session email PB's admission matched to the invitation.
+    normalized_email_digest of the provider-verified session email the project host's admission matched to the invitation.
     It is lifted out of the identity here, so the planner sees the identity it always checked, and becomes
     that one step's evidence. Every other creation is returned as it came.
     """
@@ -438,7 +438,7 @@ def invitation_seed_evidence(creations: list[Mapping[str, Any]]) -> tuple[list[M
         if (isinstance(identity, Mapping) and "email_digest" in identity
                 or not seed and isinstance(named, Mapping) and "email_digest" in named):
             # Only the invitation seed's identity.invitation may carry it. The identity's top level (seed or
-            # not) and every other kind refuse by name, never ignored (CodeApp, W746 review).
+            # not) and every other kind refuse by name, never ignored.
             raise _StepsRefused("card_plan_invitation_email_digest_misplaced", 400)
         if seed and isinstance(named, Mapping) and "email_digest" in named:
             email_digest = named["email_digest"]
@@ -453,12 +453,12 @@ def invitation_seed_evidence(creations: list[Mapping[str, Any]]) -> tuple[list[M
 
 
 def stage_authorization(data: Mapping[str, Any], digest: str) -> LifecyclePlanAuthorization:
-    """PB's role decision as the planner's envelope: one allow per step, bounded by PB's delegable grants.
+    """The project host's role decision as the planner's envelope: one allow per step, bounded by the project host's delegable grants.
 
-    PB authorized the save by the actor's committed role before STAGE
+    the project host authorized the save by the actor's committed role before STAGE
     (contract section 6, step 2); the request is authenticated, so the Hub
     asks nothing back. Each step keeps only those grants and the project
-    Control locator PB named; nothing here widens them.
+    Control locator the project host named; nothing here widens them.
     """
     creations, seeds = invitation_seed_evidence(list(data["creations"]))
     from ..my_card_person_properties_plan import SETTINGS_STEP, settings_update_valid
@@ -482,7 +482,7 @@ def stage_authorization(data: Mapping[str, Any], digest: str) -> LifecyclePlanAu
     return LifecyclePlanAuthorization(request=request, decisions=tuple(
         (step.ref, ProjectAuthorizationDecision.allow(
             request.step_request(step), delegable_grants=tuple(data["delegable_grants"]), project_control=locator,
-            # W746: only an invitation seed step carries evidence; every other decision is as before.
+            # Only an invitation seed step carries evidence; every other decision is as before.
             evidence=({"source": "card-version-stage", "request_digest": digest, **seeds[step.ref]}
                       if step.ref in seeds else settings_evidence.get(step.ref))))
         for step in steps))
@@ -549,7 +549,7 @@ class CardVersionOperation:
         if not prefix or not data["scope"].startswith(prefix):
             raise CardVersionRefused("request_scope_invalid")
         # The marker records the authenticated caller and scope at STAGE; a replay, PUBLISH or ROLLBACK
-        # naming another binding refuses txn_scope_mismatch and touches nothing (Infra finding 2).
+        # naming another binding refuses txn_scope_mismatch and touches nothing.
         txn, binding = data["txn"], {"scope": data["scope"], "caller": caller.service_id}
         if data["schema"] == REQUEST_SCHEMA_V2:
             return await SavePreview(self).dispatch(caller, data)
@@ -604,9 +604,9 @@ class CardVersionOperation:
                 raise CardVersionRefused(code, grants=planned.get("grants"), operations=planned.get("operations"))
             if code == "card_plan_already_applied":
                 raise _AlreadyApplied
-            if code == "card_plan_catalog_moved":  # W723: the reviewed catalog is no longer the active one
+            if code == "card_plan_catalog_moved":  # The reviewed catalog is no longer the active one
                 raise CardVersionRefused("stage_catalog_moved")
-            # W768: name the planner's own fixed refusal code, never request content, so a
+            # Name the planner's own fixed refusal code, never request content, so a
             # collapsed edit_invalid says which check refused it.
             _LOGGER.warning("card_version stage refused by the planner: txn=%s code=%s",
                             txn, code if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,80}", code) else "-")
@@ -616,7 +616,7 @@ class CardVersionOperation:
         if plan["catalog_digest"] != catalog_version_digest(catalog["version"], catalog["content_hash"]):
             raise CardVersionRefused("stage_catalog_moved")
         cards = plan["candidate_value"]["cards"]
-        # Operator, W661 Q2 (verbatim: "661 Q2: B"): an invitation recreating a person's C or My on its stable
+        # An invitation recreating a person's C or My on its stable
         # id is fenced on the version the planner read, so a racing save refuses card_changed and the
         # inviter's retry overwrites. A truly absent id stages with base_version null.
         members = [{"subject_hash": card["subject_hash"], "access_id": card["access_id"],
@@ -638,7 +638,7 @@ class CardVersionOperation:
             txn, request_id=data["request_id"], request_digest=digest, catalog=dict(catalog),
             actor_subject=data["actor_subject"], actor_kind=data["actor_kind"], members=members,
             effects=effects, prepare=prepare, at=_at(data["at"]), **binding, **({"reads": reads} if reads else {}))
-        # Each STAGE link also names the exact version STAGE fenced (null for a creation or an upsert): PB needs
+        # Each STAGE link also names the exact version STAGE fenced (null for a creation or an upsert): the project host needs
         # it for an update whose base the Hub read itself (role_selection), and keeps it for ROLLBACK.
         bases = {(member["subject_hash"], member["access_id"]): member["base_version"] for member in members}
         links = _links(answer)
@@ -717,7 +717,7 @@ class CardVersionOperation:
             bearing = (update["kind"] == "reselect_agent_card"
                        or update["kind"] == "reselect" and original.issuer_kind == PROJECT_PERSON_MY_CARD_ISSUER_KIND)
             try:
-                # W872: a held operation's switched mode travels with the save and is its own policy effect.
+                # A held operation's switched mode travels with the save and is its own policy effect.
                 modes = added_invocation_modes(original=original, candidate=candidate, config=config,
                                                modes=update.get("invocation_modes"), policy_bearing=bearing,
                                                held_modes=True)
@@ -758,7 +758,7 @@ class CardVersionOperation:
         return operation
 
     async def _mutate(self, name: str, *args: Any, **kwargs: Any) -> Any:
-        """One handle-store write, finished even if the caller is cancelled (Infra K4).
+        """One handle-store write, finished even if the caller is cancelled.
 
         Inside the store's drain scope the write is tracked, so the Card locks are
         not released until it has returned; a cancellation never leaves half of it.
@@ -801,7 +801,7 @@ class CardVersionOperation:
             return await self._apply_once(effect, marker)
         except CardVersionRefused:
             raise
-        except Exception:  # noqa: BLE001 - the handle store's own fault, never internal text to PB
+        except Exception:  # noqa: BLE001 - the handle store's own fault, never internal text to the project host
             raise CardVersionRefused("effects_pending") from None
 
     async def _apply_once(self, effect: Mapping[str, Any], marker: Mapping[str, Any]) -> str:

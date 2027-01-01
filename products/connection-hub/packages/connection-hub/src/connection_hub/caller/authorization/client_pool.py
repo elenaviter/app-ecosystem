@@ -1,10 +1,10 @@
-"""One reused HTTP client per event loop for OAuth requests (W461 follow-up).
+"""One reused HTTP client per event loop for OAuth requests.
 
 On 2026-10-02 every OAuth request opened its own ``httpx2.AsyncClient`` and
 so paid DNS, TCP and TLS again, and a token refresh makes about four
 requests. The public address is kept by ruling (every client reaches
 Connection Hub as any client does), so the remedy is reuse: one client, with
-keep-alive connections, per running event loop (W464). A curl probe of the
+keep-alive connections, per running event loop. A curl probe of the
 public route measured DNS, TCP and TLS together at 0.1 to 0.3 s, so reuse
 saves that per request; the larger gap seen outside the server on the
 development host (about 1.5 s per metadata request) is attributed by the
@@ -53,7 +53,7 @@ def _new_pooled_client() -> Any:
         trust_env=False,
         # The client is shared by every profile, account and host on the
         # loop: a cookie one response sets must never ride another identity's
-        # request (W461 review), so the jar stores nothing.
+        # request, so the jar stores nothing.
         cookies=_no_cookies(),
         limits=httpx2.Limits(
             max_connections=MAX_CONNECTIONS,

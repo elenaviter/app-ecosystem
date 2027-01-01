@@ -1,4 +1,4 @@
-"""A refused token request shows the server's description when it is safe to show (W929).
+"""A refused token request shows the server's description when it is safe to show.
 
 The token step of an authorization-code exchange answered 503
 ``temporarily_unavailable`` with the description "Original credential exchange

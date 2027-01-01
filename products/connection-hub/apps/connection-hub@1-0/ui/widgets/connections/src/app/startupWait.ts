@@ -4,7 +4,7 @@
 // loads, so the page never holds it behind them. One of them still matters to it: the access-cards list carries the
 // service catalog that Approve builds the Card against, so Approve stays off, saying so, until that list has loaded
 // (approveWaitLine below). When the page does wait, it names each list it still waits for and the seconds since it
-// started, instead of a bare "Loading…" (the operator, 16 Dec 2026: "even if it is slow sometimes it still should
+// started, instead of a bare "Loading…" (the rule: "even if it is slow sometimes it still should
 // work and the user must have the indication what happens instead of guess").
 export interface StartupLoadFlags {
   identity: boolean;
@@ -36,7 +36,7 @@ export const SLOW_WAIT_SECONDS = 10;
 /** "Loading access cards and provider connections… 3 s" (and a slow note once it runs long). */
 export function startupWaitLine(pending: string[], seconds: number): string {
   const what = pending.length === 0
-    ? 'Connection Hub'
+    ? 'this page'
     : pending.length === 1
       ? pending[0]
       : `${pending.slice(0, -1).join(', ')} and ${pending[pending.length - 1]}`;
@@ -47,7 +47,7 @@ export function startupWaitLine(pending: string[], seconds: number): string {
 /** The consent card's own wait: the request it shows, with the seconds it has waited. */
 export function consentDraftWaitLine(seconds: number): string {
   const line = `Loading the request to approve… ${Math.max(0, Math.floor(seconds))} s`;
-  return seconds >= SLOW_WAIT_SECONDS ? `${line}. Slower than usual; still waiting for Connection Hub.` : line;
+  return seconds >= SLOW_WAIT_SECONDS ? `${line}. Slower than usual; still waiting.` : line;
 }
 
 /** Where the access-cards list, and the service catalog that comes with it, stands for Approve. */
@@ -77,7 +77,7 @@ export function approveWaitLine(wait: ApproveWait): string {
   if (wait.accessCards === 'failed') return 'Access cards could not be loaded, so Approve stays off. Try again.';
   if (wait.accessCards === 'loading') {
     const line = `Approve waits for access cards… ${seconds(wait.waitSeconds)} s`;
-    return wait.waitSeconds >= SLOW_WAIT_SECONDS ? `${line}. Slower than usual; still waiting for Connection Hub.` : line;
+    return wait.waitSeconds >= SLOW_WAIT_SECONDS ? `${line}. Slower than usual; still waiting.` : line;
   }
   if (wait.applicationList === 'failed') {
     return 'The application list could not be loaded, so Approve stays off. Reload this page to try again.';

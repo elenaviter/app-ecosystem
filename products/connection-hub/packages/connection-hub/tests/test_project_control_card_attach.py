@@ -1,10 +1,10 @@
-"""Attaching a project's Control Card to another person's agent, through the project (W260).
+"""Attaching a project's Control Card to another person's agent, through the project.
 
 Connection Hub attached a Control Card only when the caller owned both Cards,
 and composed a bound Card only with a Control Card of the same grantor. A
 project's Control Card is kept under the person who created it, so every
 other person's agent could never carry it. The project host now decides the
-attach (the Card's side) and W319's agent question decides the agent's side;
+attach (the Card's side) and the agent question decides the agent's side;
 the binding records the Control Card's holder, and the runtime resolves it
 under that holder. Composition stays AND: another person's Control Card only
 narrows the agent.
@@ -255,7 +255,7 @@ async def test_a_second_admin_detaches_through_the_project() -> None:
 
 @pytest.mark.asyncio
 async def test_the_linking_via_changes_nothing_but_the_binding() -> None:
-    """claude-main's condition: project_admin_linking attaches and detaches, never edits an agent Card."""
+    """project_admin_linking attaches and detaches, never edits an agent Card."""
 
     agent, control = _cards()
     service, _ = _service(agent, control)
@@ -305,7 +305,7 @@ def test_another_persons_control_card_may_only_narrow() -> None:
 
 
 
-# -- review on app-ecosystem#192: the owner cannot drop the project's narrowing --
+# -- the owner cannot drop the project's narrowing --
 
 
 @pytest.mark.asyncio
@@ -350,7 +350,7 @@ def test_a_holder_never_makes_a_credentialed_card_a_control_card() -> None:
     assert refused.value.reason == "control_card_has_credential"
 
 
-# -- the agent's owner while linking or unlinking their own agent (claude-main, 2026-09-26) --
+# -- the agent's owner while linking or unlinking their own agent --
 
 
 @pytest.mark.asyncio
@@ -402,7 +402,7 @@ async def test_an_owners_linking_answer_is_never_a_read_or_write(via) -> None:
 @pytest.mark.asyncio
 async def test_attach_and_detach_name_the_agent_card_to_the_project_host() -> None:
     # The board answers owner_linking / owner_unlinking only for a named agent
-    # Card (applications#181, claude-app 2026-09-26).
+    # Card.
     agent, control = _cards()
     service, _ = _service(agent, control)
     port = ControlPort()

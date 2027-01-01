@@ -1,4 +1,4 @@
-"""W502 (EMain #618): every Card property key in source is classified authorization or personal.
+"""Every Card property key in source is classified authorization or personal.
 
 A new property constant fails this test until it is classified, so a person-
 owned setting can never travel to another application by default.
@@ -37,7 +37,7 @@ def test_no_key_is_both_authorization_and_personal():
 
 @pytest.mark.asyncio
 async def test_a_lifecycle_created_pairs_property_keys_are_all_classified(tmp_path, redis_client):
-    from test_w502_my_card_fence_real_path import _control, _create, _my_card, _service
+    from test_my_card_fence_real_path import _control, _create, _my_card, _service
 
     h = await _service(tmp_path, redis_client)
     assert (await _create(h, "request-create"))["ok"] is True
@@ -59,4 +59,4 @@ def test_the_census_sends_only_classified_authorization_keys():
                                                               "service_composition_modes"}
 
 
-from test_w580_bound_card_writers import redis_client  # noqa: E402,F401 - fixture
+from test_bound_card_writers import redis_client  # noqa: E402,F401 - fixture

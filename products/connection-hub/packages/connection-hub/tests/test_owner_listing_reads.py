@@ -14,6 +14,7 @@ from collections import Counter
 
 import pytest
 
+from connection_hub.delegated_credentials.card_succession import asserted_session
 from connection_hub.delegated_credentials.cards import store as store_module
 from connection_hub.delegated_credentials.cards import transaction_store
 from connection_hub.delegated_credentials.cards.model import CARD_STATE_ACTIVE, CARD_STATE_REVOKED
@@ -162,3 +163,21 @@ async def test_the_owner_query_names_the_tenant_the_project_and_the_owner():
     [(query, args)] = asked
     assert args == ("t", "p", "s" * 64)
     assert "tenant=$1 AND project=$2 AND subject_hash=$3" in query
+
+
+@pytest.mark.asyncio
+async def test_a_removed_card_stays_listed_with_its_first_date_and_its_session(tmp_path):
+    """Earlier Hubs took from it how old an agent is (``services/new_sessions.py`` of the Connection Hub app). Whoever clears removed
+    Cards for good makes an old agent look new there: keep the oldest date of each session first."""
+    store, service, first, _ = await _setup(tmp_path)
+    names = {"kdcube_machine_id": "m1", "kdcube_agent_session_id": "s1"}
+    card = replace(first, access_id="aut_old", created_at=1_770_000_000, client_metadata={**first.client_metadata, **names})
+    await service.commit(card, subject_hash=SUBJECT_HASH, expected_revision=0, now=1_780_000_000)
+    await service.revoke(subject_hash=SUBJECT_HASH, access_id="aut_old", expected_revision=1)
+    persistence = _persistence({}, _Handles({}))
+    persistence._store = store  # type: ignore[attr-defined]
+
+    [kept] = [one for one in await persistence.list_all_current(subject_hash=SUBJECT_HASH) if one.access_id == "aut_old"]
+
+    assert (kept.state, kept.created_at) == (CARD_STATE_REVOKED, 1_770_000_000)
+    assert asserted_session(kept) == ("m1", "s1")

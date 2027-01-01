@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""One person confirms one action on their own device; Hub issues nothing (W1874).
+"""One person confirms one action on their own device; Hub issues nothing.
 
-A registered admission service (Project Board) asks Hub to have exactly one
+A registered admission service (the project host) asks Hub to have exactly one
 platform user approve a few sentences, such as "Reveal the project secret X of
 project Y". The service sends that person Hub's link; on their device, signed
 in to Hub as themselves, they tap Approve or Deny. The service then polls and

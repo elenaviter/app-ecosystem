@@ -179,7 +179,11 @@ async def test_a_card_from_a_check_is_never_a_whole_one(world):
 def test_a_checked_card_is_not_made_from_a_whole_one_by_mistake(world):
     with pytest.raises(CardRecordError, match="checked_card_has_acceptance"):
         CheckedCard.from_mapping(world.person.to_dict())
-    assert CheckedCard.from_mapping(world.person.facts_dict()) == world.person.checked()
+    # Without what the owner said yes to it is no Card for a check either: a missing part never reads as "nothing changed".
+    with pytest.raises(CardRecordError, match="checked_card_without_accepted_access"):
+        CheckedCard.from_mapping(world.person.facts_dict())
+    facts = {**world.person.facts_dict(), "accepted_access": world.person.accepted_access}
+    assert CheckedCard.from_mapping(facts) == world.person.checked()
 
 
 @pytest.mark.parametrize("selection", [NamedServiceSelection.all(), NamedServiceSelection.unknown()], ids=["all", "older"])

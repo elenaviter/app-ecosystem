@@ -1,4 +1,4 @@
-// W587, the operator's rule: a Card is read on open and on Edit, and an edit the
+// The rule: a Card is read on open and on Edit, and an edit the
 // server version has overtaken cannot be saved until the Card is reloaded.
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -65,7 +65,7 @@ test('a newer read replaces the list row; an older, equal or foreign one returns
   const replaced = withNewerCard(list, r5)
   assert.deepEqual(replaced, [r5, other])
   assert.notEqual(replaced, list)
-  // W587 loop: identity must not change when nothing is newer, or anything keyed on the list fires again.
+  // Identity must not change when nothing is newer, or anything keyed on the list fires again.
   const current = [r5, other]
   assert.equal(withNewerCard(current, r4), current)
   assert.equal(withNewerCard(current, r5), current)
@@ -81,12 +81,12 @@ test('the panel moves the pin only through these rules', () => {
     'editBaseRevision.current = null;', // clearEditState: the editor closed
     'editBaseRevision.current = pinAfterRefusal(editBaseRevision.current);',
   ])
-  // W755: a Save is one request (no per-operation grants). A saved Card closes the editor; an unchanged
+  // A Save is one request (no per-operation grants). A saved Card closes the editor; an unchanged
   // answer keeps it open on the same revision.
   assert.doesNotMatch(panel, /runFocusedGrants\(/)
 })
 
-test('W755: an unchanged answer is "Nothing to save"', async () => {
+test('an unchanged answer is "Nothing to save"', async () => {
   const { isNothingToSave, NOTHING_TO_SAVE_MESSAGE } = await import('../src/features/delegatedAccess/cardFreshness.ts')
   assert.equal(NOTHING_TO_SAVE_MESSAGE, 'Nothing to save: this Card already holds these choices.')
   assert.equal(isNothingToSave({ ok: true, unchanged: true, card_revision: 29 }), true)
@@ -116,9 +116,9 @@ test('an edit link keeps its requested operation: it is added after the read see
   assert.deepEqual(withLinkedOperation(seeded, '*/mcp/problem_board*', 'plan.item.update'), seeded)
   assert.deepEqual(withLinkedOperation({}, 'r', 'op'), { r: ['op'] })
   assert.equal(withLinkedOperation(seeded, undefined, 'op'), seeded)
-  // In the panel the addition runs in beginEdit's continuation, never before it (EMain and Ops B1, 13:49).
+  // In the panel the addition runs in beginEdit's continuation, never before it.
   const link = panel.slice(panel.indexOf('if (accessCardFocusRequestsEdit(accessCardFocus)) {'), panel.indexOf('if (accessCardFocus.accountId) {'))
-  // W918: the continuation also skips a change to another owner's personal MCP server (seedsForbiddenConnector).
+  // The continuation also skips a change to another owner's personal MCP server (seedsForbiddenConnector).
   assert.match(link, /void beginEdit\(item\)\.then\(\(opened\) => \{\s+if \(opened && !seedsForbiddenConnector\) \{\s+setEditResourceOperations\(\(current\) => withLinkedOperation\(current, resource, outerOperation\)\);/)
   assert.equal((link.match(/setEditResourceOperations/g) || []).length, 1)
 })
@@ -136,14 +136,14 @@ test('the catalog is pinned with the revision when the edit starts', () => {
   assert.match(panel, /expectedCatalogVersion: editBaseCatalog\.current \?\? catalogPinAtStart\(item\) \?\? undefined,/)
 })
 
-// Live 2026-10-09 21:23Z: a Control link spun on "Opening the requested Card..." forever because its one
+// Seen live: a Control link spun on "Opening the requested Card..." forever because its one
 // read never answered. The open read now gives up waiting after CONTROL_OPEN_READ_SECONDS and offers
 // "Try again"; an answer that arrives later still opens the Card.
 test('an open read that never answers times out once; one that answers in time does not', async () => {
   const { onPendingTooLong, CONTROL_OPEN_READ_SECONDS, CONTROL_OPEN_TIMEOUT_MESSAGE } =
     await import('../src/features/delegatedAccess/cardFreshness.ts')
   assert.equal(CONTROL_OPEN_READ_SECONDS, 45)
-  assert.equal(CONTROL_OPEN_TIMEOUT_MESSAGE, 'Connection Hub did not answer in time. Try again.')
+  assert.equal(CONTROL_OPEN_TIMEOUT_MESSAGE, 'The answer took too long. Try again.')
   let fired = 0
   onPendingTooLong(new Promise(() => {}), 20, () => { fired += 1 })
   await new Promise((resolve) => setTimeout(resolve, 60))

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""The My Card GitHub section (W371): link, unlink, status, commit email."""
+"""The My Card GitHub section: link, unlink, status, commit email."""
 
 from __future__ import annotations
 

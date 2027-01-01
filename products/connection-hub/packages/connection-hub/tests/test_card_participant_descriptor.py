@@ -1,7 +1,7 @@
-"""W502: the participant caller descriptor, built into the operation the entrypoint serves.
+"""The participant caller descriptor, built into the operation the entrypoint serves.
 
 The end-to-end case runs the Hub operation over callers built from a
-descriptor, against a fake Problem Board entrypoint that authenticates the
+descriptor, against a fake the project host entrypoint that authenticates the
 Hub's request proof, reads the scope as its ``project_ref`` request field and
 answers in PR579's ``{ok, authority}`` shape.
 """
@@ -79,7 +79,7 @@ async def test_a_caller_with_a_missing_or_short_secret_is_left_out():
 
 
 class _PB:
-    """Problem Board's entrypoint, as PR579 serves it: proof-authenticated, scope as project_ref."""
+    """The project host's entrypoint, as PR579 serves it: proof-authenticated, scope as project_ref."""
 
     def __init__(self, world):
         self.world, self.scopes = world, []
@@ -142,7 +142,7 @@ async def test_the_descriptor_built_operation_prepares_and_finishes_through_prob
                                                     nonces=world.nonces, enabled=True, clock=lambda: NOW)
     request = _request("prepare")
     assert _verified(await operation.answer(request), request)["kind"] == "receipt"
-    assert set(pb.scopes) == {PROJECT}  # the verified request scope reached PB as project_ref
+    assert set(pb.scopes) == {PROJECT}  # the verified request scope reached the project host as project_ref
     world.decision = "committed"
     request = _request("finish", decision="committed")
     finished = _verified(await operation.answer(request), request)

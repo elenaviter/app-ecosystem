@@ -1,4 +1,4 @@
-"""W502: the read set's ceiling is the product's own (500 people), not W578's 64.
+"""The read set's ceiling is the product's own (500 people), not 64.
 
 A project-wide step (the zero cutover) reads each person's My Card and Control
 Card, so the read set grows with the project. The census already answers up to
@@ -33,7 +33,7 @@ class _Held:
     """Counts the PRODUCTION lock's sections as they are entered and left; it never replaces the lock.
 
     ``peak`` is how many sections were held at the same time, ``held`` how many are held now and
-    ``entered`` how many were ever entered (W646 return, codex-infra 2026-10-14: show the sections held
+    ``entered`` how many were ever entered (show the sections held
     concurrently and released, and a refusal that acquires nothing).
     """
 
@@ -56,7 +56,7 @@ def _path_of(directory: str, name: str) -> str:
 def _lock_descriptors(root) -> int:
     """Descriptors this process holds open on files under the Card store's root, the lock files among them.
 
-    W857 (Mint, 2026-10-14): the process-wide count also counts the PG/Redis pool sockets R+P mode opens
+    The process-wide count also counts the PG/Redis pool sockets R+P mode opens
     during the prepare, so a whole-process baseline failed there. A socket or pipe has no path under the
     store root; a held Card section's lock file has.
     """
@@ -83,7 +83,7 @@ async def _real_lock_setup(tmp_path):
     """The filesystem Card store with the PRODUCTION mutation lock: one held flock per section.
 
     The shared _setup binds a no-op lock, which would not hold any descriptor and so
-    could not exercise this ceiling (CodeApp's review, 2026-10-08). Each section here still enters
+    could not exercise this ceiling. Each section here still enters
     the SDK's own ``_kdcube_card_mutation_lock`` (one flock, one descriptor); ``_Held`` only counts it.
     """
     if importlib.util.find_spec("kdcube_ai_app") is None:  # only an absent SDK skips; a broken install still fails
@@ -203,7 +203,7 @@ async def test_a_read_set_of_a_full_project_prepares_on_the_real_store_when_the_
     assert receipt["state"] == "prepared" and len(receipt["reads"]) == len(reads)
     # Every read's production section was held at the same time, then all were released: no section and
     # no lock descriptor outlives the prepare (the flocks are closed, not leaked). Only descriptors on the
-    # store's files are counted: R+P mode's PG/Redis pool sockets are not lock descriptors (W857).
+    # store's files are counted: R+P mode's PG/Redis pool sockets are not lock descriptors.
     assert probe.peak >= len(reads) and probe.held == 0
     assert probe.peak_lock_descriptors - locks_before >= len(reads), "each held section holds a lock descriptor"
     assert _lock_descriptors(tmp_path) <= locks_before
@@ -245,7 +245,7 @@ async def test_without_the_preflight_the_real_locks_exhaust_descriptors_mid_stac
 
 @pytest.mark.asyncio
 async def test_the_lock_descriptor_count_sees_a_leaked_lock_and_not_a_socket(tmp_path):
-    # W857: the count the full-project case relies on fails on a leaked lock file and ignores a socket,
+    # The count the full-project case relies on fails on a leaked lock file and ignores a socket,
     # which is what R+P mode's PG/Redis pools add during the prepare.
     import socket
 

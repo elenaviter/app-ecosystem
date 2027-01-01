@@ -83,8 +83,7 @@ coordinates: caller type, caller profile id, and access id. A mismatch, absent
 card, revocation, or expiry is a denial. The portable gateway does not read Card
 persistence and does not reproduce Card identity hashing.
 
-The view is the authority the platform guard judges, not the stored Card alone
-(W981). For a card linked to a Control, the Hosted reader returns
+The platform guard judges the effective view. For a Card linked to a Control, the Hosted reader returns
 `AutomationAccessService.effective_card_for_access_id`, which is the card
 composed with its Control by `compose_control_hierarchy` and the service's own
 family policy. So the Control's AND/OR rule and its External MCP and A2A
@@ -242,6 +241,17 @@ The canonical request digest binds the resource, operation, accepted descriptor
 identity, and arguments. Reusing an invocation id with another request is a
 conflict. A completed invocation replays its stored result without another
 provider effect.
+
+When Connection Hub rejects a project service call during its local field
+check, the gateway response includes `_meta.connection_hub.own_refusal`.
+It gives the reason `project_server_fields_wrong`, up to eight plain field
+names with a `wrong` value of `missing`, `unknown`, or `kind`, and the number
+of omitted entries in `more`. The same check applies when a caller requests
+a permit for the call. If the invocation ledger says the call may have gone
+out already, the gateway returns `project_call_already_permitted`.
+The gateway builds this metadata from its own check. Provider responses
+remain inside `structured_content`. Clients can use their fixed error copy
+when the metadata is absent or invalid.
 
 If a client disconnects after dispatch, `asyncio.shield` lets the provider
 effect and policy completion finish in a retained task. Service shutdown may

@@ -178,7 +178,7 @@ export function compositionRowState(
  *  On a project chain the caller's own MCP connectors are decided by the
  *  project's External MCP switch, which the server reports as
  *  `externalMcpFamily` ("on" admits, "off" drops), never by the Control's
- *  list: a project cannot know which servers its members connect (W918).
+ *  list: a project cannot know which servers its members connect.
  *  Every other resource is kept only when the Control selects it. */
 export function controlKeepsCallerOperation(
   control: DelegatedControlCardAuthority,

@@ -320,7 +320,7 @@ async def test_cancellation_drains_started_intent_writer_before_releasing_either
             held.pop()
 
     monkeypatch.setattr(durable_io, "_write_text_atomic", write)
-    # W661: each target Card's inflight.json is written (fsynced) before the intent; leave room for both under load.
+    # Each target Card's inflight.json is written (fsynced) before the intent; leave room for both under load.
     monkeypatch.setattr(service_module, "CARD_LOCK_WAIT_SECONDS", 0.2)
     service = service_module.DelegatedCardService(store=store, cache=_service_cache(), mutation_lock=locks)
     gate = AsyncMock(return_value=datetime.now(timezone.utc) + timedelta(seconds=30))

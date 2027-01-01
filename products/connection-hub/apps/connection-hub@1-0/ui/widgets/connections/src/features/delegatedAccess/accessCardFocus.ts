@@ -5,7 +5,7 @@ export interface AccessCardFocus {
   manualOnly: boolean;
   controlOnly: boolean;
   projectRef?: string;
-  /** W319 slice 2: the owner shared this agent with the person; no project needed. */
+  /** The owner shared this agent with the person; no project needed. */
   shared?: boolean;
   targetSubject?: string;
   /** The person's name, as the board shows it, for a Card opened for them. */
@@ -50,7 +50,7 @@ export function accessCardFocusFromParams(get: (key: string) => string): AccessC
   };
 }
 
-/** W1150: every address key a Card focus reads; leaving the focused card removes them all. */
+/** Every address key a Card focus reads; leaving the focused card removes them all. */
 export const FOCUS_PARAM_KEYS = [
   'manual_access_id', 'control_card_id', 'access_id', 'resource', 'claims', 'account_id', 'account_claim',
   'outer_operation', 'project_ref', 'shared', 'target_subject', 'target_label', 'invitation_ref',
@@ -70,8 +70,8 @@ export function accessCardFocusRequest(openParams?: Record<string, string>): Acc
 }
 
 /**
- * Whether a link asks for a change to the Card, so it opens the editor (W304
- * finding 21): an operation to grant on a resource, an account to allow, or
+ * Whether a link asks for a change to the Card, so it opens the
+ * editor: an operation to grant on a resource, an account to allow, or
  * claims to review. Any other link opens the Card to read.
  */
 export function accessCardFocusRequestsEdit(focus: AccessCardFocus): boolean {
@@ -106,11 +106,11 @@ export interface LinkedControlSwitch {
 }
 
 /** What a link's focus shows when its Card is no longer among the loaded
- *  Cards. A Card opened through a project (W319) lives only in the one
+ *  Cards. A Card opened through a project  lives only in the one
  *  focused slot, so opening its linked Control Card replaces it there. Once
  *  that switch is verified, it is the person moving on from the Card the link
  *  opened, not the Card becoming invisible: the focus stays resolved
- *  (operator, 2026-10-21: "i should be able to see. i also perfectly should be
+ *  (the rule: "i should be able to see. i also perfectly should be
  *  able to click on the project card linked"). While the switch is unverified
  *  the focus is still loading, never resolved on a Card that is not there. */
 export function unmatchedAccessCardFocusState({
@@ -165,7 +165,7 @@ export function isRequestLimitRefusal(reason = ''): boolean {
   return /\b(burst|hourly) limit exceeded\b/i.test(reason);
 }
 
-/** W587 follow-up C, the operator (2026-10-06 15:58): "It's clear that uh,
+/** "It's clear that uh,
  *  something was restarted." Connection Hub answers project_host_restarting
  *  while the board reloads (an older package names the resolver's
  *  project_membership_provider_not_ready instead). Not a refusal, not a yes. */
@@ -176,9 +176,9 @@ export function isProjectHostRestarting(reason = ''): boolean {
 }
 
 /** Why a requested Card did not open, with Connection Hub's own reason when it
- *  gave one (W260: "Open my Control Card" showed only "does not exist"). */
+ *  gave one ("Open my Control Card" showed only "does not exist"). */
 export function unavailableAccessCardMessage(focus: AccessCardFocus, reason = ''): string {
-  // W435: a refusal by the request limit says nothing about the Card, either
+  // A refusal by the request limit says nothing about the Card, either
   // way. It said "does not exist or is not visible" and sent people looking
   // for a missing Card that opened a minute later; it must not say the Card
   // is fine either, because nothing was loaded.
@@ -190,7 +190,7 @@ export function unavailableAccessCardMessage(focus: AccessCardFocus, reason = ''
   }
   if (isProjectHostRestarting(reason)) return `Card ${focus.accessId} was not loaded. ${PROJECT_RESTARTING_MESSAGE}`;
   const base = `Card ${focus.accessId} does not exist or is not visible to this account.`;
-  const why = reason.trim() ? ` Connection Hub answered: ${reason.trim().replace(/\.$/, '')}.` : '';
+  const why = reason.trim() ? ` The answer was: ${reason.trim().replace(/\.$/, '')}.` : '';
   // A person's own Card (My Card) is not a Control Card: a link that asks for
   // it as one can never open it.
   const hint = focus.controlOnly && focus.accessId.startsWith(MY_CARD_PREFIX)
@@ -199,7 +199,7 @@ export function unavailableAccessCardMessage(focus: AccessCardFocus, reason = ''
   return `${base}${why}${hint}`;
 }
 
-/** The notice on a project-held person Control Card this viewer only reads (W260). */
+/** The notice on a project-held person Control Card this viewer only reads. */
 export function projectPersonControlNotice(
   viewer: { can_edit?: boolean | null } | undefined,
 ): string {
@@ -208,7 +208,7 @@ export function projectPersonControlNotice(
     : 'A project admin decides this Control Card. You can read it here; your own Card (My Card) is what you change.';
 }
 
-/** W587: the newest copy of one Card the panel holds. The owner list is read
+/** The newest copy of one Card the panel holds. The owner list is read
  *  once when the panel opens and the focused Card on demand, so either can be
  *  older than the other (another admin may have saved in between). The higher
  *  card_revision wins; on a tie the focused read, which is the later one. */
@@ -225,14 +225,14 @@ export function freshestCard<T extends { access_id: string; card_revision?: numb
   return (listed.card_revision ?? 0) > (read.card_revision ?? 0) ? listed : read;
 }
 
-/** W587: one string per Control focus, so a read answers exactly the focus it was asked for. */
+/** One string per Control focus, so a read answers exactly the focus it was asked for. */
 export function controlFocusKey(focus: {
   accessId: string; projectRef?: string; targetSubject?: string; invitationRef?: string;
 }): string {
   return [focus.accessId, focus.projectRef || '', focus.targetSubject || '', focus.invitationRef || ''].join('\n');
 }
 
-/** W587, the operator's rule (2026-10-06 13:43): "if the version on the server
+/** The rule: "if the version on the server
  *  changed since the fetched one ... then the browser changes cannot be saved
  *  and the user must refresh the opened card". An edit is stale once the Card
  *  it started from (``pinned``) is behind the server, or the server refused a

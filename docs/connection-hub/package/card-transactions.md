@@ -1,8 +1,8 @@
-# Card transactions (W502)
+# Card transactions
 
-A Card edit that must agree with another application's state (Project Board's
+A Card edit that must agree with another application's state (the project app's
 project roles, its last usable administrator) commits as one transaction
-across both, through the W581 v2 kernel in `service_foundation.coordination`.
+across both, through the v2 kernel in `service_foundation.coordination`.
 This page lists what the Hub provides, how it is configured, and what must
 hold before it is switched on. Everything here is **off by default**:
 `connections.card_transactions.enabled` is false unless it is exactly `true`.
@@ -15,10 +15,10 @@ hold before it is switched on. Everything here is **off by default**:
 | Read reservations | `cards/transaction_store.py` | `card:<sh>:<id>` = revision and `card-absent:<sh>:<id>` = 1 hold the Cards an initiator's check read, from prepare until the decision. |
 | Catalog reservation | `catalog/reservations.py` | `catalog-active:<sha256(canonical {content_hash, version})>` = 1 holds the active catalog. `ensure_delegated_catalog` refuses `catalog_reserved` (retryable) meanwhile. |
 | Participant endpoint | `card_transaction_participant` (route public) | Another application's coordinator drives `prepare`, `finish`, `read_pending` and `list_prepared`. Every authenticated answer is signed. |
-| Census read | `card_census_read` (route public) | A signed, optimistic read of a project's person Cards, their full Control chains and the active catalog, for the initiator's business check. `card-census-read.v2` may also name up to four stored catalog versions the answered Cards were saved with (W1137). |
-| Invitation census | `card_invitation_census_read` (route public) | A signed read of ONE managed project's invitation Controls, enumerated by the Hub from the project's partition (the caller names only the scope): each Card's exact revision and state (`pending`, `withdrawn`, `redeemed`), sorted, with a `root` digest. A staged invitation Card or an invitation-issuer Card whose identity does not name this project refuses the whole read. Proves the set as of the read; holding it until a decision is the caller's (its read set, its own invite fence, W578's refusal of direct writes). Same peer authentication and `census_scope_prefix` entitlement as the census read (W814). |
+| Census read | `card_census_read` (route public) | A signed, optimistic read of a project's person Cards, their full Control chains and the active catalog, for the initiator's business check. `card-census-read.v2` may also name up to four stored catalog versions the answered Cards were saved with. |
+| Invitation census | `card_invitation_census_read` (route public) | A signed read of one managed project's invitation Controls. The caller names the scope and the Hub reads that project partition. Each Card has its exact revision and state (`pending`, `withdrawn`, `redeemed`), sorted with a `root` digest. If any Card in the partition is part of an undecided transaction or has pending effects, the Hub refuses the whole census with `card_invitation_census_in_transaction` before checking that Card's issuer or identity. The Hub separately refuses an invitation-issuer Card with `card_invitation_census_identity_invalid` if its identity is malformed, names another project, or names a different Control Card. The caller is responsible for fencing the read set and the invitation decision. Direct writes are refused. Peer authentication and the `census_scope_prefix` entitlement match the census read. |
 | Lifecycle plan | `card_lifecycle_plan` (route public) | A signed, non-writing plan of one Card lifecycle change (a new project's P, C and My; a person joining; an invitation's redemption): the exact Card candidates the initiator freezes into its transaction. Same peer authentication as the census read; a caller plans only under its descriptor's `plan_scope_prefix`. |
-| Card version save | `card_version` (route public), `cards/participant_card_version.py` | W661: Project Board's STAGE, PUBLISH and ROLLBACK of one Card save. See "Saving a Card version" below. |
+| Card version save | `card_version` (route public), `cards/participant_card_version.py` | The project app's STAGE, PUBLISH and ROLLBACK of one Card save. See "Saving a Card version" below. |
 | Plan authorization | `cards/lifecycle_plan_authorization.py` | Before planning, the Hub asks the calling application's own host (`project_lifecycle_plan_authorize` on its authority bundle) for one decision per step. The body is `actor_subject`, `project_ref`, `request_id`, the plan's `request_digest` and the ordered `steps`, signed with the descriptor's authority request signer under protocol `card-lifecycle-plan-authorize.v1`. A missing, extra, repeated or mismatched step, or a step decision for another plan's digest, refuses the plan. |
 | Managed Card edit forward | `managed_card_edit_forward.py` | A managed edit a direct writer refuses is forwarded, signed, to the project host that plans its scope (`project_card_edit`), which makes it in its own transaction. |
 | Decision routing | `RoutedDecisionPort` | A Card staged by another application's transaction reads its decision from that application's authority. |
@@ -39,7 +39,7 @@ signature in the body is what authenticates it.
 | `card_transaction_participant` | yes: `prepare`'s re-read, `read_pending`, `finish` |
 | `card_census_read` | yes: the check repeated before the decision |
 | `card_candidate_set_read_prepared` | yes: the prepared set is read back |
-| the coordinator's decision read (Project Board: `project_card_transaction_authority`) | yes: the Hub asks for the intent and the decision |
+| the coordinator's decision read (the project app: `project_card_transaction_authority`) | yes: the Hub asks for the intent and the decision |
 | `card_lifecycle_plan`, `card_invitation_census_read` | no: both run before anything is reserved |
 | `card_version` | no: it reserves the Card only inside one PUBLISH, never between two calls |
 
@@ -54,19 +54,19 @@ App Makes As Itself" documentation.
 A transaction that names a catalog version holds its fence until it is decided
 and finished; no time limit ends it, and the Hub never decides a transaction
 another application coordinates. The Hub's `card-transaction-recover` only
-materializes a decision: for a transaction Project Board coordinates it reads
-the board's decision (`RoutedDecisionPort`) and keeps the fence while that is
+materializes a decision: for a transaction the project app coordinates it reads
+that app's decision (`RoutedDecisionPort`) and keeps the fence while that is
 undecided. The fence is released when the coordinator decides and sends
 FINISH, so a coordinator must run its own recovery: it presumes ABORT for an
 undecided transaction past its intent's expiry, and finishes a decided one.
 
-Project Board's side of this is its `card-business-recovery` cron (W1876),
+The project app's side of this is its `card-business-recovery` cron,
 which runs `recover_current` each minute for every project whose fence names
-an active transaction. Before it existed, a board transaction left in
+an active transaction. Before it existed, a project transaction left in
 `preparing` (a project deleted while its first Card transaction was in
 flight) was never aborted: its Hub receipt stayed `prepared`, its catalog
 fence stayed, and every reload that changed the delegated catalog failed with
-`catalog_reserved` (17 Dec 2026, a board reload answered 503 for five minutes).
+`catalog_reserved`.
 To see who holds the catalog: `CatalogReservations(store).holders()` lists the
 fences, each naming its transaction id (for a Card group, a member id whose
 receipt's `group.transaction_id` is the coordinator's transaction).
@@ -164,7 +164,7 @@ and the managed Card edit forward:
   wrapper outside that contract is an invalid answer, never an allow or a
   refusal.
 
-## Saving a Card version (W661)
+## Saving a Card version
 
 ### Whole-Card screen Save
 
@@ -195,7 +195,7 @@ within the descriptor's capability ceiling
 change answers `managed_card_edit_fields_unsupported`.
 
 A changed managed Card travels as ONE signed `managed-card-edit.v1` request.
-PB carries the exact mode map beside the selection in its STAGE update. The
+The project app carries the exact mode map beside the selection in its STAGE update. The
 Hub derives the actual policies from its original/candidate Cards and catalog,
 pins current policy revisions, and prepares them inside CardVersion STAGE under
 `<txn>:<authority.key>`. The base reservation and marker already exist before
@@ -206,7 +206,7 @@ PUBLISH commits each prepared policy through the real policy service and
 records all effect outcomes. The durable readiness fence prevents an incomplete
 new Card from being read, served, or included in history. A failure retains the
 original transaction for exact PUBLISH re-drive; pre-decision ABORT releases all
-prepares, including a partial k-of-N preparation. Only the PB coordinator owns
+prepares, including a partial k-of-N preparation. Only the project app's coordinator owns
 the irrevocable COMMIT; it never compensates a DECIDED manual Save.
 
 An owner's My Card can include its closed personal settings, permissions and
@@ -352,14 +352,14 @@ decision/session/handle stores, file custody, Redis, expiry and recovery cuts.
 
 Implementation checkpoint: managed preflight, wire, candidate composition and
 real filesystem policy/coordinator failure-cut checks exist. Productive
-PB/database and browser qualification is still required; these local checks
+The project app's database and browser qualification is still required; these local checks
 do not assert release readiness.
 
 The opt-in [read-only Save impact preview](card-save-preview.md) adds a separate
 v2 contract for agent Saves and role follow. The v1 protocol below stays
 compatible.
 
-`card_version` serves Project Board's save. PB calls the Hub, and the Hub calls
+`card_version` serves the project app's save. The project app calls the Hub, and the Hub calls
 nothing back during the save. It has the same peer authentication and
 `plan_scope_prefix` entitlement as `card_lifecycle_plan`. The request schema is
 `card-version-request.v1`, and every authenticated answer is signed
@@ -393,18 +393,18 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
 
 - **`op: stage`.** The request carries `txn`, `request_id`, `at` (the
   request's own time, ISO 8601 with an offset; a retry sends the same), the `catalog`
-  (`version`, `content_hash`) PB authorized under, the actor, PB's
+  (`version`, `content_hash`) the project app authorized under, the actor, the project app's
   `delegable_grants`, the project Control locator, and the planner's
   `creations` and `updates`. An update's `original_revision` is the base
   version.
-  - PB authorized the save by role before STAGE. The Hub turns PB's grants into
+  - The project app authorized the save by role before STAGE. The Hub turns the project app's grants into
     one allow per step and builds the new versions with `plan_card_lifecycle`.
     A base that moved is `card_changed`, and another catalog is
     `stage_catalog_moved`.
-  - **A join's invitation seed (W746).** Redeeming an invitation creates the
+  - **A join's invitation seed.** Redeeming an invitation creates the
     person's C with `seed_origin: "invitation"`. That creation's
     `identity.invitation` also carries `email_digest`: the
-    `normalized_email_digest` of the redeemer's provider-verified email. PB's
+    `normalized_email_digest` of the redeemer's provider-verified email. The project app's
     join admission matched that email to the invitation.
     - `stage_authorization` lifts the digest out of the identity, so the planner
       sees the identity it always checked. It puts the digest in that one
@@ -418,7 +418,7 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
       malformed digest is refused `card_plan_invitation_seed_invalid`.
     - Every other STAGE body, and its decisions, stays byte-identical. This is
       the evidence the legacy PLAN callback gave, with the same trust: the
-      STAGE request is PB-authenticated.
+      STAGE request is authenticated as the project app's.
   - The Card store then writes each version once, not yet final, under the
     Card's lock. It compares a retry by the STAGE digest: every request field
     except the per-call `request_echo`. A different edit under the same `txn`
@@ -426,7 +426,7 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
   - A person's C or My that already exists on its stable id, revoked or
     active, is created again at its next revision. It is fenced on the version
     the planner read, so a racing save refuses `card_changed` and the inviter's
-    retry overwrites. Operator: "UPSERT. overwrite" and W661 "Q2: B".
+    retry overwrites the Card at that stable ID.
   - The answer holds only links: `{card: {subject_hash, access_id}, version,
     checksum, base_version}`. `base_version` is the exact version STAGE fenced,
     or null for a creation or an upsert. PUBLISH's links omit it.
@@ -465,33 +465,33 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     This is not a general properties editor or a new authorization callback.
 - **Protected grants on a manual edit.** A person Control or My `reselect` may
   carry `protected_grants: {<resource>: [<grant>, ...]}` (at most 4 resources x
-  16 grants). PB sends `{<its resource>: ["work:admin"]}`.
+  16 grants). The project app sends `{<its resource>: ["work:admin"]}`.
   - The Hub compares, for each listed grant, whether the original Card holds it
     and whether the candidate does. Any difference refuses
     `card_edit_admin_grant_role_only`, a fixed signed refusal code (409) with no
     free text.
   - Only `role_selection` changes those grants.
-- **An addition beyond what the saver may add (W941).** STAGE refuses it
+- **An addition beyond what the saver may add.** STAGE refuses it
   `delegated_access_grants_not_delegable` (409). This is the one signed refusal
   that may carry a fourth field, `grants`: the refused permission names, plain
-  names only (no values, no request content), sorted, at most 32. PB names them
+  names only (no values, no request content), sorted, at most 32. The project app names them
   to the person. Without names the refusal keeps its fixed `{kind, code,
-  status}` shape. Release order: PB must accept the optional field before the
+  status}` shape. Release order: the project app must accept the optional field before the
   Hub sends it.
-- **Actions selected without the grants they declare (W997).** STAGE refuses
+- **Actions selected without the grants they declare.** STAGE refuses
   it `invalid_named_service_operation_selection` (409) instead of
   `edit_invalid`. When the selection lacks grants (for example a Docs action
   that lists or uploads Drive files, which declares `drive:read` or
   `drive:write`), the refusal carries one more field, `operations`: one row per
   such action, `{namespace, operation, grants}`, where `grants` are the names it
-  lacks. Plain names only, rows distinct and sorted, at most 32. PB names each
+  lacks. Plain names only, rows distinct and sorted, at most 32. The project app names each
   action and what it lacks. An unknown namespace or operation keeps the fixed
-  `{kind, code, status}` shape. Release order: PB must accept the optional
+  `{kind, code, status}` shape. Release order: the project app must accept the optional
   field before the Hub sends it.
 - **An invitation's pending Card (`project_invitation_control`).** One
   `creations` entry: `ref`, `kind`, `identity: {invitation_ref, target_email,
-  label?, manage_url?}`, `selection` (PB's role preselection, resolved under
-  PB's delegable grants), and `parent: null`. The step is
+  label?, manage_url?}`, `selection` (the project app's role preselection, resolved under
+  the project app's delegable grants), and `parent: null`. The step is
   `project.invitation_control.create`, and its target is the `invitation_ref`.
   - The Hub builds exactly the Card the direct create builds: credentialless,
     AND, issued to the invitation, bound to its identity, snapshot `created`,
@@ -500,10 +500,10 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     invitation Card is never overwritten.
 - **A role change's Cards (`role_selection`).** One `updates` entry per Card (C, or
   C and My): `kind`, `target_subject`, `access_id`, `subject_hash`,
-  `original_revision: 0`, the PB `resource`, and `add_grants` and
+  `original_revision: 0`, the project app's `resource`, and `add_grants` and
   `add_operations` (a promotion), or `remove_operations` plus `operation_grants`
-  (a demotion), or both in one entry (W810: a demotion that also adds the
-  member defaults a Card misses). PB sends a fixed policy delta, never Card
+  (a demotion), or both in one entry when a demotion also adds the
+  member defaults the Card is missing. The project app sends a fixed policy delta, never Card
   content. An operation is never both removed and added, and any removal carries
   `operation_grants`.
   - The Hub reads the current Card (its version becomes the base), binds its
@@ -511,11 +511,11 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     resource, and builds the candidate with the ordinary reselect builder.
   - With a removal, the operations become (current minus removed) plus added,
     and the Hub recomputes the resource's grants over that whole set through
-    PB's map. An operation missing from it is refused
+    the project app's map. An operation missing from it is refused
     (`card_plan_role_operation_unknown`).
   - An unchanged Card stays a read.
   - The Hub knows nothing about roles or admins.
-- **A deleted project's Control (`retire_project_control`, W813).** One
+- **A deleted project's Control (`retire_project_control`).** One
   `updates` entry: `kind`, `target_subject` (the project ref), `access_id`
   (P's id), `subject_hash`, and P's exact `original_revision`, never 0
   (read-current) and never a `parent`. Its step is `project.delete`, and the
@@ -534,9 +534,9 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     actor and the owner last), in chunks of at most 8, each at its frozen
     revision. A Card that moved since
     is refused `card_changed` and is never retired at its new revision. The
-    host owns that order and its recovery; the PB side is not active until
-    project deletion ships (W805).
-- **A deleted project's resident Cards (`retire_resident_card`, W1165).** A
+    host owns that order and its recovery; the project app's side is not active until
+    project deletion ships.
+- **A deleted project's resident Cards (`retire_resident_card`).** A
   resident Card is the OAuth Card a machine's relay gets from a project admin's
   device approval, to serve one project's PM Center. One `updates` entry per
   Card: `kind`, `target_subject` (the project ref), `access_id`, the
@@ -559,7 +559,7 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     already applied, so it never holds the retirement back; unlike P, no
     project identity rides on it.
   - The host sends the resident Cards after P, beside the owner's Cards.
-- **The host keeps P following the catalog (W807).** Project Board itself
+- **The host keeps P following the catalog.** The project app itself
   starts an ordinary `reselect_project_control` STAGE, with no Hub-forwarded
   edit, when an owner's or admin's read of P shows operations new to the
   catalog. Its input is this Hub's drift of P: `catalog_drift.added.outer_operations`
@@ -571,18 +571,18 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
 - **Already applied (v6.3 item 6).** When every update of a STAGE already
   holds (each `role_selection` Card already equals its target, each
   `remove_person` Card sent with `original_revision: 0`, or fenced at exactly
-  its current revision (W743), is already revoked and is that person's C or My
+  its current revision, is already revoked and is that person's C or My
   in this scope), and the STAGE creates nothing, the
   Hub writes nothing, records no txn, and answers the signed result
   `{kind: already_applied}`. This is the same-request retry after a PUBLISH
-  whose answer PB lost: PB then commits the role or membership change under
+  whose answer the project app lost: the project app then commits the role or membership change under
   its row lock and CAS, without PUBLISH. No marker is left, so `outcome` for
   that txn answers `unknown_txn`: the signed `already_applied` answer is itself
-  the evidence, and PB keeps it rather than asking `outcome` later. A STAGE
+  the evidence, and the project app keeps it rather than asking `outcome` later. A STAGE
   where some updates are no-ops
   and others are not is staged as usual, without the no-op Cards. Any other
   STAGE that changes nothing is refused (`edit_invalid`).
-- **`op: stage_with_drift`.** An authenticated Problem Board participant
+- **`op: stage_with_drift`.** An authenticated project app participant
   can opt in once its client supports this result. The request uses the
   same fields and storage digest as `stage`. The ordinary `stage` request
   and member links keep their existing shapes.
@@ -593,7 +593,7 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     the original Card's saved version. The resource revision is the Card's
     accepted descriptor revision or null. Use the catalog version for
     catalog history. Operation names compare the verified saved catalog's
-    complete Board resource with the plan's catalog, which the signed
+    complete project app resource with the plan's catalog, which the signed
     request pins by version and hash. Operations already known to the Card
     stay out of the delta. The evidence carries no Card body, grants or
     account data.
@@ -606,7 +606,7 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     The evidence is an input to the caller's policy decision.
 - **`op: publish` and `op: rollback`.** PUBLISH carries `txn` alone, because the
   store's transaction marker names its members. ROLLBACK also carries `links`,
-  the `{card, version, checksum}` links from STAGE's answer (PB keeps them),
+  the `{card, version, checksum}` links from STAGE's answer (the project app keeps them),
   or `[]` when STAGE never answered, and STAGE's `at`, from which the version
   file name derives. A completed PUBLISH removes the marker,
   and a version file that its link finds and that carries this txn is
@@ -622,7 +622,7 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
     `staging` or `unknown_txn`, and each member link adds `current`: whether
     that Card's current version is this txn's. `links` may be `[]` when STAGE
     never answered.
-  - COMPENSATE runs only after PB has conclusively not committed, under its
+  - COMPENSATE runs only after the project app has conclusively not committed, under its
     row lock. It restores each Card's pre-txn content as a new version, only
     while every Card's current version is exactly this txn's. It answers
     `{kind: compensation, state: compensated | already_compensated, members}`.
@@ -648,7 +648,7 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
   each effect's named result in the marker, so a retried PUBLISH applies
   nothing twice.
 
-  **W756 publication readiness.** Moving `current.json` is not permission to
+  **Publication readiness.** Moving `current.json` is not permission to
   serve the new Card while an effect is unrecorded. Current reads, history
   reads and ready-cache resolution consult the durable transaction binding;
   an unfinished new version is hidden from history and current resolution
@@ -662,9 +662,9 @@ nonce, as other authenticated refusals do; no Card, marker or effect is written.
   cache fence, and the same transaction can finish the remaining effects.
   OUTCOME refuses `effects_pending` rather than reporting `published` while
   effects are unrecorded. This store/readiness rule does not by itself wire
-  invocation-policy effects or qualify the PB durable-decision path.
+  invocation-policy effects or qualify the project app's durable-decision path.
 
-  **W756 reserve-before-decision.** Before answering the existing signed
+  **Reserve before the decision.** Before answering the existing signed
   `staged` links, STAGE durably reserves every member's observed base using
   one per-Card locator-hash slot in the existing marker store. The slot holds
   only the transaction, Card locator and base revision name, not Card values.
@@ -688,7 +688,7 @@ creator holds at `control_card_id_for_issuer("application", <project>, grantor_s
 The chain is then My -> C -> P, and a project-level AND in P denies what any
 lower OR would allow.
 
-- **The host names P.** Project Board answers P's `control_id` and
+- **The host names P.** The project app answers P's `control_id` and
   `holder_subject` from its own stored link, in the membership answer behind
   every project-person decision and in the invitation binding evidence
   (`ProjectControlLocator`). Nothing in a request selects P. The derived id is
@@ -764,7 +764,7 @@ catalog and builds each candidate under only its own step's grants, platform
 flag and P locator. The caller binds the signed proposal to its transaction.
 A successful plan is input to prepare, not permission to commit.
 
-**Moving an agent to a new Card (W1055).** When an agent moves from its Card
+**Moving an agent to a new Card.** When an agent moves from its Card
 Y to a new Card X, the project host sends one plan with two updates:
 `attach_agent` X under the project Control P, and `revoke_replaced_agent` Y
 (the common agent fields, `original_revision: 0` to plan against Y's current
@@ -780,7 +780,7 @@ committed move (X already bound under P, Y ended) answers
 grant and the bearer guard both read the live Card, and a revoked Card serves
 neither.
 
-**An agent's further projects (W1060).** An agent that attends several
+**An agent's further projects.** An agent that attends several
 projects of its owner keeps its own Card for its first project, linked and
 unlinked with `attach_agent` and `detach_agent` as above. Each further project
 gets a new Card, which the owner approves on their own device (the usual
@@ -801,8 +801,8 @@ in `scope_ref`:
   repeat of a committed unlink answers `card_plan_already_applied`. The Card's
   credentials end at once, not at token expiry: the refresh grant and the
   bearer guard both resolve the caller's live Card, and a revoked Card serves
-  neither, as for W1055's Y.
-- **Removing an agent from one project (W2032).** `remove_agent`
+  neither.
+- **Removing an agent from one project.** `remove_agent`
   (`project.agent_card.remove`) is the one step a project host sends. It names
   the agent's Card and the project, never the Card's kind, and the planner
   reads the Card it holds:
@@ -850,9 +850,9 @@ forwards it to the project host that plans that scope, and the host makes it
 in its own transaction. The managed Cards are a person Control bound under a
 project's Control (`project_person_control_update` for a person), a pending
 invitation's Control, a project agent Card, the project's Control (P), and
-(W724) a person's own project My Card (`update_access` by its owner). A
-focused grant on a My Card or an agent Card is forwarded too (W727, below), and
-so is the owner's own whole Save of a project-linked agent Card (W727, below).
+a person's own project My Card (`update_access` by its owner). A
+focused grant on a My Card or an agent Card is forwarded too, and
+so is the owner's own whole Save of a project-linked agent Card.
 
 - **What travels.** `{schema: managed-card-edit.v1, actor_subject, project_ref,
   request_id, target: {kind, principal_key, original_revision}, selection}`,
@@ -865,7 +865,7 @@ so is the owner's own whole Save of a project-linked agent Card (W727, below).
   on an ordinary selection edit; the closed owner-settings exception below
   has its own owning codec. The composition and label edits have their own
   bounded fields described below.
-- **"Accept update" (W723).** When the person ticked "Accept update" for
+- **"Accept update".** When the person ticked "Accept update" for
   catalog rows that changed since the Card accepted them, the body also carries
   `accepted_operations: {resource: [operation, ...]}` (canonical, sorted) and,
   when the editor provides it, `expected_catalog_version`: the catalog the
@@ -878,17 +878,17 @@ so is the owner's own whole Save of a project-linked agent Card (W727, below).
   `stage_catalog_moved` and writes nothing; an acceptance sent without it is
   applied to the active catalog. A body without
   an acceptance carries neither field and is byte-identical to before.
-- **A person's own My Card (W724).** `target.kind` is `person_my` and
+- **A person's own My Card.** `target.kind` is `person_my` and
   `principal_key` is the acting person's own `user:` key. Any other person is
   refused by both the Hub (it forwards only its owner's Save) and the host
   (`card_edit_actor_role_denied`). The host makes it a reselect of that
   person's My Card. The Hub keeps refusing every direct authority write to a
-  bound My Card (W578), including after a refused forward: there is no direct
+  bound My Card, including after a refused forward: there is no direct
   fallback. A My Card Save without a route `request_id` gets one derived from
   the actor, the Card, its expected revision, the selection, the acceptance
   and the reviewed catalog, so a retry after a refusal under a changed catalog
   is a new request.
-- **GitHub link/unlink and commit email on My (W738).** These use the same
+- **GitHub link/unlink and commit email on My.** These use the same
   signed `managed-card-edit.v1` body with `target.kind: person_my`, the
   authenticated person's own `user:` key, current exact revision, and only
   the closed `selection.properties` patch above. The Hub validates the owner
@@ -924,7 +924,7 @@ so is the owner's own whole Save of a project-linked agent Card (W727, below).
   the writer keeps refusing `card_transactions_direct_write_refused`.
 
 **The per-service Reset to Control** is not a Hub operation: it is a button
-on the person's own card in Project Board, and the project host makes it in
+on the person's own card in the project app, and the project host makes it in
 its own transaction. The Hub supplies only the pure, shared
 `managed_card_reset.managed_card_reset_display`, so the host computes the
 exact shown result with the Hub's own composition and `reset_candidate`.
@@ -939,23 +939,23 @@ under a Control. Only its selection travels; a changed label, composition or
 properties refuses before anything is sent. The host plans it with
 `reselect_agent_card` (`managed_card_selection_plan.py`), which accepts only a
 Card bound directly under the scope's project Control, and its display kind is
-`agent_card`. The binding alone never decides it (W852): `managed_target_kind`
+`agent_card`. The binding alone never decides it: `managed_target_kind`
 also requires an agent's own Card (kind agent or automation, an `integration:`
 delegate that is not its owner, source oauth or agent), read from the Card the
 plan already loaded, so a person's C or My Card, whatever binding row the host
 sends, refuses `card_plan_agent_card_target_not_agent` with no extra read and no
-write. W850's role follow of an agent Card goes through the same check. `reselect_project_control` plans an edit of the project Control
+write. A role change on an agent Card goes through the same check. `reselect_project_control` plans an edit of the project Control
 itself under `project.control.update`.
 
-**Removing a person from the Hub's Cards screen (W728).** While enabled, `project_person_control_revoke`
+**Removing a person from the Hub's Cards screen.** While enabled, `project_person_control_revoke`
 for a live person (`target_subject`) is forwarded the same way, as the project's removal of that person, with
 `{kind: person_removal, principal_key: "user:<person>", original_revision}` and an empty `selection` (no
 acceptance travels). `original_revision` is the person's Control revision the Hub reads now; the request id is
 derived from the actor, project, person and that revision, so a retry replays the host's one decision. A
 retry whose first answer was lost reads the Control after the host's removal revoked it, one revision on. The
 removal at the revision read is sent first, as always, also for a member whose Control was revoked some other
-way. For that member the planner reads the revoked Control, fenced at the revision sent, as already applied
-(W743): the host's one decision ends the membership and revokes My Card only, and Control is not revoked again.
+way. For that member the planner reads the revoked Control, fenced at the revision sent,
+as already applied. The host's one decision ends the membership and revokes My Card only. Control is not revoked again.
 With both Cards already revoked the Hub writes no Card and answers the signed `already_applied`, and the host
 still ends the membership once. Only if the host refuses it as `removal_target_invalid` and the Control is revoked does the Hub
 send the first body again (the revision before, its request id); the host replays that only from the request's
@@ -968,7 +968,7 @@ are unchanged (an owner or admin removes another non-owner person). STAGE fences
 `original_revision`, so a moved Control refuses and nothing is written. Without a forwarder, or for a pending
 invitation (`invitation_ref`), the Hub keeps refusing `card_transactions_direct_write_refused`.
 
-**The project access rule (W742).** On the project Control (P) alone, the AND/OR rule
+**The project access rule.** On the project Control (P) alone, the AND/OR rule
 (`composition_mode`) also travels, as an exact, signed top-level field of the body, only when it
 differs from P's durable current revision (never the serving projection). The host sends it in its
 `reselect_project_control` update, and the planner changes exactly that field of P (any other kind
@@ -977,27 +977,27 @@ changes nothing answers `{ok: true, unchanged: true}` without a write, so an AND
 not an error. On the project path (`project_control_card_update`) the edit names the person the Hub
 authenticated, never P's storage owner. Every body without the field is byte-identical to before.
 
-**Renaming a managed Card (W735).** A Card's `label` is a display field, not authority. On every managed
+**Renaming a managed Card.** A Card's `label` is a display field, not authority. On every managed
 kind (a person's Control, their My Card, a project agent Card, the project Control P, a pending invitation's
 Control) a changed label travels as an exact, signed top-level `label` field of the managed edit, only when it
 differs from the stored name; the planner changes exactly that field, so a rename alone is a real edit and
 the Card's authority stays byte-identical. Every body without it is unchanged.
 
-**Renewing a managed Card (W735).** A Control (P, C) and a person's My Card never carry an expiry: the Card
+**Renewing a managed Card.** A Control (P, C) and a person's My Card never carry an expiry: the Card
 model refuses one. Renewing one answers `delegated_access_managed_card_does_not_expire` (409); there is
 nothing to renew. A project agent Card renews by its own source: an agent's credential renews itself; an
-OAuth client's Card is prolonged through its binding's caller-writer policy (W580), expiry forward only. A
+OAuth client's Card is prolonged through its binding's caller-writer policy, expiry forward only. A
 manual bearer bound under a project Control is not reissued: a reissue replaces the Card's credentials,
-which W578 refuses for a bound Card (`card_transactions_direct_write_refused`). Unlink it from the project
+which the Hub refuses for a bound Card (`card_transactions_direct_write_refused`). Unlink it from the project
 first, then reissue it.
 
-**Retiring an agent (W2032).** An agent is retired only when it is stopped and in
+**Retiring an agent.** An agent is retired only when it is stopped and in
 exactly one project (the operator, 18 Dec 2026 20:42Z). The project host removes it from that project with
 `remove_agent`. A Card scoped to the project ends there; the agent's own Card is detached, and its owner then
-revokes it with the ordinary `delegated_access_revoke`, which W578 allows for an unbound Card.
+revokes it with the ordinary `delegated_access_revoke`, which the Hub allows for an unbound Card.
 
-**The owner's Save of their own project-linked agent Card (W727, live 14 Oct
-2026)** goes out as the owner's ordinary `delegated_access_update`. The screen
+**The owner's Save of their own project-linked agent Card** goes out as
+the owner's ordinary `delegated_access_update`. The screen
 takes the `project_agent_card_update` path only for another person's agent;
 `projectAgentCardUpdateTarget` is null for `via: owner`. `update_access`
 therefore forwards it after the P and own-My forwards: when Card transactions
@@ -1011,12 +1011,12 @@ replays the project's one decision. A project admin's `project_agent_card_update
 already forwards on its own; its fallback write (with `_caller_actor_subject`)
 is never forwarded a second time.
 
-**A focused grant ("add permission", W727)** is the Cards screen's
+**A focused grant ("add permission")** is the Cards screen's
 `delegated_agent_grant_create` for one newly ticked operation, sent after the
 editor's own Save. On the caller's own My Card, or on an agent Card bound under
-a project Control, it is forwarded the same way: as `person_my` (W724), or as
+a project Control, it is forwarded the same way: as `person_my`, or as
 `agent_card` once the project host authorized the person for that Card
-(`ProjectAgentCardAccess.authorize_write`, the same W319 decision
+(`ProjectAgentCardAccess.authorize_write`, the same decision
 `project_agent_card_update` asks for). It is sent for that Card's bound project.
 
 - **Selection.** Its `selection` is the Card's whole resulting selection: the
@@ -1050,7 +1050,7 @@ a project Control, it is forwarded the same way: as `person_my` (W724), or as
       changed, and adds the operations still missing on the advanced pin.
     - It never relies on a background list refresh for the revision.
 - **No direct fallback.** There is no direct write. Without a forwarder, or
-  without the project's authorization path, W578 keeps refusing.
+   without the project's authorization path, the Hub keeps refusing.
 
 **A pending invitation's Control Save** (`project_person_control_update` with
 `invitation_ref`) is forwarded the same way with `{kind: invitation_control,
@@ -1177,7 +1177,7 @@ outcome (and the plan) as they stand. They are read only: they never prepare,
 decide, finish or claim, so a caller recovering an uncertain response can read
 before every slot is reserved without aborting the issuance.
 
-**`read_oauth_issuance_plan_by_request`** (W585) returns the same plan for a
+**`read_oauth_issuance_plan_by_request`** returns the same plan for a
 caller that lost `begin`'s answer before it kept the transaction id. It takes
 only the plan's `decision_request_id`, the field-tagged hash of
 `(scope, grantor_subject, client_id, original_request_id)` that the caller
@@ -1233,11 +1233,11 @@ connections:
   card_transactions:
     enabled: false                     # true only in an approved activation window
     callers:
-      <peer service id>:               # the admission proof's service_id, e.g. Project Board's
+      <peer service id>:               # the admission proof's service_id, e.g. the project app's
         request_secret_ref: <secret path>     # verifies the peer's admission proof
         receipt_secret_ref: <secret path>     # signs the Hub's answers (may be the same key)
         receipt_signer_id: <Hub signer id>
-        audience: problem-board@1-0           # the peer's bundle, bound into every answer
+        audience: project-app@1-0           # the peer's bundle, bound into every answer
         hub_resource: connection-hub@1-0      # the Hub bundle the peer's proof names
         scope_field: project_ref              # intent payload key = request scope
         census_scope_prefix: "work:project:"  # scopes the peer may census-read; absent = none
@@ -1248,7 +1248,7 @@ connections:
           request_signer_id: <Hub service id>
           request_secret_ref: <secret path>   # signs the Hub's requests to the authority
           binding:
-            bundle_id: problem-board@1-0
+            bundle_id: project-app@1-0
             operation: project_card_transaction_authority
             response_key: authority
             refusals: {<peer code>: <Hub reason>, ...}
@@ -1291,16 +1291,16 @@ obligations, not optional checks.
 1. **PostgreSQL authority.** The Hub's delegated authority uses PostgreSQL. The
    decision store (`connection_hub_card_decisions`) is created on first
    authenticated use.
-2. **The peer's side is live and pinned.** Project Board's writer uses the v2
+2. **The peer's side is live and pinned.** The project app's writer uses the v2
    authority (`{ok, authority}`), its consumer verifies the shared vectors,
    and its census provider and admin check use the ACTIVE catalog and emit
    the `catalog-active` key.
-3. **End-to-end test passes.** A Project Board-initiated commit, abort, refused
+3. **End-to-end test passes.** A commit started by the project app, an abort, a refused
    prepare followed by abort, and crash recovery all succeed through
    `card_transaction_participant` on the deployed Hub.
 4. **Unbound Card stores fail closed.** `RoutedDecisionPort` is bound only where
    `card_transaction_coordinator` runs. A Card store built outside it reads a
-   Card staged by Project Board as `card_transaction_undecided` until the Hub
+   Card staged by the project app as `card_transaction_undecided` until the Hub
    finishes it. That is fail closed, not wrong, but it means a reader may see
    "being created / undecided" briefly.
 5. **Catalog publication may wait.** While a transaction holds the active
@@ -1317,7 +1317,7 @@ obligations, not optional checks.
    Hub's own projection: edge `valid`, `invalid` or `missing`, and chain
    `complete`, `missing`, `in_transaction`, `unavailable` (retry) or
    `invalid` (persistent: that person is not usable).
-7. **A Card's own catalog version (W1137, v2).** `card-census-read.v2` with its
+7. **A Card's own catalog version.** `card-census-read.v2` with its
    `card-census-answer.v2` (the shared helper's `CENSUS_V2` contract) adds
    `catalog_versions`: a sorted, unique list of at most four version names.
    The answer's `result.catalogs` maps each name, on its own, to one of:
@@ -1392,7 +1392,7 @@ obligations, not optional checks.
    it binds each active unbound C under that P through `bind_project_control`, then refreshes each active
    My Card's pointer with the repair `ensure()` makes. Only that run sets
    `automation_access.LEGACY_BINDING_REPAIR`; no operation, request or descriptor can. While it is set,
-   W578 allows exactly two things: attaching an unbound C to its own project's root P, and a write to a
+   the Hub allows exactly two things: attaching an unbound C to its own project's root P, and a write to a
    bound Card whose only changed authority field is `control_card`. Both write the binding a new Card
    gets at creation. A My Card is repaired only when its project has exactly one root P and its C is
    bound to that P. Writes stay fenced, it logs counts only, and a failure never blocks the load. A run
@@ -1406,7 +1406,7 @@ Turning it on, changing secrets or peer ids, and restarting are a coordinated
 runtime window, approved by the operator.
 ## Prepared candidate read
 
-Project Board can read the immutable adopted Card versions before its SQL
+The project app can read the immutable adopted Card versions before its SQL
 COMMIT. The signed peer request identifies the exact project incarnation,
 business request, set reference, transaction ID, and intent digest. The Hub
 checks the adopted manifest and version hashes before sending its signed

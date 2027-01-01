@@ -1,4 +1,4 @@
-"""The closed COLLECTION answer contract (W502 lane D card_read_collection_register): exact fields, round trip."""
+"""The closed COLLECTION answer contract: exact fields, round trip."""
 
 from __future__ import annotations
 

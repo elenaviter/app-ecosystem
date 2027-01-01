@@ -47,7 +47,7 @@ function providerAccountValue(
   const identity = runtimeAccountIdentity(clientMetadata);
   const runtimeProvider = publicText((clientMetadata || {}).kdcube_agent_provider);
   if (identity) {
-    // W1150 part 2: the face names the provider and the account; the raw identifiers go into Details.
+    // The face names the provider and the account; the raw identifiers go into Details.
     const accountIdShown = Boolean(identity.email && identity.email !== identity.accountId);
     return <>
       <strong>{identity.vendor} · {identity.email || identity.accountId}</strong>
@@ -102,7 +102,7 @@ export function RuntimeIdentityFields({
 export function CardRuntimeIdentityFields({ item, owner, ownerTitle }: {
   item: DelegatedAccessRecord;
   owner: string;
-  /** The owner's id, labelled, on hover (W304 finding 22). */
+  /** The owner's id, labelled, on hover. */
   ownerTitle?: string;
 }) {
   return (

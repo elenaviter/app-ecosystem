@@ -104,7 +104,7 @@ async def succeeding_selection(
     proof = await read_held(proof_access_id)
     if (proof is None or proof.card.grantor_subject != owner_subject or not _is_agents_card(proof.card)
             or not machine or not runtime_session_id
-            or _asserted(proof.card) != (machine, runtime_session_id)):
+            or asserted_session(proof.card) != (machine, runtime_session_id)):
         raise CardSuccessionRefused("card_succession_proof_refused")
     old = await read_held(predecessor_access_id)
     binding = old.card.control_card if old is not None else None
@@ -136,9 +136,10 @@ async def succeeding_selection(
             "invocation_policies": {resource: modes}}
 
 
-def _asserted(card: CardAuthority) -> tuple[str, str]:
+def asserted_session(card: CardAuthority) -> tuple[str, str]:
     """The machine and the agent session this Card was given to."""
-    metadata = card.client_metadata if isinstance(card.client_metadata, Mapping) else {}
+    metadata = getattr(card, "client_metadata", None)
+    metadata = metadata if isinstance(metadata, Mapping) else {}
     nested = metadata.get("client_metadata")
     asserted = nested if isinstance(nested, Mapping) else metadata
     return str(asserted.get("kdcube_machine_id") or ""), str(asserted.get("kdcube_agent_session_id") or "")

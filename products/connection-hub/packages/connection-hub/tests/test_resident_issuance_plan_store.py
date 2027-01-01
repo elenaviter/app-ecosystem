@@ -3,7 +3,7 @@
 import pytest
 
 from connection_hub.delegated_credentials.cards.resident_issuance import RESIDENT_ISSUANCE_KIND
-from test_w603_issuance_store_postgres import _authority
+from test_issuance_store_postgres import _authority
 
 
 async def _put(store, number, *, logical="a" * 64, attempt=0, kind=RESIDENT_ISSUANCE_KIND,

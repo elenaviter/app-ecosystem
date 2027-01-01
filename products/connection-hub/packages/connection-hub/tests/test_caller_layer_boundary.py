@@ -1,7 +1,7 @@
-"""The caller layer runs without KDCube and without the command line (W322).
+"""The caller layer runs without KDCube and without the command line.
 
-Operator, 2026-09-25: Problem Board's pb depends on connection-hub[client], not
-on connection-hub-cli, and needs no KDCube package. The layer pb uses (sign-in,
+The project host's client depends on connection-hub[client], not
+on connection-hub-cli, and needs no KDCube package. The layer the client uses (sign-in,
 profiles, credentials, an authenticated MCP connection) moved here from the
 command line, which is now a thin shell over it.
 """

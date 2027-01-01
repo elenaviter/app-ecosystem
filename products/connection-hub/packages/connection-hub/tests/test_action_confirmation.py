@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W1874: one named person confirms one action; Hub issues nothing.
+"""One named person confirms one action; Hub issues nothing.
 
 The store tests run the real Lua against REDIS_URL (a disposable Redis);
 without it they skip and say so. The rest need no Redis.

@@ -1,4 +1,4 @@
-"""The agent GitHub question to the project host is signed, not session-bound (W371).
+"""The agent GitHub question to the project host is signed, not session-bound.
 
 Connection Hub asks the board ``project_agent_github_authorize`` for an agent
 whose Card bearer it authenticated; there is no person session to forward, so
@@ -79,7 +79,7 @@ def test_without_the_secret_the_question_is_not_asked() -> None:
         port = _module().descriptor_github_authorizer(_entrypoint(provider), resolve_secret=_secret, caller=caller)
         answer = asyncio.run(port(**FIELDS))
         assert answer["error"] == "project_github_peer_proof_not_configured"
-        assert answer["message"] == "GitHub access waits for the board peer proof."
+        assert answer["message"] == "GitHub access waits for the project app's peer proof."
     assert calls == []
 
 
@@ -99,7 +99,7 @@ def test_a_board_without_the_operation_says_it_needs_an_update() -> None:
 
 
 def test_a_guard_refusal_in_front_of_the_board_is_named():
-    """A platform guard answers with a response object, not the operation's result (16:01Z)."""
+    """A platform guard answers with a response object, not the operation's result."""
 
     from fastapi.responses import JSONResponse
 

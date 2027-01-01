@@ -216,14 +216,14 @@ class PlatformTokenAuthenticator:
             # The provider's verdict on the email, only when the login knows
             # it: the session merge is presence-based, so an absent key keeps
             # a stored verdict and a present one replaces it. Without this
-            # line no request ever carried the flag into the session (W260,
-            # 2026-09-26: the user record held true, the session null).
+            # line no request ever carried the flag into the session (the
+            # user record held true, the session null).
             verified = getattr(user, "email_verified", None)
             if isinstance(verified, bool):
                 user_data["email_verified"] = verified
             # The platform sign-in this request belongs to. A different one
             # than the app session was built from rebuilds that session's
-            # facts instead of merging onto an earlier sign-in's (W260).
+            # facts instead of merging onto an earlier sign-in's.
             platform_session_id = getattr(user, "session_id", None)
             if isinstance(platform_session_id, str) and platform_session_id.strip():
                 user_data["platform_session_id"] = platform_session_id.strip()

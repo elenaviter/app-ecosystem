@@ -1,6 +1,6 @@
 """Actual BundleStorage and fresh-process fixtures for two-Card transactions.
 
-The transaction assertions will use Infra's typed callable and recovery reader.
+The transaction assertions will use the typed callable and recovery reader.
 This seed check only proves that the isolated harness persists two distinct
 grantor partitions and that another Python process reads the same objects.
 """

@@ -16,6 +16,8 @@ New entries live as dated files in this directory.
 
 ## Entries
 
+- [2026-12-30 - Synchronize the productivity and staged-file interfaces](2026-12-30-productivity-and-file-contract.md)
+
 - [2026-10-09 - Upstream service source reconciliation](2026-10-09-upstream-services-reconciliation.md)
 - [2026-10-09 - External application source ownership](2026-10-09-external-application-source.md)
 - [2026-10-09 - Provider fetch serves the signed media type](2026-10-09-provider-fetch-signed-media-type.md)

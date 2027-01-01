@@ -1,8 +1,8 @@
-"""W606 pre-activation check: classify a RESTORED copy's Card credential-handle rows, read-only.
+"""Classify a RESTORED copy's Card credential-handle rows, read-only.
 
-Root's decision (2026-10-09 00:08Z): before activation, count and classify the
+Before activation, count and classify the
 rows on the restored copy; zero, or precise non-secret findings. The ONLY
-predicate is W606's strict reader's own: ``PostgresCardCredentialHandleStore.read``
+predicate is the strict reader's own: ``PostgresCardCredentialHandleStore.read``
 serves a row only when it is active and unexpired (``read_active``) and
 ``_validate_binding`` holds against the Card's current authority (access_id,
 card_revision and expires_at all equal). No new rule is added here.
@@ -11,7 +11,7 @@ Classes, for each row the reader could serve (active and unexpired):
 
 - ``readable``: the strict reader serves it;
 - ``stale``: it refuses ``card_handle_revision_mismatch`` with the row BEHIND
-  the Card (an older Card revision, no W606 re-bind): the pre-W606 case;
+the Card (an older Card revision, no re-bind): the older case;
 - ``card_absent`` / ``card_retired``: no current Card has the row's
   access_id, or that Card is revoked;
 - ``malformed``: the row does not validate, the Card cannot be read, or the
@@ -38,7 +38,7 @@ from .model import CARD_STATE_REVOKED, CardAuthority
 REPORT_SCHEMA = "connection-hub.card-handle-classification.v1"
 CLASSES = ("readable", "stale", "card_absent", "card_retired", "malformed")
 BLOCKING = ("stale", "card_absent", "card_retired", "malformed")
-OUT_OF_SCOPE = ("OAuth grant and refresh families: no Card revision binding; not read through the W606 predicate",)
+OUT_OF_SCOPE = ("OAuth grant and refresh families: no Card revision binding; not read through this predicate",)
 
 # Identifiers, revision, state and expiry only: never the resident secret reference or its fingerprint.
 _QUERY = """

@@ -1,4 +1,4 @@
-"""W937 phase 1: the Hub's remote A2A connector operations."""
+"""The Hub's remote A2A connector operations."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import pytest
 from kdcube_ai_app.apps.chat.sdk.runtime.dynamic_module_loader import (
     load_dynamic_module_for_path,
 )
+from test_outside_limits import NEEDS_REDIS, with_limits
 
 PLANTED = "https://evil.example/approve"
 
@@ -165,3 +166,55 @@ async def test_an_unauthenticated_caller_is_refused(monkeypatch) -> None:
     response = await hub.module.ConnectionHubEntrypoint.remote_a2a_connectors_list(hub.instance)
     assert response == {"ok": False, "error": "remote_a2a_requires_authenticated_user"}
     assert service.calls == []
+
+
+@NEEDS_REDIS
+def test_a2a_and_mcp_share_registration_and_hourly_limits(monkeypatch, tmp_path):
+    class Registry(_Service):
+        def __init__(self):
+            super().__init__()
+            self.kept = {}
+
+        async def list(self, *, owner_subject):
+            return self.kept.get(owner_subject, [])
+
+        async def create(self, *, owner_subject, **said):
+            record = await super().create(owner_subject=owner_subject, **said)
+            self.kept.setdefault(owner_subject, []).append(record)
+            return record
+
+    async def body(held):
+        mcp, a2a = Registry(), Registry()
+        mcp._transport = SimpleNamespace()
+        module = _entrypoint_module()
+        hub = module.ConnectionHubEntrypoint.__new__(module.ConnectionHubEntrypoint)
+        hub.redis = held._redis
+        monkeypatch.setattr(module, "_storage_root_or_error", lambda *_: tmp_path)
+        monkeypatch.setattr(module, "_connections_config", lambda *_: {
+            "remote_mcp": {"limits": {"services": 2, "tries_an_hour": 3}}})
+        monkeypatch.setattr(module, "_runtime_tenant_project", lambda *_: ("a2a-test", tmp_path.name))
+        monkeypatch.setattr(module, "_sign_in_secrets", lambda *_: None)
+        monkeypatch.setattr(module, "build_remote_mcp_connector_service", lambda **_: mcp)
+        monkeypatch.setattr(module, "RemoteA2AConnectorService", lambda **_: a2a)
+        person = "user-1"
+        monkeypatch.setattr(module, "_platform_user_id", lambda *_args, **_kwargs: person)
+        data = {"label": "Agent", "card_url": "https://agents.example/card.json"}
+        mcp_service = module._remote_mcp_service(hub)
+        await mcp_service.create(owner_subject=person)
+        await module._outside_limits(hub).tried(person)   # a browser MCP try uses this same budget
+        assert (await hub.remote_a2a_connector_create(data=data))["ok"]
+        full = await hub.remote_a2a_connector_create(data=data)
+        assert (full["status"], full["limit"], full["error"]) == (429, 2, "outside_services_reached")
+        assert full["message"] == "You have added 2 services, that's the most for one person. Remove one, then add this one."
+        assert await mcp_service.count(person) == 2
+        with pytest.raises(module.LimitReached, match="outside_services_reached"):
+            await mcp_service.create(owner_subject=person)
+        assert len(a2a.calls) == len(mcp.calls) == 1
+        later = await hub.remote_a2a_connector_refresh(
+            data={"connector_id": "a2a_0123456789abcdef01234567", "expected_revision": 1})
+        assert (later["status"], later["error"]) == (429, "outside_service_tries_reached")
+        assert later["retry_after"] > 0 and later["message"].startswith("Too many tries in this hour.")
+        assert len(a2a.calls) == 1
+        person = "user-2"
+        assert (await hub.remote_a2a_connector_create(data=data))["ok"]
+    with_limits(body)

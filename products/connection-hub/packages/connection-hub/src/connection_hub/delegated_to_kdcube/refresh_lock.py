@@ -25,7 +25,9 @@ import time
 from contextlib import asynccontextmanager
 from typing import Any, AsyncIterator, Protocol
 
-REFRESH_LOCK_TTL_SECONDS = 60
+# Outlasts a slow provider (30 s for each phase of its answer) and the storing after it: ending the provider's call
+# early instead could lose a renewal it has already made.
+REFRESH_LOCK_TTL_SECONDS = 120
 REFRESH_LOCK_WAIT_SECONDS = 45.0
 _RELEASE_SCRIPT = (
     "if redis.call('get', KEYS[1]) == ARGV[1] then return redis.call('del', KEYS[1]) else return 0 end"

@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-// The ProfileService operations pb calls (connection_hub.caller.profiles).
+// The ProfileService operations the client calls (connection_hub.caller.profiles).
 
 // ProfileRemoval is what a removal took away: the profile, and how many MCP
 // client installations still name it (only a forced Disconnect leaves any).

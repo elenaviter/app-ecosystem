@@ -1,4 +1,4 @@
-"""The GitHub token route authenticates the agent's Card for identity only (W371).
+"""The GitHub token route authenticates the agent's Card for identity only.
 
 These tests pin the legacy dedicated-header path and the refusal
 for Authorization Cards without the exact issuer operation. A Card can use
@@ -83,7 +83,7 @@ class _GrantStore:
 
 
 def _worker_card() -> dict:
-    """A worker Card as the board makes it: the Problem Board resource and board operations only."""
+    """A worker Card as the board makes it: the project host resource and board operations only."""
 
     grants = {BOARD_RESOURCE: ["work:relay"], "*": ["kdcube:role:registered"]}
     return {
@@ -252,7 +252,7 @@ def test_a_card_cannot_replace_unresolved_native_grantor_authority(monkeypatch, 
 
 
 def test_the_board_is_asked_as_connection_hub_not_under_the_agents_card(monkeypatch):
-    """Second blocker of the first push (16:01Z): the peer call to the board ran
+    """The peer call to the board ran
     under the agent's Card and was refused for want of a bearer. Once the Card's
     facts are read, the route drops them, and the call passes the platform check;
     the board admits it by the peer proof alone."""

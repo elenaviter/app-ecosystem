@@ -124,7 +124,7 @@ def test_state_change_preserves_entry_door_and_client_metadata() -> None:
 ])
 @pytest.mark.asyncio
 async def test_only_a_new_key_and_a_later_end_is_a_renewal(tmp_path, saved, renews):
-    """W2538: a save that changes any right, name or state is a change, and is announced as before."""
+    """A save that changes any right, name or state is a change, and is announced as before."""
     said = []
 
     class _Hearing(_Cache):

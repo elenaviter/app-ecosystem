@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from connection_hub.delegated_to_kdcube.adapters import resolve_adapter
 from connection_hub.delegated_to_kdcube.broker import DelegatedToKdcubeBroker
 from connection_hub.delegated_to_kdcube.models import DelegatedToKdcubeConfig
 from connection_hub.delegated_to_kdcube.operations import DelegatedToKdcubeOperations
@@ -185,7 +186,29 @@ async def _connect_again(monkeypatch: pytest.MonkeyPatch, ops: Any, *, lock: Loc
     monkeypatch.setattr(github_module.GitHubAppAdapter, "exchange_code", exchange)
     return await ops.complete_oauth(code="code", state="state", callback_url="https://example.com/callback",
                                     state_store=None, state_secret="state-secret", client_secret_resolver=_secret,
+                                    signed_in_user_id="person-1",
                                     refresh_lock=lock)
+
+
+@pytest.mark.asyncio
+async def test_what_was_allowed_to_a_removed_account_ends_before_it_is_connected_anew(monkeypatch):
+    """Its id is the same again, so an old link of a project would count for it. A renewed sign-in keeps its links."""
+    ops, store, account = await _setup()
+    _use(monkeypatch, _GitHub("ghu_live", "ghu_again"))
+    asked, sure = [], [False, True]
+
+    async def new(provider_id: str, account_id: str) -> bool:
+        assert await store.get_account(account_id) is None, "before it is stored"
+        asked.append((provider_id, account_id))
+        return sure.pop(0)
+
+    ops.connects_new = new
+    assert (await _connect_again(monkeypatch, ops, lock=LocalRefreshLock()))["ok"] is True and asked == []
+    await ops.disconnect(account_id=account.account_id)
+    refused = await _connect_again(monkeypatch, ops, lock=LocalRefreshLock())
+    assert refused["account"] is None and await store.get_account(account.account_id) is None, "not certain: nothing is connected"
+    assert (await _connect_again(monkeypatch, ops, lock=LocalRefreshLock()))["account"]["account_id"] == account.account_id
+    assert asked == [("github", account.account_id)] * 2
 
 
 @pytest.mark.asyncio
@@ -228,3 +251,23 @@ async def test_an_account_whose_provider_is_not_configured_any_more_is_not_told_
     ops, _, account = await _setup()
     ops.config = DelegatedToKdcubeConfig(enabled=True, providers={})
     assert not ops.ends_access(account)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("adapter_id, label, page", [
+    ("google.oauth", "Google", "https://myaccount.google.com/connections"),
+    ("slack.oauth_user_token", "Slack", "https://slack.com/apps/manage"),
+    ("linkedin.oauth_member", "LinkedIn", "https://www.linkedin.com/mypreferences/d/permitted-services"),
+])
+async def test_where_ending_it_could_end_more_nothing_is_sent_and_the_person_is_told_where(monkeypatch, caplog, adapter_id, label, page):
+    ops, store, account = await _setup()
+    sent = _GitHub("ghu_live")
+    _use(monkeypatch, sent)
+    adapter = resolve_adapter(adapter_id)
+    monkeypatch.setattr(ops, "_access_adapter", lambda one: (adapter, _config().provider(one.provider_id).connector_apps["app"]))
+    assert ops.ends_access(account)
+    result = await _disconnect(ops, account)
+    assert (result["removed"], result["provider_access"], result["provider_settings_url"]) == (True, "not_confirmed", page)
+    assert result["message"] == f"Disconnected here, and our key is deleted. End the access at {label} too, in your {label} settings."
+    assert sent.requests == [] and sent.live == {"ghu_live"}
+    assert await store.get_account(account.account_id) is None and not store._backend.secrets and "ghu_live" not in caplog.text

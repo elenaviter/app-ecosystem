@@ -1,4 +1,4 @@
-"""Author full-snapshot contract tests; not mounted authentication or PB nonce proof.
+"""Author full-snapshot contract tests; not mounted authentication or the project host nonce proof.
 
 The full snapshot is a second, separately authorized read beside the identity
 read: its own protocol, proof, decision and seal. It returns both complete
@@ -322,7 +322,7 @@ async def test_both_full_snapshots_or_neither_decided_before_and_after_the_fence
     assert held == []
     assert cache.mock_calls == [] and handles.mock_calls == []
     assert {p: p.read_bytes() for p in store.root.rglob("*") if p.is_file()} == before_files
-    # No personal or Card payload reaches a log line or a refusal (Ops' condition).
+    # No personal or Card payload reaches a log line or a refusal.
     for card in cards:
         assert card.grantor_subject not in caplog.text and card.access_id not in caplog.text
     if failure:

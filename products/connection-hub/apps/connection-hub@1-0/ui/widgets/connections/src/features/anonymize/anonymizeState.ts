@@ -2,7 +2,7 @@ import { ANONYMIZE_KEY, readAnonymize, Registry, writeAnonymize, type AnonymizeS
 import { attachAnonymizer, type Anonymizer } from './anonymizeDom'
 
 /**
- * W1347: the page's one Anonymize state. Real values are collected always, from every way data reaches this app
+ * The page's one Anonymize state. Real values are collected always, from every way data reaches this app
  * (review, point 1): operation answers (callOperation), the start-up config and its handshake, the
  * profile read, both event streams, and any window message. So turning the switch on hides what is already on screen.
  * Collecting reads only; nothing is changed or kept beyond this page. The screen is scrubbed only while it is on.

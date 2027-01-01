@@ -20,34 +20,34 @@ PROJECT_PERSON_CONTROL_READ = "project.person_control.read"
 PROJECT_PERSON_CONTROL_UPDATE = "project.person_control.update"
 PROJECT_PERSON_CONTROL_REVOKE = "project.person_control.revoke"
 PROJECT_PERSON_MY_CARD_SEED = "project.person_my_card.seed"
-# W502: bind an existing person's project Control under the project's Control P.
+# Bind an existing person's project Control under the project's Control P.
 PROJECT_PERSON_CONTROL_BIND_PROJECT = "project.person_control.bind_project"
-# W578: create the project's own application Control P (a brand-new project's genesis plan).
+# Create the project's own application Control P (a brand-new project's genesis plan).
 PROJECT_CONTROL_CREATE = "project.control.create"
-# W638: the project host's own edit of its project Control and its agent Cards.
+# The project host's own edit of its project Control and its agent Cards.
 PROJECT_CONTROL_UPDATE = "project.control.update"
-# W813 (W805, operator 2026-10-13: "i have to be able to delete the project"): a deleted project's own
+# "i have to be able to delete the project"): a deleted project's own
 # Control P is retired by the project host's authenticated project.delete decision, and only by it.
 PROJECT_DELETE = "project.delete"
 PROJECT_AGENT_CARD_UPDATE = "project.agent_card.update"
-# W639: an agent Card joins, leaves or takes a profile in the project's own transaction.
+# An agent Card joins, leaves or takes a profile in the project's own transaction.
 PROJECT_AGENT_CARD_ATTACH = "project.agent_card.attach"
 PROJECT_AGENT_CARD_DETACH = "project.agent_card.detach"
 PROJECT_AGENT_CARD_APPLY_PROFILE = "project.agent_card.apply_profile"
-# W1055: an agent's move to a new Card ends its replaced Card in the same project transaction.
+# An agent's move to a new Card ends its replaced Card in the same project transaction.
 PROJECT_AGENT_CARD_REVOKE_REPLACED = "project.agent_card.revoke_replaced"
-# W1060: a further project's agent Card is linked once, by its owner, which stamps its scope,
+# A further project's agent Card is linked once, by its owner, which stamps its scope,
 # and is ended (not merely unlinked) when the agent leaves that project.
 PROJECT_AGENT_CARD_ATTACH_SCOPED = "project.agent_card.attach_scoped"
 PROJECT_AGENT_CARD_REVOKE_SCOPED = "project.agent_card.revoke_scoped"
-# W2032 (the operator, 18 Dec 2026 20:27Z): an agent leaves one project in one step; the Hub reads the Card it
+# An agent leaves one project in one step; the Hub reads the Card it
 # holds and ends a Card scoped to this project or detaches the agent's own Card. The host never picks the kind.
 PROJECT_AGENT_CARD_REMOVE = "project.agent_card.remove"
 PROJECT_INVITATION_CONTROL_CREATE = "project.invitation_control.create"
 PROJECT_INVITATION_CONTROL_READ = "project.invitation_control.read"
 PROJECT_INVITATION_CONTROL_UPDATE = "project.invitation_control.update"
 PROJECT_INVITATION_CONTROL_REVOKE = "project.invitation_control.revoke"
-# W587 follow-up C (operator, 2026-10-06 15:58): the project host gave no
+# The project host gave no
 # answer, because its call failed or its application was still starting (a
 # board reload). The resolver names these; they are not refusals, so a Card's
 # viewer is never told "a project admin decides this" for them, and a save
@@ -191,7 +191,7 @@ class ProjectMembershipConfig:
 
     @classmethod
     def from_authority(cls, authority: Any) -> "ProjectMembershipConfig":
-        """W374: the ``membership`` named authority, or none configured."""
+        """The ``membership`` named authority, or none configured."""
 
         from connection_hub.authorities import AuthorityConfigError
 
@@ -216,10 +216,10 @@ class ProjectMembershipConfig:
 
 @dataclass(frozen=True)
 class ProjectControlLocator:
-    """W502: the project host's exact record of this project's Control Card P.
+    """The project host's exact record of this project's Control Card P.
 
     ``control_id`` and ``holder_subject`` come from the host's own stored link
-    (Problem Board's control_card_link), never from a request. The Hub binds a
+    (the project host's control_card_link), never from a request. The Hub binds a
     person's project Control under exactly this Card, or binds nothing.
     """
 
@@ -250,7 +250,7 @@ class ProjectMembershipEvidence:
     role: str
     delegable_grants: tuple[str, ...] = ()
     evidence: Mapping[str, Any] = field(default_factory=dict)
-    # W502: the project's Control Card P, a project-level fact the host
+    # The project's Control Card P, a project-level fact the host
     # answers with the membership; None when the project has none yet.
     project_control: ProjectControlLocator | None = None
 
@@ -323,8 +323,7 @@ class ProjectAuthorizationRequest:
 
     ``request_digest`` is empty for an ordinary single operation. For one step
     of a lifecycle plan it is that plan's 64-hex request digest, so a decision
-    issued for another plan under the same request id cannot answer it (W578
-    N1).
+    issued for another plan under the same request id cannot answer it.
     """
 
     actor_subject: str
@@ -393,9 +392,9 @@ class ProjectAuthorizationDecision:
     delegable_grants: tuple[str, ...] = ()
     platform_admin: bool = False
     evidence: Mapping[str, Any] = field(default_factory=dict)
-    # W502: the host's exact project Control Card P for this project, if any.
+    # The host's exact project Control Card P for this project, if any.
     project_control: ProjectControlLocator | None = None
-    # W578 N1: copied from the request it answers; "" for an ordinary request.
+    # Copied from the request it answers; "" for an ordinary request.
     request_digest: str = ""
 
     @classmethod
@@ -443,7 +442,7 @@ class ProjectAuthorizationDecision:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        """The decision's wire mapping (W578: what a project host's plan answer carries per step)."""
+        """The decision's wire mapping (what a project host's plan answer carries per step)."""
 
         out: dict[str, Any] = {
             "allowed": self.allowed,
@@ -553,10 +552,10 @@ class LifecyclePlanStep:
 
 @dataclass(frozen=True)
 class LifecyclePlanAuthorizationRequest:
-    """W578: what the project host is asked to authorize for ONE complete plan request.
+    """What the project host is asked to authorize for ONE complete plan request.
 
     Every step belongs to the same authenticated actor, project scope,
-    request id and the digest of the complete plan request (CodeApp 23:48).
+    request id and the digest of the complete plan request.
     The host evaluates each step's exact operation and target; nothing here
     grants anything by itself.
     """
@@ -588,7 +587,7 @@ class LifecyclePlanAuthorizationRequest:
 
 @dataclass(frozen=True)
 class LifecyclePlanAuthorization:
-    """W578: the host's answer for a complete plan: one exact decision per step, nothing more.
+    """The host's answer for a complete plan: one exact decision per step, nothing more.
 
     Not a union of grants and never a broadened singular decision: each step
     keeps its own typed decision (its delegable grants, platform flag and P
@@ -601,7 +600,7 @@ class LifecyclePlanAuthorization:
     schema: str = LIFECYCLE_PLAN_AUTHORIZATION_SCHEMA
 
     def __post_init__(self) -> None:
-        # Fail closed by construction (EMain F1 on #632): an empty, partial or
+        # Fail closed by construction: an empty, partial or
         # mismatched envelope never exists, so allowed/decision_for can only be
         # read on one that covers every step of its own request exactly.
         if self.schema != LIFECYCLE_PLAN_AUTHORIZATION_SCHEMA or not isinstance(
@@ -648,7 +647,7 @@ class LifecyclePlanAuthorization:
 
 
 class LifecyclePlanAuthorizationPort(Protocol):
-    """The project host's whole-plan policy adapter (PB owns its policy)."""
+    """The project host's whole-plan policy adapter (the project host owns its policy)."""
 
     async def authorize_lifecycle_plan(
         self, request: LifecyclePlanAuthorizationRequest,
@@ -675,7 +674,7 @@ async def shared_membership_scope() -> AsyncIterator[None]:
     """Within this block, each (project, subject) membership is asked of the project once.
 
     A question still in flight when the block ends (the read was cancelled) is cancelled and awaited
-    here, so no project-host call outlives the read (Spark review of 49341d76).
+    here, so no project-host call outlives the read.
     """
     shared: dict = {}
     token = _SHARED_MEMBERSHIP.set(shared)
@@ -766,7 +765,7 @@ class ResolverBackedProjectAuthorizationPort:
         if actor is None:
             return self._deny(request, "project_actor_membership_missing")
         if actor.role.lower() not in self._administrative_roles:
-            # The operator's rule (W260, 2026-09-26): a project admin (an
+            # The operator's rule: a project admin (an
             # administrative role) does anything to any person's Control Card,
             # their own included; anyone else reads their own and nothing more.
             # A person's Control Card is decided by a project admin, in
@@ -833,7 +832,7 @@ class ResolverBackedProjectAuthorizationPort:
 
 @dataclass(frozen=True)
 class ViewerAuthority:
-    """What the signed-in person's own account may delegate, by role (W379).
+    """What the signed-in person's own account may delegate, by role.
 
     A project host answers who may act on a project's Card and what the
     project lets them delegate; it knows no platform roles. The catalog rows

@@ -14,7 +14,7 @@ Inputs are explicit: a capability path is never inferred from a tool name.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any, Iterable, Mapping
 
 from connection_hub.delegated_credentials.cards.model import CardAuthority
 from connection_hub.delegated_credentials.catalog.check_view import CheckCatalog
@@ -267,12 +267,35 @@ class ActiveCatalogCapabilities:
             request_resource=_clean(request_resource),
         )
 
+    def decided_by_project(self, request_resource: str) -> tuple[Any, ...]:
+        """The rows each project decides about that serve this called address, in any row order."""
+        rows = tuple(row for row in self._config.resources
+                     if row.project_decides and resource_matches(row.resource, request_resource))
+        if isinstance(self._document, CheckCatalog):
+            for row in rows:
+                self._document.require_read(row)
+        return rows
+
+    def tools_called(self, request_resource: str, operation: str) -> tuple[Any, ...]:
+        """What every row that serves this called address says of the tool, in any row order. The short form (``check_view``) keeps
+        the tools with a mark of the own door for each row, so here also a row counts that wasn't read whole."""
+        return tuple(tool for row in self._config.resources if resource_matches(row.resource, request_resource)
+                     for tool in row.tools or () if tool.name == operation)
+
     def resource_claims(self, request: CapabilityRequest) -> frozenset[str]:
         """The claim ceiling the active catalog still allows for this resource."""
         resource_cfg = self.resource_config(request)
         if resource_cfg is None:
             return frozenset()
         return frozenset(_clean(grant) for grant in (resource_cfg.grants or ()) if _clean(grant))
+
+    def offered_claims(self, request: CapabilityRequest, held: Iterable[str]) -> frozenset[str]:
+        """Those of the ``held`` claims that the active catalog still allows for this resource."""
+        held = frozenset(_clean(grant) for grant in held or () if _clean(grant))
+        resource_cfg = self.resource_config(request)
+        if resource_cfg is not None and not getattr(resource_cfg, "bounds_claims", True):
+            return held
+        return held & self.resource_claims(request)
 
     def permits(self, request: CapabilityRequest) -> bool:
         """Whether the active catalog still offers this capability.
@@ -286,8 +309,11 @@ class ActiveCatalogCapabilities:
           — must agree with this branch;
         - outer operations: the all-resource row ``*`` carries no ceiling,
           because its operations come from endpoint policy rather than the
-          catalog. Every other row is bounded by the tools it publishes, and a
-          block that was emptied or deleted publishes none;
+          catalog. The same holds for a row whose server says its tools itself
+          (``tools_from_server``): the Card's own ticks bound it, and a tool the
+          server doesn't have is refused by the server. Every other row is
+          bounded by the tools it publishes, and a block that was emptied or
+          deleted publishes none;
         - named services: bounded by the published namespaces always. An absent
           or empty block publishes nothing; unlike outer tools there is no
           second source for an inner operation.
@@ -298,11 +324,15 @@ class ActiveCatalogCapabilities:
         if request.kind == CAPABILITY_RESOURCE:
             return True
         if request.kind == CAPABILITY_RESOURCE_CLAIM:
+            if not getattr(resource_cfg, "bounds_claims", True):
+                return bool(_clean(request.claim))
             configured = {_clean(grant) for grant in (resource_cfg.grants or ())}
             return _clean(request.claim) in configured
         if request.kind == CAPABILITY_OUTER_OPERATION:
             if _clean(getattr(resource_cfg, "resource", "")).rstrip("/") == "*":
                 return True
+            if getattr(resource_cfg, "tools_from_server", False):
+                return bool(_clean(request.outer_operation))
             configured = {
                 _clean(getattr(tool, "name", "")) for tool in (resource_cfg.tools or ())
             }

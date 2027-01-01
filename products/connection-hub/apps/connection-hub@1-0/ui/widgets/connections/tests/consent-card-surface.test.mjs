@@ -1,4 +1,4 @@
-// W1181: a page that shows the device link in its own frame (Project Board's Add a machine dialog) asks for the
+// A page that shows the device link in its own frame (the project host's Add a machine dialog) asks for the
 // consent card alone. /oauth/device carries surface=card on to the Hub link; the Hub then draws no AppShell (header,
 // account, tabs) around the card being approved, but keeps the errors. Without both the mode and a consent draft,
 // the whole Hub page is unchanged.

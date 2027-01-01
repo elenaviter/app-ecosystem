@@ -13,7 +13,7 @@ export function delegatedAccessRevokePayload(accessId: string, cardRevision?: nu
   };
 }
 
-/** W2212: what a Revoke is about. A refresh of the Card's credential raises its
+/** What a Revoke is about. A refresh of the Card's credential raises its
  *  revision and changes only its expiry, its last issue time and its lineage;
  *  none of those changes what the owner chose to withdraw. So before Revoke the
  *  page reads the Card again and sends the fresh revision when these fields are

@@ -62,7 +62,7 @@ from connection_hub.delegated_credentials.project_invitation_pending import (
 )
 
 
-# W502 join: the one answer for every pending-revision refusal before the email binding.
+# The one answer for every pending-revision refusal before the email binding.
 PENDING_REVISION_REFUSED = {"ok": False, "error": "project_invitation_pending_unavailable", "status": 403}
 
 
@@ -200,14 +200,14 @@ class ProjectInvitationRedemption:
         invitation_ref: str,
         control_id: str,
     ) -> dict[str, Any]:
-        """W502 join: the pending invitation Card's revision and state, for its own invitee only.
+        """The pending invitation Card's revision and state, for its own invitee only.
 
         The same authority as ``bind``: the board's binding resolver answers for
         this session's person and verified email, and the Card must name that
         email, this project, invitation and control id, and still be pending
         (active). Returns nothing else: no selection, grants, audit or admin view.
 
-        No probing (Main, CodeApp): every refusal before the email binding
+        No probing: every refusal before the email binding
         succeeds is the one ``PENDING_REVISION_REFUSED``, whatever the cause;
         only a bound invitee learns that the Card is no longer pending. An
         unavailable resolver or Card store stays a distinct retryable 503, since
@@ -345,7 +345,7 @@ class ProjectInvitationRedemption:
                 "error": "project_invitation_binding_request_id_missing",
                 "status": 400,
             }
-        # W502: before the invitation is consumed, refuse a P that is absent
+        # Before the invitation is consumed, refuse a P that is absent
         # or not exactly this project's, so no C is created to stay unbound.
         refusal = await project_control_binding.check_project_control(
             self._host, live_identity, evidence.project_control
@@ -421,7 +421,7 @@ class ProjectInvitationRedemption:
                     audit=audit,
                 )
                 live_record = self._record_from_authority(live)
-                # W502: with a named P, the live C's first revision is already bound under it.
+                # With a named P, the live C's first revision is already bound under it.
                 bound_record = await project_control_binding.bound_at_creation(
                     self._host, live_identity, evidence.project_control, live_record
                 )

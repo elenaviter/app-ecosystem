@@ -1,4 +1,4 @@
-// W1347: Anonymize, the model: the shared contract, stand-ins, collection and whole-value scrubbing.
+// Anonymize, the model: the shared contract, stand-ins, collection and whole-value scrubbing.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
