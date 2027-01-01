@@ -4,8 +4,10 @@
 """Descriptor-backed configuration for the OAuth delegated credential adapter."""
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import marshal
+from dataclasses import dataclass, field, fields, is_dataclass, replace
 from fnmatch import fnmatch
+from functools import lru_cache
 from typing import Any, Mapping
 
 from connection_hub.hub.resolver import (
@@ -810,21 +812,100 @@ def _parse_consent_ui(raw: Any) -> OAuthDelegatedConsentUIConfig:
 
 
 def _parse_config(raw: Any, *, settings: Any | None = None) -> OAuthDelegatedClientConfig:
+    """The settings as read, once for each content. A request reads them many times, and they seldom change.
+
+    The content itself is the key, so a changed setting counts from the next question on and nothing runs out by time.
+    Kept are the deployment's own settings, never a Card, a person or a decision. The answer is shared, so nobody can
+    write into it, at any depth. It is read from a copy: a later change of ``raw`` doesn't reach into it either.
+
+    The issuer stands outside: without one in the settings the host takes it from the request's own address, and nothing
+    of a request is kept.
+    """
     node = raw if isinstance(raw, Mapping) else {}
+    issuer = _coerce_str(node.get("issuer"))
+    node = {name: value for name, value in node.items() if name != "issuer"}
+    auth = getattr(settings, "AUTH", None)
+    defaults = (
+        _coerce_str(getattr(settings, "TENANT", None)),
+        _coerce_str(getattr(settings, "PROJECT", None)),
+        _coerce_str(getattr(auth, "AUTH_TOKEN_COOKIE_NAME", None)),
+    )
+    try:
+        content = marshal.dumps(node, 0)  # version 0: the same content gives the same bytes, whatever made it
+    except ValueError:  # more than plain values: nothing tells when it changes
+        found = _read_config(node, defaults)
+    else:
+        try:
+            found = _config_of(content, defaults)
+        except _CannotClose:  # a value of another kind, such as a set: nothing of these settings is kept
+            found = _read_config(marshal.loads(content), defaults)  # noqa: S302 - bytes this process has just made
+    return replace(found, issuer=issuer) if issuer else found
+
+
+def _no_writing(self: Any, *_args: Any, **_kwargs: Any) -> Any:
+    raise TypeError("the settings as read are shared by every request; change a copy")
+
+
+class _ClosedDict(dict):
+    """A dictionary for every reader that refuses each way of writing. Every copy of it is an ordinary one."""
+
+    __setitem__ = __delitem__ = __ior__ = clear = pop = popitem = setdefault = update = _no_writing
+
+    def __reduce__(self) -> tuple[Any, ...]:  # asked by copy, deepcopy and pickle
+        return dict, (dict(self),)
+
+
+class _ClosedList(list):
+    __setitem__ = __delitem__ = __iadd__ = __imul__ = _no_writing
+    append = clear = extend = insert = pop = remove = reverse = sort = _no_writing
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return list, (list(self),)
+
+
+class _CannotClose(Exception):
+    pass
+
+
+def _closed(value: Any) -> Any:
+    if value is None or type(value) in (str, bool, int, float, bytes):
+        return value
+    if is_dataclass(value) and not isinstance(value, type):
+        for one in fields(value):
+            object.__setattr__(value, one.name, _closed(getattr(value, one.name)))
+        return value
+    if type(value) is dict:
+        return _ClosedDict((name, _closed(one)) for name, one in value.items())
+    if type(value) is list:
+        return _ClosedList(_closed(one) for one in value)
+    if type(value) in (tuple, frozenset):
+        return type(value)(_closed(one) for one in value)
+    raise _CannotClose
+
+
+@lru_cache(maxsize=64)  # the whole settings in a few versions, and the catalog's rows one by one
+def _config_of(
+    content: bytes, defaults: tuple[str | None, str | None, str | None]
+) -> OAuthDelegatedClientConfig:
+    return _closed(_read_config(marshal.loads(content), defaults))  # noqa: S302 - bytes this process has just made
+
+
+def _read_config(
+    node: Mapping[str, Any], defaults: tuple[str | None, str | None, str | None]
+) -> OAuthDelegatedClientConfig:
     dcr = node.get("dynamic_client_registration")
     dcr_node = dcr if isinstance(dcr, Mapping) else {}
     allowed_redirects = _coerce_string_tuple(dcr_node.get("allowed_redirect_uris")) or DEFAULT_DCR_REDIRECT_URIS
     cimd = node.get("client_id_metadata_documents")
     cimd_node = cimd if isinstance(cimd, Mapping) else {}
 
-    tenant = _coerce_str(node.get("tenant")) or _coerce_str(getattr(settings, "TENANT", None)) or "home"
-    project = _coerce_str(node.get("project")) or _coerce_str(getattr(settings, "PROJECT", None)) or "demo"
-    auth = getattr(settings, "AUTH", None)
-    cookie_name = _coerce_str(node.get("auth_cookie_name")) or _coerce_str(getattr(auth, "AUTH_TOKEN_COOKIE_NAME", None)) or "__Secure-LATC"
+    tenant = _coerce_str(node.get("tenant")) or defaults[0] or "home"
+    project = _coerce_str(node.get("project")) or defaults[1] or "demo"
+    cookie_name = _coerce_str(node.get("auth_cookie_name")) or defaults[2] or "__Secure-LATC"
 
     return OAuthDelegatedClientConfig(
         enabled=_coerce_bool(node.get("enabled"), False),
-        issuer=_coerce_str(node.get("issuer")),
+        issuer=None,  # put in by ``_parse_config``
         tenant=tenant,
         project=project,
         auth_cookie_name=cookie_name,
