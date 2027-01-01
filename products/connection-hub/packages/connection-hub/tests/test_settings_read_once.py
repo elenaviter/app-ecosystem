@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import pickle
 from collections import OrderedDict
 from collections.abc import Mapping
 from dataclasses import FrozenInstanceError, fields, is_dataclass
@@ -135,9 +136,23 @@ def test_nobody_can_write_into_the_shared_answer_at_any_depth():
                     getattr(value, write)()
         with pytest.raises(TypeError, match="shared by every request"):
             value[0] = "written"
-        assert json.loads(json.dumps(value)) == value and type(copy.deepcopy(value)) in (dict, list), path
+        assert json.loads(json.dumps(value)) == value, path
+        for copied in (copy.copy(value), copy.deepcopy(value), pickle.loads(pickle.dumps(value)), value.copy()):
+            assert copied == value and type(copied) in (dict, list), path
     assert found == plain
     copy.deepcopy(found.resources[0].named_services)["mine"] = 1  # a copy is the caller's own
+
+
+def test_settings_with_a_value_of_another_kind_are_not_shared(reads):
+    settings = _connections(MAIL, consent_ui={"host": {"alias": "x", "some": {"a", "b"}, "deeper": [{"c"}]}})
+    first = module.oauth_delegated_config_from_connections(settings)
+    held = [value for _, value in _inner(first) if "some" in value]
+    assert held  # the set has reached the answer
+    for value in held:
+        value["some"].add("written")
+    again = module.oauth_delegated_config_from_connections(settings)
+    assert [value["some"] for _, value in _inner(again) if "some" in value] == [{"a", "b"}] * len(held)
+    assert first is not again and [one.resource for one in again.resources] == [MAIL]
 
 
 def test_the_shared_answer_has_no_field_to_set():
