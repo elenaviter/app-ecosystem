@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import marshal
-from copy import deepcopy
 from dataclasses import dataclass, field, fields, is_dataclass, replace
 from fnmatch import fnmatch
 from functools import lru_cache
@@ -836,7 +835,7 @@ def _parse_config(raw: Any, *, settings: Any | None = None) -> OAuthDelegatedCli
     except ValueError:  # more than plain values: nothing tells when it changes
         found = _read_config(node, defaults)
     else:
-        found = _config_of(content, defaults)
+        found = _config_of(content, defaults) or _read_config(marshal.loads(content), defaults)  # noqa: S302 - as below
     return replace(found, issuer=issuer) if issuer else found
 
 
@@ -845,37 +844,50 @@ def _no_writing(self: Any, *_args: Any, **_kwargs: Any) -> Any:
 
 
 class _ClosedDict(dict):
-    """A dictionary for every reader, a deep copy of it included, that refuses each way of writing."""
+    """A dictionary for every reader that refuses each way of writing. Every copy of it is an ordinary one."""
 
     __setitem__ = __delitem__ = __ior__ = clear = pop = popitem = setdefault = update = _no_writing
 
-    def __deepcopy__(self, memo: Any) -> dict[Any, Any]:
-        return {name: deepcopy(value, memo) for name, value in self.items()}
+    def __reduce__(self) -> tuple[Any, ...]:  # asked by copy, deepcopy and pickle
+        return dict, (dict(self),)
 
 
 class _ClosedList(list):
     __setitem__ = __delitem__ = __iadd__ = __imul__ = _no_writing
     append = clear = extend = insert = pop = remove = reverse = sort = _no_writing
 
-    def __deepcopy__(self, memo: Any) -> list[Any]:
-        return [deepcopy(value, memo) for value in self]
+    def __reduce__(self) -> tuple[Any, ...]:
+        return list, (list(self),)
+
+
+class _CannotClose(Exception):
+    pass
 
 
 def _closed(value: Any) -> Any:
+    if value is None or type(value) in (str, bool, int, float, bytes):
+        return value
     if is_dataclass(value) and not isinstance(value, type):
         for one in fields(value):
             object.__setattr__(value, one.name, _closed(getattr(value, one.name)))
         return value
-    if isinstance(value, Mapping):
+    if type(value) is dict:
         return _ClosedDict((name, _closed(one)) for name, one in value.items())
-    if isinstance(value, list):
+    if type(value) is list:
         return _ClosedList(_closed(one) for one in value)
-    return tuple(_closed(one) for one in value) if type(value) is tuple else value
+    if type(value) in (tuple, frozenset):
+        return type(value)(_closed(one) for one in value)
+    raise _CannotClose
 
 
 @lru_cache(maxsize=64)  # the whole settings in a few versions, and the catalog's rows one by one
-def _config_of(content: bytes, defaults: tuple[str | None, str | None, str | None]) -> OAuthDelegatedClientConfig:
-    return _closed(_read_config(marshal.loads(content), defaults))  # noqa: S302 - bytes this process has just made
+def _config_of(
+    content: bytes, defaults: tuple[str | None, str | None, str | None]
+) -> OAuthDelegatedClientConfig | None:
+    try:
+        return _closed(_read_config(marshal.loads(content), defaults))  # noqa: S302 - bytes this process has just made
+    except _CannotClose:
+        return None  # a value of another kind, such as a set: these settings are read at every question
 
 
 def _read_config(
