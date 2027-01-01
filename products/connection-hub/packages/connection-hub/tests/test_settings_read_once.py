@@ -153,6 +153,7 @@ def test_settings_with_a_value_of_another_kind_are_not_shared(reads):
     again = module.oauth_delegated_config_from_connections(settings)
     assert [value["some"] for _, value in _inner(again) if "some" in value] == [{"a", "b"}] * len(held)
     assert first is not again and [one.resource for one in again.resources] == [MAIL]
+    assert module._config_of.cache_info().currsize == 0  # not even the content as a key
 
 
 def test_the_shared_answer_has_no_field_to_set():
