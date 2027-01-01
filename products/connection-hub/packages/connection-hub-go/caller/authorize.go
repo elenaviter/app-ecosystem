@@ -213,10 +213,8 @@ func (s *OAuthProfileSessions) Authorize(ctx context.Context, options AuthorizeO
 	}
 	accessID := grantAccessID(grant)
 	if accessID == "" {
-		if err := s.revokeGrant(ctx, grant); err != nil {
-			return none, err
-		}
-		return none, authorizationError("oauth_access_id_missing", "The OAuth credential is not bound to a delegated caller card.")
+		err := authorizationError("oauth_access_id_missing", "The OAuth credential is not bound to a delegated caller card.")
+		return none, s.revokeGrant(ctx, grant, err)
 	}
 	grantScope := grant.token.Scope
 	if grantScope == "" {
@@ -224,10 +222,7 @@ func (s *OAuthProfileSessions) Authorize(ctx context.Context, options AuthorizeO
 	}
 	metadata, err := metadataFromGrant(grant, grantScope)
 	if err != nil {
-		if cleanup := s.revokeGrant(ctx, grant); cleanup != nil {
-			return none, cleanup
-		}
-		return none, err
+		return none, s.revokeGrant(ctx, grant, err)
 	}
 	// As in Python, a refusal from here to the probe leaves the grant unrevoked.
 	profile, err := s.createOAuthProfile(profileName, target, accessID, metadata)
@@ -240,27 +235,18 @@ func (s *OAuthProfileSessions) Authorize(ctx context.Context, options AuthorizeO
 	}
 	probe, err := s.probe(ctx, profile.Endpoint, bound.AccessToken())
 	if err != nil {
-		if cleanup := s.revokeGrant(ctx, grant); cleanup != nil {
-			return none, cleanup
-		}
-		return none, err
+		return none, s.revokeGrant(ctx, grant, err)
 	}
 	releaseCredential, err := s.credentialLock(ctx, profile.CredentialRef)
 	if err != nil {
-		if cleanup := s.revokeGrant(ctx, grant); cleanup != nil {
-			return none, cleanup
-		}
-		return none, err
+		return none, s.revokeGrant(ctx, grant, err)
 	}
 	// The credential and its profile are one commit; once it starts, a
 	// cancellation of ctx no longer interrupts it.
 	err = s.storeNewProfile(context.WithoutCancel(ctx), profile, bound)
 	releaseCredential()
 	if err != nil {
-		if cleanup := s.revokeGrant(ctx, grant); cleanup != nil {
-			return none, cleanup
-		}
-		return none, err
+		return none, s.revokeGrant(ctx, grant, err)
 	}
 	return OAuthProfileAuthorizationResult{Profile: profile, Probe: probe}, nil
 }
@@ -291,10 +277,15 @@ func (s *OAuthProfileSessions) createOAuthProfile(name, endpoint, accessID strin
 		AuthType: AuthTypeOAuth, OAuth: &metadata, CreatedAt: now, UpdatedAt: now}, nil
 }
 
-// storeNewProfile is _store_new_profile: the credential, then the profile,
-// the credential removed again if the profile fails.
+// storeNewProfile saves the credential and then its profile. Only a
+// definitive lost-session response permits another credential write.
 func (s *OAuthProfileSessions) storeNewProfile(ctx context.Context, profile CallerProfile, token OAuthTokenSet) error {
-	if err := s.credentials.Put(ctx, profile.CredentialRef, token); err != nil {
+	err := s.credentials.Put(ctx, profile.CredentialRef, token)
+	if errors.Is(err, errSecretServiceNoSession) {
+		// Secret Service opens a new session for the second write.
+		err = s.credentials.Put(ctx, profile.CredentialRef, token)
+	}
+	if err != nil {
 		return err
 	}
 	if err := s.profiles.Add(ctx, profile); err != nil {
@@ -341,10 +332,9 @@ func metadataFromGrant(grant oauthGrant, scope string) (ProfileOAuthMetadata, er
 	return metadata, nil
 }
 
-// revokeGrant is _revoke_grant: revoke a grant recorded nowhere, to
-// completion even when ctx is cancelled. A failure names the Card to revoke
-// by hand (oauth_profile_cleanup_failed).
-func (s *OAuthProfileSessions) revokeGrant(ctx context.Context, grant oauthGrant) error {
+// revokeGrant revokes an unrecorded grant even when ctx is cancelled. If
+// cleanup fails during first sign-in, keep both error codes for diagnosis.
+func (s *OAuthProfileSessions) revokeGrant(ctx context.Context, grant oauthGrant, firstFailure error) error {
 	token, hint := grant.token.accessToken, "access_token"
 	if grant.token.refreshToken != "" {
 		token, hint = grant.token.refreshToken, "refresh_token"
@@ -354,13 +344,45 @@ func (s *OAuthProfileSessions) revokeGrant(ctx context.Context, grant oauthGrant
 		if accessID := grantAccessID(grant); accessID != "" {
 			suffix = " Recorded access_id: " + accessID + "."
 		}
-		return authorizationError("oauth_profile_cleanup_failed",
+		failure := authorizationError("oauth_profile_cleanup_failed",
 			"The OAuth profile could not be stored or revoked; revoke its caller card in Connection Hub."+suffix)
+		if firstFailure != nil {
+			failure.Details = map[string]any{
+				"first_failure_code":   signInFailureCode(firstFailure),
+				"cleanup_failure_code": signInFailureCode(err),
+			}
+		}
+		return failure
 	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
-	return nil
+	return firstFailure
+}
+
+// signInFailureCode returns a fixed category safe to share.
+func signInFailureCode(err error) string {
+	switch code := CodeOf(err); code {
+	case "oauth_access_id_missing", "oauth_card_kind_missing", "oauth_profile_card_kind_invalid",
+		"mcp_authorization_rejected", "mcp_connection_closed", "mcp_connection_failed", "mcp_connection_timeout",
+		"mcp_endpoint_invalid", "mcp_endpoint_unreachable", "mcp_rate_limited",
+		"oauth_profile_directory_permissions", "oauth_profile_lock_failed", "oauth_profile_lock_symlink_rejected",
+		"oauth_profile_lock_timeout", "oauth_profile_store_failed", "oauth_profile_store_locked",
+		"oauth_profile_store_missing", "oauth_profile_store_probe_failed", "oauth_profile_store_rollback_failed",
+		"oauth_profile_store_session_lost", "oauth_profile_store_write_failed", "unavailable_oauth_profile_store",
+		"profile_exists", "state_write_failed",
+		"oauth_endpoint_invalid", "oauth_response_invalid", "oauth_response_too_large",
+		"oauth_token_request_failed", "oauth_revocation_unsupported", "oauth_value_invalid":
+		return code
+	}
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "context_canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "context_deadline_exceeded"
+	default:
+		return "unclassified"
+	}
 }
 
 // authorizationSlot is _authorization_slot: one sign-in per profile name,
@@ -589,7 +611,7 @@ func (s *OAuthProfileSessions) Reconnect(ctx context.Context, profileName string
 		}
 	}
 	if grant.registration.ClientID != clientID {
-		if cleanup := s.revokeGrant(ctx, grant); cleanup != nil {
+		if cleanup := s.revokeGrant(ctx, grant, nil); cleanup != nil {
 			return none, cleanup
 		}
 		return none, authorizationError("oauth_reconnect_client_mismatch",
@@ -597,7 +619,7 @@ func (s *OAuthProfileSessions) Reconnect(ctx context.Context, profileName string
 	}
 	accessID := grantAccessID(grant)
 	if accessID != profile.AccessIDValue() {
-		if cleanup := s.revokeGrant(ctx, grant); cleanup != nil {
+		if cleanup := s.revokeGrant(ctx, grant, nil); cleanup != nil {
 			return none, cleanup
 		}
 		mismatch := authorizationError("oauth_reconnect_card_mismatch",
@@ -619,7 +641,7 @@ func (s *OAuthProfileSessions) Reconnect(ctx context.Context, profileName string
 	}
 	replacementMetadata, err := metadataFromGrant(grant, grantScope)
 	if err != nil {
-		if cleanup := s.revokeGrant(ctx, grant); cleanup != nil {
+		if cleanup := s.revokeGrant(ctx, grant, nil); cleanup != nil {
 			return none, cleanup
 		}
 		return none, err

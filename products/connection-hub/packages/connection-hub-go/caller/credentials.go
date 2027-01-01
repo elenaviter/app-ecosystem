@@ -76,6 +76,10 @@ func mapOAuthStoreError(err error, prefix string) error {
 	if !errors.As(err, &native) {
 		return err
 	}
+	if native.code == "native_secret_write_failed" && errors.Is(err, errSecretServiceNoSession) {
+		return authorizationError(prefix+"_store_session_lost", "The password store lost its session while saving the credential.").
+			withCause(errSecretServiceNoSession)
+	}
 	codes := map[string]string{
 		"unsupported_native_secret_platform": "unsupported_" + prefix + "_store",
 		"insecure_native_secret_backend":     "insecure_" + prefix + "_store",

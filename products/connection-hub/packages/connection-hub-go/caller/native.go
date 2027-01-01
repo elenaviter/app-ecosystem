@@ -59,6 +59,10 @@ type oneLineBackend interface {
 	fitsOneLine(service, account, value string) bool
 }
 
+// This marker is returned only when Secret Service refuses to create the item
+// because the session in the write does not exist.
+var errSecretServiceNoSession = errors.New("the Secret Service session does not exist")
+
 // nativeSecretError is NativeSecretError: a stable, secret-safe custody failure.
 type nativeSecretError struct {
 	code, message string

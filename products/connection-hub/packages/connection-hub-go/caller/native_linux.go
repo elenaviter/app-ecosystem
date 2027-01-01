@@ -210,6 +210,10 @@ func (secretServiceBackend) Set(ctx context.Context, service, account, value str
 		var item, prompt dbus.ObjectPath
 		if err := conn.Object(secretsBusName, secretsDefaultAlias).CallWithContext(ctx, secretsCollectionIfc+".CreateItem", 0,
 			properties, secret, true).Store(&item, &prompt); err != nil {
+			var reply dbus.Error
+			if errors.As(err, &reply) && reply.Name == "org.freedesktop.Secret.Error.NoSession" {
+				return struct{}{}, errSecretServiceNoSession
+			}
 			return struct{}{}, err
 		}
 		if prompt != "/" {

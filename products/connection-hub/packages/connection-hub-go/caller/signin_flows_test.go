@@ -64,6 +64,14 @@ func rawGet(t *testing.T, port int, target string) (int, string) {
 	return response.StatusCode, string(body)
 }
 
+func TestSignInFailureCodeSuppressesUnrecognizedDetails(t *testing.T) {
+	err := authorizationError("unrecognized_code", "synthetic backend error")
+	err.Details = map[string]any{"endpoint": "https://example.test/?fixture=untrusted"}
+	if got := signInFailureCode(err); got != "unclassified" {
+		t.Fatalf("sign-in diagnostic is %q, want unclassified", got)
+	}
+}
+
 func TestSigninCallback(t *testing.T) {
 	var fixture struct {
 		Callback struct {
@@ -574,8 +582,16 @@ func runFlowCase(t *testing.T, c flowCase, reconnect bool) {
 					details[key] = value
 				}
 			}
-			if !jsonEqual(c.Outcome.Details, fake.normalizeFlow(details)) {
-				t.Errorf("%s: details %v, want %v", c.Name, details, c.Outcome.Details)
+			wantDetails := c.Outcome.Details
+			if c.Name == "card_kind_missing_revoke_fails" {
+				// The shared Python receipt predates the Go caller's diagnostic codes.
+				wantDetails = map[string]any{
+					"first_failure_code":   "oauth_card_kind_missing",
+					"cleanup_failure_code": "oauth_token_request_failed",
+				}
+			}
+			if !jsonEqual(wantDetails, fake.normalizeFlow(details)) {
+				t.Errorf("%s: details %v, want %v", c.Name, details, wantDetails)
 			}
 		}
 	} else if err != nil {
@@ -651,6 +667,111 @@ func TestSigninAuthorizeFlows(t *testing.T) {
 	}
 	for _, c := range fixture.Reconnect {
 		t.Run(c.Name, func(t *testing.T) { runFlowCase(t, c, true) })
+	}
+}
+
+type firstSignInStore struct {
+	NativeBackend
+	account  string
+	failures []error
+	writes   int
+	checks   int
+	locked   bool
+}
+
+func (s *firstSignInStore) LockState(ctx context.Context) string {
+	s.checks++
+	if s.locked {
+		return LockLocked
+	}
+	return s.NativeBackend.LockState(ctx)
+}
+
+func (s *firstSignInStore) Set(ctx context.Context, service, account, value string) error {
+	if account == s.account {
+		s.writes++
+		if len(s.failures) > 0 {
+			err := s.failures[0]
+			s.failures = s.failures[1:]
+			return err
+		}
+	}
+	return s.NativeBackend.Set(ctx, service, account, value)
+}
+
+func TestFirstSignInStoreRetry(t *testing.T) {
+	for _, testCase := range []struct {
+		name            string
+		failures        []error
+		locked          bool
+		revokeStatus    int
+		writes, revokes int
+		code            string
+	}{
+		{name: "lost session recovers", failures: []error{errSecretServiceNoSession}, writes: 2},
+		{name: "two lost sessions", failures: []error{errSecretServiceNoSession, errSecretServiceNoSession}, writes: 2, revokes: 1, code: "oauth_profile_store_session_lost"},
+		{name: "lost session and cleanup refusal", failures: []error{errSecretServiceNoSession, errSecretServiceNoSession}, writes: 2, revokes: 1, revokeStatus: http.StatusServiceUnavailable, code: "oauth_profile_cleanup_failed"},
+		{name: "locked store", locked: true, revokes: 1, code: "oauth_profile_store_locked"},
+		{name: "write refused", failures: []error{fmt.Errorf("write refused")}, writes: 1, revokes: 1, code: "oauth_profile_store_write_failed"},
+		{name: "write timeout", failures: []error{context.DeadlineExceeded}, writes: 1, revokes: 1, code: "oauth_profile_store_write_failed"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			fake := newFakeAuthorizationServer(t)
+			fake.use(flowScenario{RevokeStatus: testCase.revokeStatus})
+			run := newFlowRun(t)
+			sessions := run.services.OAuthProfileSessions
+			backend := &firstSignInStore{NativeBackend: run.backend, account: run.refs[0], failures: testCase.failures}
+			sessions.credentials.values.backend = backend
+			sessions.probe = func(ctx context.Context, endpoint string, bearer Bearer) (ProbeResult, error) {
+				backend.locked, backend.checks = testCase.locked, 0
+				return fixtureProbe(false)(ctx, endpoint, bearer)
+			}
+
+			ctx := context.Background()
+			result, err := sessions.Authorize(ctx, AuthorizeOptions{
+				Name: "relay", Endpoint: fake.server.URL + "/mcp", Device: true,
+				DevicePresenter: func(DeviceAuthorizationPrompt) error { return nil },
+			})
+			if CodeOf(err) != testCase.code || (err == nil) != (testCase.code == "") {
+				t.Fatalf("first sign-in error code = %q, want %q (error present: %t)", CodeOf(err), testCase.code, err != nil)
+			}
+			wantChecks := testCase.writes
+			if testCase.locked {
+				wantChecks = 1
+			}
+			if backend.writes != testCase.writes || backend.checks != wantChecks {
+				t.Fatalf("store had %d writes and %d lock checks, want %d and %d", backend.writes, backend.checks, testCase.writes, wantChecks)
+			}
+			fake.mu.Lock()
+			counts := map[string]int{}
+			for _, request := range fake.requests {
+				counts[request.Path]++
+			}
+			fake.mu.Unlock()
+			if counts["/oauth/device"] != 1 || counts["/oauth/token"] != 1 || counts["/oauth/revoke"] != testCase.revokes {
+				t.Fatalf("OAuth request counts = %v, want one device authorization, one grant and %d revocation attempts", counts, testCase.revokes)
+			}
+
+			profile, lookupErr := run.services.Profiles.Get(ctx, "relay")
+			if lookupErr != nil {
+				t.Fatal("could not read the resulting profile")
+			}
+			if testCase.code == "" {
+				if profile == nil || result.Profile.AccessIDValue() != "acc_42" || profile.CredentialRef != backend.account ||
+					len(run.keyring(t)) != 1 {
+					t.Fatal("recovered sign-in did not keep one profile and credential for the original grant")
+				}
+			} else if profile != nil || len(run.keyring(t)) != 0 {
+				t.Fatal("failed sign-in left a profile or credential behind")
+			}
+			if testCase.code == "oauth_profile_cleanup_failed" {
+				failure, ok := AsError(err)
+				if !ok || failure.Details["first_failure_code"] != "oauth_profile_store_session_lost" ||
+					failure.Details["cleanup_failure_code"] != "oauth_token_request_failed" {
+					t.Fatal("lost-session write and cleanup refusal did not retain both categories")
+				}
+			}
+		})
 	}
 }
 

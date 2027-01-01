@@ -99,7 +99,15 @@ It writes the same `profiles.json` record and credential-store entry as the
 Python caller, under the same locks
 (`profiles.json.<name>.oauth.authorize.lock`, the transaction lock and the
 credential lock), and revokes a grant it can't store, exactly where Python
-does.
+does. On Linux, if Secret Service rejects the first credential write because
+the session is gone, the caller opens a new store session and tries the same
+write once. The existing grant and profile reference stay with that attempt.
+A locked or refusing store, or a write with an uncertain result, follows the
+ordinary failure path.
+
+If a first sign-in fails and the grant cannot be revoked, the
+`oauth_profile_cleanup_failed` error includes `first_failure_code` and
+`cleanup_failure_code` in its details. They contain caller-defined categories.
 
 ### Disconnecting and forgetting a profile
 
