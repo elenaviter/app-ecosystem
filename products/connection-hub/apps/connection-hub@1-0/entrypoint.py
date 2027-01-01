@@ -376,6 +376,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "delegated_agent_grant_create",
     "delegated_to_kdcube_connect_credential",
     "delegated_to_kdcube_disconnect",
+    "delegated_to_kdcube_reach",
     "delegated_to_kdcube_start_oauth",
     "email_connect_app_password",
     "email_disconnect_account",
@@ -2662,17 +2663,25 @@ async def _project_github_key(entrypoint: Any, request: Any, user: Mapping[str, 
 DELEGATED_TO_KDCUBE_BROADCAST_CHANNEL = "kdcube-connection-hub"
 
 
+def _script_text(value: str) -> str:
+    """A text as a JavaScript string that can't end the script it stands in."""
+    return json.dumps(str(value)).replace("<", "\\u003c")
+
+
 def _delegated_to_kdcube_html_done(
     *,
     title: str,
     body: str,
     link: str = "",
     notify: Mapping[str, Any] | None = None,
+    go_on: str = "",
 ) -> HTMLResponse:
+    """The end page of a window at a provider. ``go_on``: the same window goes on to this page of the provider, which an adapter
+    built; it never comes from a request."""
     safe_title = html.escape(str(title or ""))
     safe_body = html.escape(str(body or ""))
     safe_link = html.escape(str(link or ""), quote=True)
-    link_html = f'<p><a href="{safe_link}">Return</a></p>' if safe_link else ""
+    link_html = f'<p><a href="{safe_link}">{"Go on" if go_on else "Return"}</a></p>' if safe_link else ""
     notify_html = ""
     if notify:
         # Same-origin push to the Connection Hub widget that opened this tab:
@@ -2686,8 +2695,12 @@ def _delegated_to_kdcube_html_done(
             f"new BroadcastChannel({json.dumps(DELEGATED_TO_KDCUBE_BROADCAST_CHANNEL)})"
             f".postMessage({payload});"
             "}catch(e){}"
-            "setTimeout(function(){try{window.close()}catch(e){}},1200);"
-            "</script>"
+            + (
+                # a moment, so that the page that opened this window hears of it first
+                f"setTimeout(function(){{location.replace({_script_text(go_on)})}},400);"
+                if go_on else "setTimeout(function(){try{window.close()}catch(e){}},1200);"
+            )
+            + "</script>"
         )
     content = (
         "<!doctype html><html><head><meta charset=\"utf-8\">"
@@ -9678,10 +9691,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 origin=origin,
                 candidate=str(result.get("return_hint") or ""),
             )
+            go_on = str(result.get("setup_url") or "")
             return _delegated_to_kdcube_html_done(
                 title="Connection complete",
-                body=f"Connected {label}. You can close this tab and return to KDCube.",
-                link=return_link or origin,
+                body=f"Connected {label}. One more step follows here." if go_on
+                else f"Connected {label}. You can close this tab and return to KDCube.",
+                link=go_on or return_link or origin,
+                go_on=go_on,
                 notify={
                     "type": "delegated_to_kdcube.account.connected",
                     "account_id": str(account.get("account_id") or ""),
@@ -9754,6 +9770,49 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         except ValueError as exc:
             LOGGER.warning("[connection-hub.delegated_to_kdcube] connect credential failed: %s", exc, exc_info=True)
             return {"ok": False, "error": "invalid_delegated_to_kdcube_request", "message": str(exc)}
+
+    @api(method="GET", alias="delegated_to_kdcube_setup_return", route="public")
+    async def delegated_to_kdcube_setup_return(self, request: Any = None, **kwargs: Any):
+        """Where a provider sends the person back after they opened something to its app. Anybody can call this address with
+        anything, so nothing that comes with it is read, kept or logged: the page only tells the open pages to look again."""
+        del kwargs
+        return _delegated_to_kdcube_html_done(
+            title="Done",
+            body="You can close this tab and go back to where you were.",
+            link=_request_origin(request),
+            notify={"type": "delegated_to_kdcube.reach.changed"},
+        )
+
+    @api(
+        method="POST",
+        alias="delegated_to_kdcube_reach",
+        route="operations",
+        csrf=True,
+        **_api_visibility("delegated_to_kdcube_reach"),
+    )
+    async def delegated_to_kdcube_reach(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        request: Any = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        del fingerprint, request
+        platform_user_id = _platform_user_id(self, user_id=user_id)
+        if not platform_user_id:
+            return {"ok": False, "error": "delegated_to_kdcube_requires_authenticated_user"}
+
+        async def _client_secret_resolver(*, provider_id: str, connector_app_id: str, connector_app: Any) -> str:
+            return await _delegated_to_kdcube_client_secret(
+                self, provider_id=provider_id, connector_app_id=connector_app_id, connector_app=connector_app,
+            )
+
+        return await _delegated_to_kdcube_operations(self, platform_user_id).reach(
+            account_id=str(_payload(data, **kwargs).get("account_id") or "").strip(),
+            client_secret_resolver=_client_secret_resolver,
+            refresh_lock=_delegated_to_kdcube_refresh_lock(self),
+        )
 
     @api(
         method="POST",

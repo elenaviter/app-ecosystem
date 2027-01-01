@@ -486,6 +486,7 @@ class DelegatedToKdcubeOperations:
             return_hint=as_str(payload.get("return_hint") or payload.get("return_to")),
             source=source,
             ttl_seconds=ttl_seconds,
+            then_setup=payload.get("then_setup") is True,
         )
         params = {
             "response_type": "code",
@@ -498,6 +499,12 @@ class DelegatedToKdcubeOperations:
             params[scope_param] = " ".join(scopes)
         for key, value in adapter.authorize_extra_params().items():
             params.setdefault(key, value)
+        if payload.get("choose_account") is True:
+            params.update(adapter.choose_account_params())
+        elif account_id:
+            again = await self.store.get_account(account_id)
+            if again is not None and again.provider_id == provider_id:
+                params.update(adapter.same_account_params(again.display_name))
         LOGGER.info(
             "[delegated.oauth] start ok user=%s provider=%s connector=%s state_id=%s scope_count=%s requested_scopes=[%s] redirect_uri=%s",
             user_id,
@@ -659,6 +666,13 @@ class DelegatedToKdcubeOperations:
             ",".join(stored_account.get("claims") or []),
             user_id,
         )
+        setup_url = ""
+        if payload.get("then_setup") is True and connected.get("ok"):
+            # The account is connected by now: whatever goes wrong here only leaves the person where a sign-in ends anyway.
+            try:
+                setup_url = as_str(await adapter.setup_page(access_token=access_token))
+            except Exception as exc:  # noqa: BLE001
+                LOGGER.warning("[delegated.oauth] setup page unread provider=%s error=%s", provider_id, type(exc).__name__)
         return {
             "ok": True,
             "provider_id": provider_id,
@@ -666,7 +680,44 @@ class DelegatedToKdcubeOperations:
             "user_id": user_id,
             "account": connected.get("account"),
             "return_hint": as_str(payload.get("return_hint")),
+            "setup_url": setup_url,
         }
+
+    async def reach(
+        self,
+        *,
+        account_id: str,
+        client_secret_resolver: Callable[..., Any],
+        refresh_lock: RefreshLock | None = None,
+    ) -> dict[str, Any]:
+        """What the provider's app may open with one account of this person. Names only, never a credential."""
+
+        account = await self.store.get_account(as_str(account_id)) if as_str(account_id) else None
+        if account is None:
+            return {"ok": False, "error": "account_not_found", "message": "This account is no longer connected.", "status": 404}
+        adapter, _ = self._access_adapter(account)
+        if adapter is None or not account.claims:
+            return {"ok": False, "error": "reach_not_available", "message": "This service can't be asked for it.", "status": 409}
+        broker = DelegatedToKdcubeBroker(
+            config=self.config, store=self.store, client_secret_resolver=client_secret_resolver, refresh_lock=refresh_lock,
+        )
+        verdict = await broker.ensure_claim(
+            provider_id=account.provider_id, claim=account.claims[0],
+            connector_app_id=account.connector_app_id, account_id=account.account_id,
+        )
+        if not verdict.ok:
+            return {"ok": False, "error": verdict.error or "account_unavailable", "status": 409,
+                    "message": "Connect this account again."}
+        credential = verdict.credential.credential if verdict.credential else {}
+        try:
+            reach = await adapter.reach(access_token=as_str(credential.get("access_token")))
+        except Exception as exc:  # noqa: BLE001 - the provider's own text can name internals
+            LOGGER.warning("[delegated.ops] reach unread provider=%s error=%s", account.provider_id, type(exc).__name__)
+            return {"ok": False, "error": "provider_unreachable", "retryable": True, "status": 503,
+                    "message": f"{adapter.label or 'The service'} didn't answer. Try again."}
+        if reach is None:
+            return {"ok": False, "error": "reach_not_available", "message": "This service can't be asked for it.", "status": 409}
+        return {"ok": True, "account_id": account.account_id, "login": account.display_name, **reach}
 
     def _access_adapter(self, account: ConnectedAccount) -> tuple[Any, Any]:
         """The adapter and connector app of an account; ``(None, None)`` when the configuration has them no more."""

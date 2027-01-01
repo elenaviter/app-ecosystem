@@ -19,6 +19,8 @@ the App for install links.
 
 from __future__ import annotations
 
+import copy
+import re
 import time
 from typing import Any, Mapping
 
@@ -37,6 +39,9 @@ PAGE_SIZE = 100
 MAX_PAGES = 10
 # A person waits for the disconnect that asks for this.
 END_ACCESS_TIMEOUT_SECONDS = 5.0
+REACH_TIMEOUT_SECONDS = 10.0
+# The sign-in's own window waits for it before it goes on.
+SETUP_TIMEOUT_SECONDS = 5.0
 
 REPOSITORY_COVERED = "covered"
 REPOSITORY_MISSING = "missing"
@@ -215,6 +220,49 @@ async def repository_coverage(
         return await _run(http)
 
 
+def _settings_page(url: str) -> str:
+    return url if url.startswith(f"{GITHUB_WEB}/") else ""
+
+
+async def app_reach(access_token: str, *, app_slug: str, client: httpx.AsyncClient | None = None) -> dict[str, Any]:
+    """Each owner that installed the App, as far as this person sees it, with the repositories it may open there.
+
+    An owner whose repositories GitHub didn't tell carries ``unread``, one with more than were read ``more``: neither
+    ever looks like an owner with nothing, or with no more than these.
+    """
+
+    async def _run(http: httpx.AsyncClient) -> dict[str, Any]:
+        owners: list[dict[str, Any]] = []
+        for installation in await list_user_installations(access_token, client=http):
+            owner: dict[str, Any] = {
+                "owner": installation["owner"],
+                "settings_url": _settings_page(installation["settings_url"]),
+                "all": installation["repository_selection"] == "all",
+                "repositories": [],
+            }
+            owners.append(owner)
+            try:
+                raw = await _paged(
+                    http, f"{GITHUB_API}/user/installations/{installation['installation_id']}/repositories",
+                    access_token=access_token, field="repositories",
+                )
+            except RuntimeError:
+                owner["unread"] = True
+                continue
+            owner["repositories"] = [
+                {"name": as_str(item.get("full_name")), "private": bool(item.get("private"))}
+                for item in raw if as_str(item.get("full_name"))
+            ]
+            if len(raw) >= PAGE_SIZE * MAX_PAGES:
+                owner["more"] = True
+        return {"setup_url": install_url(app_slug), "owners": owners}
+
+    if client is not None:
+        return await _run(client)
+    async with httpx.AsyncClient(timeout=REACH_TIMEOUT_SECONDS) as http:
+        return await _run(http)
+
+
 @adapter("github.app")
 class GitHubAppAdapter(DelegatedToKdcubeAdapter):
     label = "GitHub"
@@ -222,6 +270,29 @@ class GitHubAppAdapter(DelegatedToKdcubeAdapter):
     authorize_url = f"{GITHUB_WEB}/login/oauth/authorize"
     token_url = f"{GITHUB_WEB}/login/oauth/access_token"
     access_settings_url = f"{GITHUB_WEB}/settings/apps/authorizations"
+    app_slug = ""
+
+    def bind(self, *, provider: Any = None, connector_app: Any = None) -> "GitHubAppAdapter":
+        del connector_app
+        bound = copy.copy(self)
+        bound.app_slug = app_slug_for(provider)
+        return bound
+
+    def choose_account_params(self) -> dict[str, Any]:
+        return {"prompt": "select_account"}
+
+    def same_account_params(self, account_name: str) -> dict[str, Any]:
+        return {"login": account_name} if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", account_name) else {}
+
+    async def reach(self, *, access_token: str) -> dict[str, Any]:
+        return await app_reach(access_token, app_slug=self.app_slug)
+
+    async def setup_page(self, *, access_token: str) -> str:
+        page = install_url(self.app_slug)
+        if not page:
+            return ""
+        async with httpx.AsyncClient(timeout=SETUP_TIMEOUT_SECONDS) as client:
+            return "" if await list_user_installations(access_token, client=client) else page
 
     async def end_access(self, credential: dict[str, Any], *, client_id: str, client_secret: str) -> bool:
         """End the user access token at GitHub; a refresh has already ended each older one.
@@ -312,6 +383,7 @@ __all__ = [
     "REPOSITORY_MISSING",
     "REPOSITORY_NOT_INSTALLED",
     "REPOSITORY_UNKNOWN",
+    "app_reach",
     "app_slug_for",
     "install_url",
     "list_installation_repositories",

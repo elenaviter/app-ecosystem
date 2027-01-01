@@ -100,6 +100,7 @@ All are authenticated (`PlatformAuth`) and visibility-gated by
 | `delegated_to_kdcube_catalog` | GET | operations | Catalog of providers → connector apps → user accounts, with connected/configured flags. |
 | `delegated_to_kdcube_start_oauth` | POST | operations | Begin OAuth for `provider` + `connector_app_id`; optional selected claims. Returns an authorize URL. |
 | `delegated_to_kdcube_connect_credential` | POST | operations | Store a non-OAuth credential, such as an iCloud app-specific password, as a user-scoped connected account delegated to KDCube. |
+| `delegated_to_kdcube_reach` | POST | operations | What a provider's app may open with one connected account (`account_id`), read with that person's own key: `login`, `setup_url` (the provider's page that installs the app) and `owners`, each with `settings_url`, `all` and `repositories` (`name`, `private`). `unread`: the provider told nothing about this owner; `more`: the list was cut. Only for a provider where signing in and opening are two steps (GitHub), else `reach_not_available`. |
 | `delegated_to_kdcube_disconnect` | POST | operations | Disconnect a user account (`provider`, `account_id`). |
 | `delegated_to_kdcube_resolve` | POST | operations | Resolve a delegated-to-KDCube credential for code acting on behalf of the current authenticated user. Secret values are returned only to server-side callers. |
 | `delegated_access_list` | GET | operations | List automation credentials and the configured resource/grant catalog. Named-service resources include their descriptor-backed namespace operation tree and provider-declared connected-account requirements. Each item also carries `caller_profile` and `stable_identity` for a resident agent card, `resource_acceptance` (the descriptor revision and digests each resource was accepted at), `resource_offers` (which other resources may join the card and why the rest may not), and `catalog_drift.resources` plus `catalog_drift.changed` for per-resource drift and suspended operations. With the query `invocation_policies=omit` the items carry no `invocation_policies`. |
@@ -265,7 +266,11 @@ providers such as Gmail and Slack:
 | --- | --- | --- | --- |
 | `delegated_to_kdcube_oauth_callback` | GET | public | `…/connection-hub@1-0/public/delegated_to_kdcube_oauth_callback` |
 | `remote_mcp_oauth_callback` | GET | public | `…/connection-hub@1-0/public/remote_mcp_oauth_callback` |
+| `delegated_to_kdcube_setup_return` | GET | public | No redirect URI: the **Setup URL** of a GitHub App, `…/connection-hub@1-0/public/delegated_to_kdcube_setup_return`, with **Redirect on update** on and **Request user authorization (OAuth) during installation** off. It reads nothing of its address and only tells the open pages to look again. |
 | `remote_mcp_oauth_client_metadata` | GET | public | Client metadata document used as the URL-based OAuth client id when the authorization server advertises that method. |
+
+`delegated_to_kdcube_start_oauth` takes two wishes more: `then_setup: true` lets the same window go on from the sign-in to the provider's page
+that installs its app, where the app may open nothing yet; `choose_account: true` makes the provider ask which account signs in.
 
 It accepts `code`, `state`, `error` and completes the hub-owned flow, validating
 `state` with `connections.delegated_to_kdcube.oauth_state_secret`. The

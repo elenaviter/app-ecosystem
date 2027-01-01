@@ -63,6 +63,27 @@ class DelegatedToKdcubeAdapter(ABC):
     def authorize_extra_params(self) -> dict[str, Any]:
         return {}
 
+    def choose_account_params(self) -> dict[str, Any]:
+        """What makes the provider ask which account signs in, instead of taking the one signed in there. Empty: it can't."""
+        return {}
+
+    def same_account_params(self, account_name: str) -> dict[str, Any]:
+        """What makes the provider offer this account when it is connected again. Empty: it can't."""
+        del account_name
+        return {}
+
+    async def reach(self, *, access_token: str) -> dict[str, Any] | None:
+        """What this provider's app may open with this account, for a provider where signing in and opening are two steps:
+        ``{"login", "setup_url", "owners": [{"owner", "settings_url", "all", "repositories": [{"name", "private"}]}]}``.
+        ``None``: signing in is all there is."""
+        del access_token
+        return None
+
+    async def setup_page(self, *, access_token: str) -> str:
+        """Where the person goes on right after signing in, because the app may open nothing there yet; else empty."""
+        del access_token
+        return ""
+
     def token_request_headers(self) -> dict[str, str]:
         return {"Content-Type": "application/x-www-form-urlencoded"}
 

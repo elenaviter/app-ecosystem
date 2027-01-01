@@ -134,6 +134,7 @@ async def create_oauth_state(
     return_hint: str = "",
     source: str = "connection_hub_widget",
     ttl_seconds: int = 900,
+    then_setup: bool = False,
 ) -> dict[str, Any]:
     now = int(time.time())
     payload = {
@@ -149,6 +150,7 @@ async def create_oauth_state(
         "return_hint": str(return_hint or "").strip(),
         "iat": now,
         "exp": now + int(ttl_seconds or 900),
+        **({"then_setup": True} if then_setup else {}),
     }
     if not payload["user_id"]:
         raise ValueError("OAuth state requires user_id")
