@@ -307,7 +307,7 @@ from .services.platform_servers import (
 from .services.project_account_documents import GoogleDocumentTool
 from .services.project_account_mail import MailMessageReferences, ReadMailTool, SearchMailTool
 from .services.project_account_loan import END_ACCOUNT
-from .services import each_time
+from .services import each_time, github_setup
 from .services.each_time import for_page
 from .services.file_scan import Scanner
 from .services.staged_files import StagedFiles, of_row as staged_of_row
@@ -447,6 +447,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "delegated_to_kdcube_connect_credential",
     "mailbox_connect",
     "delegated_to_kdcube_disconnect",
+    "delegated_to_kdcube_reach",
     "delegated_to_kdcube_start_oauth",
     "email_connect_app_password",
     "email_disconnect_account",
@@ -3891,7 +3892,26 @@ async def _project_github_key(entrypoint: Any, request: Any, user: Mapping[str, 
     )
 
 
+def _github_setup(entrypoint: Any, platform_user_id: str) -> github_setup.GitHubSetup:
+    async def _client_secret_resolver(*, provider_id: str, connector_app_id: str, connector_app: Any) -> str:
+        return await _delegated_to_kdcube_client_secret(
+            entrypoint, provider_id=provider_id, connector_app_id=connector_app_id, connector_app=connector_app,
+        )
+
+    return github_setup.GitHubSetup(
+        config=delegated_to_kdcube_config(getattr(entrypoint, "bundle_props", {}) or {}),
+        store=_delegated_to_kdcube_store(entrypoint, platform_user_id),
+        client_secret_resolver=_client_secret_resolver,
+        refresh_lock=_delegated_to_kdcube_refresh_lock(entrypoint),
+    )
+
+
 DELEGATED_TO_KDCUBE_BROADCAST_CHANNEL = "kdcube-connection-hub"
+
+
+def _script_text(value: str) -> str:
+    """A text as a JavaScript string that can't end the script it stands in."""
+    return json.dumps(str(value)).replace("<", "\\u003c")
 
 
 def _delegated_to_kdcube_html_done(
@@ -3901,11 +3921,14 @@ def _delegated_to_kdcube_html_done(
     link: str = "",
     notify: Mapping[str, Any] | None = None,
     stays_open: bool = False,
+    go_on: str = "",
 ) -> HTMLResponse:
+    """The end page of a window at a provider. ``go_on``: the same window goes on to this page of the provider, which comes
+    from the settings and never from a request."""
     safe_title = html.escape(str(title or ""))
     safe_body = html.escape(str(body or ""))
     safe_link = html.escape(str(link or ""), quote=True)
-    link_html = f'<p><a href="{safe_link}">Return</a></p>' if safe_link else ""
+    link_html = f'<p><a href="{safe_link}">{"Go on" if go_on else "Return"}</a></p>' if safe_link else ""
     notify_html = ""
     if notify:
         # Same-origin push to the Connection Hub widget that opened this tab:
@@ -3914,6 +3937,9 @@ def _delegated_to_kdcube_html_done(
         # best-effort — browsers may refuse for a tab with history.
         payload = json.dumps(dict(notify))
         closing = "" if stays_open else "setTimeout(function(){try{window.close()}catch(e){}},1200);"
+        if go_on:
+            # a moment, so that the page that opened this window hears of it first
+            closing = f"setTimeout(function(){{location.replace({_script_text(go_on)})}},400);"
         notify_html = (
             "<script>"
             "try{"
@@ -6058,6 +6084,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "delegated_to_kdcube_start_oauth": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_connect_credential": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_disconnect": {"visibility": {"user_types": []}},
+                            "delegated_to_kdcube_reach": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_resolve": {"visibility": {"user_types": []}},
                             "identity_resolve": {"visibility": {"user_types": []}},
                             "authenticators_list": {"visibility": {"user_types": []}},
@@ -11694,12 +11721,17 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 len(payload.get("claims") or []) if isinstance(payload.get("claims"), list) else 0,
                 payload.get("claims_mode") or "add",
             )
-            return await _delegated_to_kdcube_operations(self, platform_user_id).start_oauth(
+            state_store = _delegated_to_kdcube_oauth_state_store(self)
+            started = await _delegated_to_kdcube_operations(self, platform_user_id).start_oauth(
                 payload,
                 user_id=platform_user_id,
                 callback_url=_delegated_to_kdcube_oauth_callback_url(self, request),
-                state_store=_delegated_to_kdcube_oauth_state_store(self),
+                state_store=github_setup.ThenSetup(state_store) if payload.get("then_setup") is True else state_store,
                 state_secret=await _account_connect_state_secret(self),
+            )
+            return await github_setup.which_account(
+                started, payload, config=delegated_to_kdcube_config(getattr(self, "bundle_props", {}) or {}),
+                store=_delegated_to_kdcube_store(self, platform_user_id),
             )
         except OneTimeStateUnavailable as exc:
             return {"ok": False, "error": exc.code, "message": exc.reason}
@@ -11796,13 +11828,18 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 candidate=str(result.get("return_hint") or ""),
             )
             left_out = [str(item) for item in result.get("left_out") or ()]
+            # what wasn't allowed is read first; then the person decides themselves
+            go_on = "" if left_out else await _github_setup(self, platform_user_id).next_page(
+                verified, str(account.get("account_id") or ""))
             return _delegated_to_kdcube_html_done(
                 title="Connected, but not everything was allowed" if left_out else "Connection complete",
                 body=(f"Connected {label}, without: {', '.join(left_out)}. To add it, start the connection once more and "
                       f"allow it at {result.get('provider_label')}." if left_out
+                      else f"Connected {label}. One more step follows here." if go_on
                       else f"Connected {label}. You can close this tab and return to KDCube."),
                 stays_open=bool(left_out),
-                link=return_link or origin,
+                link=go_on or return_link or origin,
+                go_on=go_on,
                 notify={
                     "type": "delegated_to_kdcube.account.connected",
                     "account_id": str(account.get("account_id") or ""),
@@ -11848,6 +11885,39 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 body=f"{_ACCOUNT_CONNECT_FAILED_REASON} Reason code: {ACCOUNT_CONNECT_FAILED} (incident {incident}).",
                 link=_request_origin(request),
             )
+
+    @api(method="GET", alias="delegated_to_kdcube_setup_return", route="public")
+    async def delegated_to_kdcube_setup_return(self, request: Any = None, **kwargs: Any):
+        """Where a provider sends the person back after they opened something to its app. Anybody can call this address with
+        anything, so nothing that comes with it is read, kept or logged: the page only tells the open pages to look again."""
+        del kwargs
+        return _delegated_to_kdcube_html_done(
+            title="Done",
+            body="You can close this tab and go back to where you were.",
+            link=_request_origin(request),
+            notify={"type": "delegated_to_kdcube.reach.changed"},
+        )
+
+    @api(
+        method="POST",
+        alias="delegated_to_kdcube_reach",
+        route="operations",
+        csrf=True,
+        **_api_visibility("delegated_to_kdcube_reach"),
+    )
+    async def delegated_to_kdcube_reach(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        request: Any = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        del fingerprint, request
+        platform_user_id = _platform_user_id(self, user_id=user_id)
+        if not platform_user_id:
+            return {"ok": False, "error": "delegated_to_kdcube_requires_authenticated_user"}
+        return await _github_setup(self, platform_user_id).reach(str(_payload(data, **kwargs).get("account_id") or "").strip())
 
     @api(
         method="POST",

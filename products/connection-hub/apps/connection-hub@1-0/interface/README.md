@@ -101,6 +101,7 @@ All are authenticated (`PlatformAuth`) and visibility-gated by
 | `delegated_to_kdcube_connect_credential` | POST | operations | Store a non-OAuth credential, such as an iCloud app-specific password, as a user-scoped connected account delegated to KDCube. |
 | `mailbox_connect` | POST | operations | Verify an Other mailbox over TLS before connecting it to the signed-in person. |
 | `delegated_to_kdcube_disconnect` | POST | operations | Disconnect a user account (`provider`, `account_id`). |
+| `delegated_to_kdcube_reach` | POST | operations | What a provider's app may open with one connected account (`account_id`), read with that person's own key: `login`, `setup_url` (the provider's page that installs the app) and `owners`, each with `settings_url`, `all` and `repositories` (`name`, `private`, and `read_only` where the person may not save). `unread`: the provider told nothing about this owner; `more`: the list was cut. Only for a provider where signing in and opening are two steps (GitHub), else `reach_not_available`. |
 | `delegated_to_kdcube_resolve` | POST | operations | Resolve a delegated-to-KDCube credential for code acting on behalf of the current authenticated user. Secret values are returned only to server-side callers. |
 | `delegated_access_list` | GET | operations | List automation credentials and the configured resource/grant catalog. Named-service resources include their descriptor-backed namespace operation tree and provider-declared connected-account requirements. Each item also carries `caller_profile` and `stable_identity` for a resident agent card, `resource_acceptance` (the descriptor revision and digests each resource was accepted at), `resource_offers` (which other resources may join the card and why the rest may not), and `catalog_drift.resources` plus `catalog_drift.changed` for per-resource drift and suspended operations. With the query `invocation_policies=omit` the items carry no `invocation_policies`. |
 | `delegated_access_create` | POST | operations | Mint a short-lived KDCube automation bearer bounded by exact `resource_grants`, `resource_operations`, optional `named_service_operations`, and bounded Card `properties`. Application API selections use app-scoped operation references in `resource_operations["*"]`, a selected delegated role in `resource_grants["*"]`, and the `kdcube.application_operations` policy marker. The flat top-level `operations` list is derived for compatibility. |
@@ -265,6 +266,7 @@ providers such as Gmail and Slack:
 | Alias | Method | Route | Redirect URI to register |
 | --- | --- | --- | --- |
 | `delegated_to_kdcube_oauth_callback` | GET | public | `…/connection-hub@1-0/public/delegated_to_kdcube_oauth_callback` |
+| `delegated_to_kdcube_setup_return` | GET | public | No redirect URI: the **Setup URL** of a GitHub App, `…/connection-hub@1-0/public/delegated_to_kdcube_setup_return`, with **Redirect on update** on and **Request user authorization (OAuth) during installation** off. It reads nothing of its address and only tells the open pages to look again. |
 | `remote_mcp_oauth_callback` | GET | public | `…/connection-hub@1-0/public/remote_mcp_oauth_callback` |
 | `remote_mcp_oauth_client_metadata` | GET | public | Client metadata document; its own address is the URL-based OAuth client id. Used when the authorization server advertises that method and takes no dynamic registration. |
 
@@ -275,6 +277,9 @@ nothing of the connection in it. The callback verifies the signature and
 consumes the state from the state store once; the user, provider, connector
 app, claims, account and return target come from that stored record. A state
 that is not opaque is refused; a connect left half-way is started again.
+
+`delegated_to_kdcube_start_oauth` takes two wishes more: `then_setup: true` lets the same window go on from the sign-in to the provider's page
+that installs its app, where the app may open nothing yet; `choose_account: true` makes the provider ask which account signs in.
 
 The remote-MCP callback consumes a random single-use state. Its durable
 pointer contains only a digest, owner, secret reference, and expiry. PKCE,
