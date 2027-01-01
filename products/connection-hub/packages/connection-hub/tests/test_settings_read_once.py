@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import copy
+import json
 from collections import OrderedDict
-from dataclasses import FrozenInstanceError
+from collections.abc import Mapping
+from dataclasses import FrozenInstanceError, fields, is_dataclass
 from types import MappingProxyType, SimpleNamespace
 
 import pytest
@@ -87,9 +89,57 @@ def test_settings_of_another_form_are_read_every_time(reads):
             state = SimpleNamespace(oauth_delegated_config=form)
             assert [one.resource for one in module.oauth_delegated_config(
                 SimpleNamespace(state=state)).resources] == [MAIL]
-    assert len(reads) == 4
+    assert len(reads) == 3  # the first form is the settings in a wrapper: its content can be told
 
 
-def test_nobody_can_change_the_shared_answer():
+def _asked_at(address, oauth):
+    return module.oauth_delegated_config(SimpleNamespace(state=SimpleNamespace(
+        oauth_delegated_config={**oauth, **({"issuer": address} if address else {})})))
+
+
+def test_an_address_taken_from_a_request_is_answered_and_not_kept(reads):
+    oauth = _connections(MAIL)["delegated_credentials"]["oauth"]
+    for number in range(100):
+        assert _asked_at(f"https://visitor-{number}.example.test", oauth).issuer == f"https://visitor-{number}.example.test"
+    assert not _asked_at("", oauth).issuer  # nothing of the last request is left
+    assert len(reads) == 1 and module._config_of.cache_info().currsize == 1
+
+
+def test_an_address_in_the_settings_counts_and_a_changed_one_at_once():
+    for address in ("https://hub.example.test", "https://new.example.test", "https://hub.example.test"):
+        found = module.oauth_delegated_config_from_connections(_connections(MAIL, issuer=address))
+        assert (found.issuer, [one.resource for one in found.resources]) == (address, [MAIL])
+
+
+def _inner(value, path="config"):
+    """Every mapping and list in an answer, with its place."""
+    if is_dataclass(value):
+        for one in fields(value):
+            yield from _inner(getattr(value, one.name), f"{path}.{one.name}")
+    elif isinstance(value, (Mapping, list, tuple)):
+        if not isinstance(value, tuple):
+            yield path, value
+        for name, one in value.items() if isinstance(value, Mapping) else enumerate(value):
+            yield from _inner(one, f"{path}[{name!r}]")
+
+
+def test_nobody_can_write_into_the_shared_answer_at_any_depth():
+    found = module.oauth_delegated_config_from_connections(_connections(MAIL, consent_ui={"host": {"alias": "x", "more": ["y"]}}))
+    plain = copy.deepcopy(found)
+    inner = list(_inner(found))
+    assert any("named_services" in path for path, _ in inner)
+    for path, value in inner:
+        for write in ("clear", "pop", "update", "setdefault", "append", "extend", "sort"):
+            if hasattr(value, write):
+                with pytest.raises(TypeError, match="shared by every request"):
+                    getattr(value, write)()
+        with pytest.raises(TypeError, match="shared by every request"):
+            value[0] = "written"
+        assert json.loads(json.dumps(value)) == value and type(copy.deepcopy(value)) in (dict, list), path
+    assert found == plain
+    copy.deepcopy(found.resources[0].named_services)["mine"] = 1  # a copy is the caller's own
+
+
+def test_the_shared_answer_has_no_field_to_set():
     with pytest.raises(FrozenInstanceError):
         module.oauth_delegated_config_from_connections(_connections(MAIL)).enabled = False
