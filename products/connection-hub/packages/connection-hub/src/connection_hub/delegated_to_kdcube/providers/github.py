@@ -124,24 +124,21 @@ async def list_user_installations(access_token: str, *, client: httpx.AsyncClien
         return await _run(http)
 
 
-async def list_installation_repositories(
-    access_token: str, installation_id: int | str, *, client: httpx.AsyncClient | None = None
-) -> list[str]:
-    """``owner/name`` of each repository the installation covers and this person can reach."""
+def _read_only(item: Mapping[str, Any]) -> bool:
+    """GitHub says that this person may read the repository and not save there; without its word nothing is claimed."""
 
-    async def _run(http: httpx.AsyncClient) -> list[str]:
-        raw = await _paged(
-            http,
-            f"{GITHUB_API}/user/installations/{installation_id}/repositories",
-            access_token=access_token,
-            field="repositories",
-        )
-        return [as_str(item.get("full_name")) for item in raw if as_str(item.get("full_name"))]
+    permissions = item.get("permissions")
+    return isinstance(permissions, Mapping) and permissions.get("push") is False
 
-    if client is not None:
-        return await _run(client)
-    async with httpx.AsyncClient(timeout=30.0) as http:
-        return await _run(http)
+
+async def _installation_repositories(access_token: str, installation_id: int | str, *, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    raw = await _paged(
+        client,
+        f"{GITHUB_API}/user/installations/{installation_id}/repositories",
+        access_token=access_token,
+        field="repositories",
+    )
+    return [item for item in raw if as_str(item.get("full_name"))]
 
 
 def _split_repository(repository: str) -> tuple[str, str]:
@@ -196,16 +193,15 @@ async def repository_coverage(
                 )
                 continue
             try:
-                covered = {
-                    name.lower()
-                    for name in await list_installation_repositories(
-                        access_token, installation["installation_id"], client=http
-                    )
-                }
-                states = [
-                    {"repository": repo, "state": REPOSITORY_COVERED if repo.lower() in covered else REPOSITORY_MISSING}
-                    for repo in repos
-                ]
+                raw = await _installation_repositories(access_token, installation["installation_id"], client=http)
+                covered = {as_str(item.get("full_name")).lower(): item for item in raw}
+                # Past the last page that is read, a repository that wasn't seen isn't missing: nobody knows.
+                unseen = REPOSITORY_UNKNOWN if len(raw) >= PAGE_SIZE * MAX_PAGES else REPOSITORY_MISSING
+                states = []
+                for repo in repos:
+                    item = covered.get(repo.lower())
+                    state = {"repository": repo, "state": unseen if item is None else REPOSITORY_COVERED}
+                    states.append({**state, "read_only": True} if item is not None and _read_only(item) else state)
             except RuntimeError:
                 states = [{"repository": repo, "state": REPOSITORY_UNKNOWN} for repo in repos]
             owners.append(
@@ -249,17 +245,14 @@ async def app_reach(access_token: str, *, app_slug: str, client: httpx.AsyncClie
         }
         try:
             async with asyncio.timeout_at(until), places:
-                raw = await _paged(
-                    http, f"{GITHUB_API}/user/installations/{installation['installation_id']}/repositories",
-                    access_token=access_token, field="repositories",
-                )
+                raw = await _installation_repositories(access_token, installation["installation_id"], client=http)
         except AccessRefused:
             raise
         except (RuntimeError, TimeoutError):
             return {**owner, "unread": True}
         owner["repositories"] = [
-            {"name": as_str(item.get("full_name")), "private": bool(item.get("private"))}
-            for item in raw if as_str(item.get("full_name"))
+            {"name": as_str(item.get("full_name")), "private": bool(item.get("private")), **({"read_only": True} if _read_only(item) else {})}
+            for item in raw
         ]
         return {**owner, "more": True} if len(raw) >= PAGE_SIZE * MAX_PAGES else owner
 
@@ -398,7 +391,6 @@ __all__ = [
     "app_reach",
     "app_slug_for",
     "install_url",
-    "list_installation_repositories",
     "list_user_installations",
     "repository_coverage",
 ]

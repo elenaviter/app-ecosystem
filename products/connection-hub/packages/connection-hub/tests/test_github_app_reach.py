@@ -16,7 +16,7 @@ from connection_hub.delegated_to_kdcube.models import REASON_RECONNECT_REQUIRED
 from connection_hub.delegated_to_kdcube.oauth import verify_state
 from connection_hub.delegated_to_kdcube.operations import DelegatedToKdcubeOperations
 from connection_hub.delegated_to_kdcube.providers import github as github_module
-from connection_hub.delegated_to_kdcube.providers.github import GitHubAppAdapter
+from connection_hub.delegated_to_kdcube.providers.github import GitHubAppAdapter, repository_coverage
 from connection_hub.delegated_to_kdcube.refresh_lock import LocalRefreshLock
 from connection_hub.delegated_to_kdcube.store import DelegatedToKdcubeStore
 
@@ -265,3 +265,29 @@ async def test_binding_leaves_the_shared_adapter_as_it_is():
     shared = GitHubAppAdapter()
     bound = shared.bind(provider=_config().provider("github"))
     assert (bound.app_slug, shared.app_slug) == ("example-kdcube", "")
+
+
+@pytest.mark.asyncio
+async def test_a_repository_the_person_may_only_read_says_so_in_both_answers(monkeypatch):
+    rows = [
+        {"full_name": "person/seeds", "permissions": {"pull": True, "push": True}},
+        {"full_name": "person/plan", "permissions": {"pull": True, "push": False}},
+        {"full_name": "person/old"},   # GitHub said nothing of its rights: nothing is claimed
+    ]
+    github = _GitHub([_installation(1, "person")], {1: rows})
+    ops = _ops(monkeypatch, github)
+    reach = await _reach(ops, await _connected(ops.store, _valid()))
+    assert [(row["name"], row.get("read_only")) for row in reach["owners"][0]["repositories"]] == [
+        ("person/seeds", None), ("person/plan", True), ("person/old", None)]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(github)) as client:
+        coverage = await repository_coverage("ghu_1", ["person/seeds", "Person/Plan", "person/old"], client=client)
+    assert [(row["state"], row.get("read_only")) for row in coverage["owners"][0]["repositories"]] == [
+        ("covered", None), ("covered", True), ("covered", None)]
+
+
+@pytest.mark.asyncio
+async def test_past_the_last_page_that_is_read_a_repository_is_unknown_and_never_missing():
+    many = [{"full_name": f"person/r{number}"} for number in range(1001)]
+    async with httpx.AsyncClient(transport=httpx.MockTransport(_GitHub([_installation(1, "person")], {1: many}))) as client:
+        coverage = await repository_coverage("ghu_1", ["person/r0", "person/r1000"], client=client)
+    assert [row["state"] for row in coverage["owners"][0]["repositories"]] == ["covered", "unknown"]
