@@ -21,6 +21,7 @@ from connection_hub.delegated_to_kdcube.models import (
     ProviderClaim,
 )
 from connection_hub.delegated_to_kdcube.oauth import MemoryOAuthStateStore
+from connection_hub.delegated_to_kdcube.operations import DelegatedToKdcubeOperations
 from connection_hub.delegated_to_kdcube.providers import github
 from connection_hub.delegated_to_kdcube.refresh_lock import LocalRefreshLock
 from connection_hub.delegated_to_kdcube.store import DelegatedToKdcubeStore
@@ -89,8 +90,15 @@ class SimulatedGitHub:
 
 def adapter_snapshot():
     adapters = {adapter.adapter_id: adapter for adapter in list_adapters()}
-    helpers = (github.install_url, github.list_user_installations, github.list_installation_repositories,
-               github.repository_coverage)
+    helpers = (
+        github.install_url,
+        github.list_user_installations,
+        github.list_installation_repositories,
+        github.repository_coverage,
+        type(adapters["github.app"]).authorize_extra_params,
+        DelegatedToKdcubeOperations.start_oauth,
+        DelegatedToKdcubeOperations.complete_oauth,
+    )
     return adapters, helpers
 
 
