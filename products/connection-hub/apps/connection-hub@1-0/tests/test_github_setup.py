@@ -262,6 +262,67 @@ async def test_the_sign_ins_window_never_waits_longer_than_its_time(monkeypatch)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [{}, [], {"installations": None}, {"installations": {"id": 1}}, {"installations": ["x"]}], ids=str)
+async def test_an_odd_answer_never_looks_like_nothing_installed(monkeypatch, answer):
+    ops = _ops(monkeypatch, lambda request: httpx.Response(200, json=answer))
+    account_id = await _connected(ops.store, _valid())
+    assert (await _reach(ops, account_id))["error"] == "provider_unreachable"
+    assert await _step(ops).next_page({"then_setup": True}, account_id) == "", "nobody is sent to install what may be there"
+
+
+@pytest.mark.asyncio
+async def test_an_odd_list_of_repositories_is_unread_and_an_empty_one_is_empty(monkeypatch):
+    github = _GitHub([_installation(1, "person"), _installation(2, "odd")], {1: []})
+
+    def answers(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"repositories": None}) if "/installations/2/" in request.url.path else github(request)
+
+    ops = _ops(monkeypatch, answers)
+    owners = (await _reach(ops, await _connected(ops.store, _valid())))["owners"]
+    assert [(one["owner"], one.get("unread", False)) for one in owners] == [("person", False), ("odd", True)]
+
+
+class _SlowRenewal(_Refusing):
+    """Renews a key only after the time is over."""
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/oauth/access_token":
+            await asyncio.sleep(0.6)
+        return super().__call__(request)
+
+
+@pytest.mark.asyncio
+async def test_a_slow_renewal_ends_the_wait_but_is_never_cut_off(monkeypatch):
+    monkeypatch.setattr(setup, "REACH_TIMEOUT_SECONDS", 0.2)
+    github = _SlowRenewal("ghu_0")
+    ops = _ops(monkeypatch, github)
+    account_id = await _connected(ops.store, _valid())
+    begun = time.monotonic()
+    answer = await _reach(ops, account_id)
+    assert answer["error"] == "provider_unreachable" and time.monotonic() - begun < 0.5
+    await asyncio.sleep(0.8)
+    monkeypatch.setattr(setup, "REACH_TIMEOUT_SECONDS", 5.0)
+    assert (await _reach(ops, account_id))["ok"] is True and github.renewed == 1, "the new key was kept"
+
+
+@pytest.mark.asyncio
+async def test_the_second_try_gets_no_time_of_its_own(monkeypatch):
+    monkeypatch.setattr(setup, "REACH_TIMEOUT_SECONDS", 0.5)
+    github = _Refusing("ghu_0")
+
+    async def answers(request: httpx.Request) -> httpx.Response:
+        if "/user/installations" in request.url.path:
+            await asyncio.sleep(0.35)
+        return github(request)
+
+    ops = _ops(monkeypatch, answers)
+    account_id = await _connected(ops.store, _valid())
+    begun = time.monotonic()
+    assert (await _reach(ops, account_id))["error"] == "provider_unreachable"
+    assert time.monotonic() - begun < 0.8
+
+
+@pytest.mark.asyncio
 async def test_nobody_reads_the_reach_of_somebody_elses_account(monkeypatch):
     github = _GitHub([_installation(1, "person")], {1: []})
     account_id = await _connected(_ops(monkeypatch, github).store, _valid())

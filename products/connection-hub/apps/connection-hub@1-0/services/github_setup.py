@@ -29,13 +29,15 @@ GITHUB_WEB = "https://github.com"
 API_VERSION = "2022-11-28"
 PAGE_SIZE = 100
 MAX_PAGES = 10
-# Each of these two is for the whole, not for a single request. Who wasn't read by then is told as unread.
+# Each of these two is for the whole: the key, a second try and every page. Who wasn't read by then is told as unread.
 REACH_TIMEOUT_SECONDS = 10.0
 REACH_AT_ONCE = 5
 # The sign-in's own window waits for it before it goes on.
 SETUP_TIMEOUT_SECONDS = 5.0
 
 THEN_SETUP = "then_setup"
+
+_KEYS: set[asyncio.Task[Any]] = set()
 
 
 class AccessRefused(RuntimeError):
@@ -110,7 +112,8 @@ async def _all(client: httpx.AsyncClient, path: str, *, access_token: str, field
     for page in range(1, MAX_PAGES + 1):
         data = await _page(client, path, access_token=access_token, page=page)
         batch = data.get(field) if isinstance(data, Mapping) else None
-        batch = [dict(item) for item in batch or () if isinstance(item, Mapping)]
+        if not isinstance(batch, list) or not all(isinstance(item, Mapping) for item in batch):
+            raise RuntimeError("GitHub returned a list that is none")   # never the same as an empty one
         items.extend(batch)
         if len(batch) < PAGE_SIZE:
             break
@@ -121,6 +124,10 @@ async def _installations(client: httpx.AsyncClient, access_token: str) -> list[d
     return await _all(client, "/user/installations", access_token=access_token, field="installations")
 
 
+def _in(seconds: float) -> float:
+    return asyncio.get_running_loop().time() + seconds
+
+
 def _repository(item: Mapping[str, Any]) -> dict[str, Any]:
     permissions = item.get("permissions")
     # GitHub says that this person may read it and not save there; without its word nothing is claimed
@@ -128,13 +135,13 @@ def _repository(item: Mapping[str, Any]) -> dict[str, Any]:
     return {"name": str(item["full_name"]), "private": bool(item.get("private")), **({"read_only": True} if read_only else {})}
 
 
-async def app_reach(access_token: str, *, app_slug: str, client: httpx.AsyncClient | None = None) -> dict[str, Any]:
+async def app_reach(access_token: str, *, app_slug: str, until: float | None = None, client: httpx.AsyncClient | None = None) -> dict[str, Any]:
     """Each owner that installed the App, as far as this person sees it, with the repositories it may open there.
 
     An owner whose repositories GitHub didn't tell carries ``unread``, one with more than were read ``more``: neither
     ever looks like an owner with nothing, or with no more than these.
     """
-    until = asyncio.get_running_loop().time() + REACH_TIMEOUT_SECONDS
+    until = _in(REACH_TIMEOUT_SECONDS) if until is None else until
     places = asyncio.Semaphore(REACH_AT_ONCE)
 
     async def _owner(http: httpx.AsyncClient, installation: Mapping[str, Any]) -> dict[str, Any]:
@@ -177,8 +184,16 @@ class GitHubSetup:
             config=config, store=store, client_secret_resolver=client_secret_resolver, refresh_lock=refresh_lock,
         )
 
-    async def _key(self, account: Any, *, renew: bool = False) -> tuple[str, str]:
-        """The account's key, or the reason why there is none."""
+    async def _key(self, account: Any, until: float, *, renew: bool = False) -> tuple[str, str]:
+        """The account's key, or the reason why there is none. Whoever asks waits no longer than ``until``, but a renewal that
+        has begun is never cut off: GitHub ends the old key with it, and the new one has to be kept."""
+        task = asyncio.create_task(self._ask_for_key(account, renew=renew))
+        _KEYS.add(task)
+        task.add_done_callback(lambda done: (_KEYS.discard(done), done.cancelled() or done.exception()))
+        async with asyncio.timeout_at(until):
+            return await asyncio.shield(task)
+
+    async def _ask_for_key(self, account: Any, *, renew: bool) -> tuple[str, str]:
         verdict = await self._broker.ensure_claim(
             provider_id=account.provider_id, claim=account.claims[0], force_refresh=renew,
             connector_app_id=account.connector_app_id, account_id=account.account_id,
@@ -195,13 +210,14 @@ class GitHubSetup:
         provider = _github(self._config, account.provider_id)
         if provider is None or not account.claims:
             return {"ok": False, "error": "reach_not_available", "message": "This service can't be asked for it.", "status": 409}
+        until = _in(REACH_TIMEOUT_SECONDS)
         for renew in (False, True):
             # A key GitHub refuses although its times look valid is renewed once. Is it refused then too, the person connects again.
-            key, missing = await self._key(account, renew=renew)
-            if not key:
-                return {"ok": False, "error": missing, "message": "Connect this account again.", "status": 409}
             try:
-                reached = await app_reach(key, app_slug=app_slug_for(provider))
+                key, missing = await self._key(account, until, renew=renew)
+                if not key:
+                    return {"ok": False, "error": missing, "message": "Connect this account again.", "status": 409}
+                reached = await app_reach(key, app_slug=app_slug_for(provider), until=until)
                 return {"ok": True, "account_id": account.account_id, "login": account.display_name, **reached}
             except AccessRefused:
                 continue
@@ -223,10 +239,11 @@ class GitHubSetup:
             page = install_url(app_slug_for(provider)) if provider is not None else ""
             if not page or not account.claims:
                 return ""
-            key, _ = await self._key(account)
+            until = _in(SETUP_TIMEOUT_SECONDS)
+            key, _ = await self._key(account, until)
             if not key:
                 return ""
-            async with asyncio.timeout(SETUP_TIMEOUT_SECONDS), httpx.AsyncClient(timeout=SETUP_TIMEOUT_SECONDS) as client:
+            async with asyncio.timeout_at(until), httpx.AsyncClient(timeout=SETUP_TIMEOUT_SECONDS) as client:
                 return "" if await _installations(client, key) else page
         except Exception as exc:  # noqa: BLE001
             LOGGER.warning("[connection-hub.github_setup] setup page unread error=%s", type(exc).__name__)
