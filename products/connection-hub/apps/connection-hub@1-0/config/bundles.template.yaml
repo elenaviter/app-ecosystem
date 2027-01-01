@@ -133,6 +133,8 @@ bundles:
                 visibility: *default_visibility
               delegated_to_kdcube_reach:
                 visibility: *default_visibility
+              delegated_to_kdcube_create_repository:
+                visibility: *default_visibility
               delegated_to_kdcube_resolve:
                 visibility: *default_visibility
               email_accounts_status:
