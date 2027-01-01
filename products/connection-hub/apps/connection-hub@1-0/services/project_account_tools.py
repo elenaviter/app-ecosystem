@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import replace
 from typing import Any, Protocol
 
 from connection_hub.delegated_gateway import (
@@ -19,6 +20,7 @@ from connection_hub.delegated_gateway import (
 from connection_hub.delegated_credentials.cards.model import CARD_KIND_AUTOMATION
 from connection_hub.delegated_gateway.models import canonical_digest
 
+from . import call_fields
 from .project_account_loan import call_name
 from .project_account_use import MAIL_READ, ProjectAccountDoor, ProjectAccountRefused, project_of, switched_on
 
@@ -28,6 +30,7 @@ KIND = "project_accounts"
 RESOURCE = "connection-hub:project-accounts"
 REVISION = "1"
 LIST = "list_project_accounts"
+_LIST_FIELDS = {"type": "object", "properties": {}, "additionalProperties": False}
 CALL_SECONDS = 25.0   # for one whole call
 #: A project that never allowed an account has no such right yet: for an agent that asks for the list that is "none", not a no.
 NONE_YET = "project_does_not_allow_this"
@@ -81,7 +84,7 @@ class ProjectAccountTools:
         self._tools = {tool.name: tool for tool in tools}
         described = [(LIST, "List the project's accounts",
                       "The accounts this project may use: the name for a call (account), the service, the address and "
-                      "what they may be used for.", {"type": "object", "properties": {}, "additionalProperties": False}),
+                      "what they may be used for.", _LIST_FIELDS),
                      *((tool.name, tool.title, tool.description, dict(tool.schema)) for tool in tools)]
         self._listed = tuple(
             ProviderTool(operation=name, title=title, description=text, input_schema=schema,
@@ -121,6 +124,8 @@ class ProjectAccountTools:
         try:
             async with asyncio.timeout(self._seconds):
                 return ProviderCallResult.from_value({"ok": True, **await self._call(who, operation, dict(arguments))})
+        except call_fields.FieldsWrong as exc:
+            return replace(_refused(exc.reason, message=exc.said), own_refusal=exc.details)
         except ProjectAccountRefused as exc:
             return _refused(exc.reason, retryable=exc.retryable,
                             **({"paused_until": exc.paused_until} if exc.paused_until else {}))
@@ -134,15 +139,15 @@ class ProjectAccountTools:
 
     async def _call(self, who: Mapping[str, str], operation: str, arguments: dict[str, Any]) -> dict[str, Any]:
         if operation == LIST:
-            if arguments:
-                raise ToolRefused("project_account_call_invalid")
+            call_fields.check(_LIST_FIELDS, arguments, strict=True)
             return {"accounts": await self._accounts(who, self._tools.values(), listing=True)}
         tool = self._tools[operation]
+        # A call without an account isn't wrong: below it hears which accounts there are.
+        call_fields.check({**tool.schema, "required": [name for name in tool.schema.get("required") or () if name != "account"]},
+                          arguments, strict=True)
         account = arguments.pop("account", "")
-        known = set(tool.schema["properties"]) - {"account"}
         needed = set(tool.schema.get("required") or ())
-        if (not isinstance(account, str) or not (needed - {"account"}) <= set(arguments) <= known
-                or any(not isinstance(value, str) for value in arguments.values())):
+        if any(not isinstance(value, str) for value in (account, *arguments.values())):   # a tool may leave a kind open; none takes more than text
             raise ToolRefused("project_account_call_invalid")
         if not account or ("account" in needed and not account.strip()):
             choices = await self._accounts(who, (tool,))

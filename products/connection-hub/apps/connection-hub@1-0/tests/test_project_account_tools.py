@@ -399,6 +399,23 @@ def test_only_a_document_can_be_named(world, arguments):
     assert not world.asked
 
 
+@pytest.mark.parametrize("operation, arguments, name, wrong", [
+    ("list_project_accounts", {"colour": "green"}, "colour", "unknown"),
+    ("read_google_document", {"document": DOCUMENT, "colour": "green"}, "colour", "unknown"),
+    ("read_google_document", {}, "document", "missing"), ("read_google_document", {"document": 7}, "document", "kind"),
+    ("read_google_document", {"document": DOCUMENT, "account": 7}, "account", "kind")])
+def test_a_call_whose_fields_dont_fit_hears_which_field(world, operation, arguments, name, wrong):
+    async def test():
+        binding, names = await world.named()
+        return (await binding.gateway.call_tool(binding.caller, tool_name=names[operation], arguments=arguments, invocation_id="one")).result
+    answer = asyncio.run(test())
+    assert answer.is_error and answer.structured_content["reason"] == "project_server_fields_wrong"
+    assert f'"{name}" ' in answer.structured_content["message"] and "green" not in answer.structured_content["message"]
+    assert answer.own_refusal.to_public_dict() == {
+        "reason": "project_server_fields_wrong", "fields": [{"name": name, "wrong": wrong}], "more": 0}
+    assert world.asked == [] and world.rows == []
+
+
 def test_an_address_as_people_copy_it(world):
     for path in (f"document/d/{DOCUMENT}/edit?tab=t.0#heading=h.1", f"document/u/0/d/{DOCUMENT}", f"document/d/{DOCUMENT}"):
         assert world.reads(document=f"https://docs.google.com/{path}")["document_id"] == DOCUMENT
