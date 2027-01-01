@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W661 Card lock, option R: the KDCube per-key Redis cluster lock, per Card, then the observed file lock.
+"""The KDCube per-key Redis cluster lock, per Card, then the observed file lock.
 
-Operator decision (10 Oct, verbatim): "R now, with P (the Postgres version check)". Design: Ops 21:33Z/21:35Z with
-Spark's R-1..R-5. KDCube precedent: app/ai-app/docs/service/synch-mechanisms/critical-section-README.md, "Git Bundle
+It works together with the Postgres version check. KDCube precedent: app/ai-app/docs/service/synch-mechanisms/critical-section-README.md, "Git Bundle
 Materialization": the Redis lock (owner identity in the VALUE, a constant key segment) THEN the observed file lock,
 because "the file lock is still needed even when Redis is enabled"; "Redis lock timeout fails closed".
 data-bus-README.md, "Ordering And Concurrency": a short-lived Redis lock per object, extended safely, which "still
@@ -24,7 +23,7 @@ require[s] storage-level idempotency and optimistic concurrency checks" (P, the 
 - R-4: renewal is an owner-checked Lua PEXPIRE in a task bound to the operation; a failure marks the operation lost.
   The write guard (``assert_card_lock_owned``) checks "not lost" and GET == owner value for every key it holds before
   each Card file write. Release is the helper's owner-checked delete in ``finally``; a failed release is left to the TTL.
-- R-5: wait 30 s < PB lock_timeout 40 s < statement 45 s < idle-in-transaction 60 s < TTL 120 s (renewed every 20 s).
+- R-5: wait 30 s < the project host lock_timeout 40 s < statement 45 s < idle-in-transaction 60 s < TTL 120 s (renewed every 20 s).
 
 Residual (stated, not closed here): a stall longer than the TTL between the owner check and a write lets one stale
 write land; P, the storage-level version check, closes it.
@@ -61,10 +60,10 @@ _KINDS = {
     "delegated-card-issuer-update": "issuer-update-txn",
     "delegated-account-fence": "account",
     "card-collection": "collection",
-    # W704: one OAuth issuance request (plan -> begin -> record -> bind, and its cleanup). The id is the sha256
+    # One OAuth issuance request (plan -> begin -> record -> bind, and its cleanup). The id is the sha256
     # of the decision request id; the key never holds a Card id and grows with nothing (TTL, owner-checked delete).
     "oauth-issuance-request": "oauth-request",
-    "card-version-txn": "card-version-txn",  # W661 P: a txn that names no member Card (service._txn_section)
+    "card-version-txn": "card-version-txn",  # A txn that names no member Card (service._txn_section)
     # One conversation's slice of one Agent Card: <subject_hash>:<access_id>:<conversation_key>.
     "conversation-slice": "slice",
 }
@@ -166,7 +165,7 @@ def redis_card_mutation_lock(redis: Any, *, observed_lock: Callable[..., Any], m
     if renew_seconds is not None and not 0 < float(renew_seconds) < float(ttl_seconds) / 2:
         raise ValueError("card_lock_renewal_must_be_under_half_the_ttl")
     # R-3: the eviction policy is verified once per LOCK INSTANCE (one per client), before its first Card lock.
-    # Never a module-level cache keyed by id(client): a new client can reuse a collected client's id (Mint F1).
+    # Never a module-level cache keyed by id(client): a new client can reuse a collected client's id.
     policy = {"verified": False}
 
     @asynccontextmanager

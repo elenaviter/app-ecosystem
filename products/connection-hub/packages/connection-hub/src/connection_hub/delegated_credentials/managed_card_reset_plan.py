@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W661: a person's per-service Reset to Control as a STAGE update (``reset_to_control``).
+"""A person's per-service Reset to Control as a STAGE update (``reset_to_control``).
 
-The Hub knows Cards and PB knows roles (EMain, 18:07Z). PB authorizes the Reset
+The Hub knows Cards and the project host knows roles. The project host authorizes the Reset
 by role and sends only what the person saw: the My Card, its base version, the
 service and the display digest. The Hub reads My and its effective Control,
 recomputes the display with the same pure function the Hub showed

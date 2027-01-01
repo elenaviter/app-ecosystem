@@ -74,7 +74,7 @@ export function controlCardGetRequest({
     };
   }
   if (projectRef) {
-    // W260: a project's Control Card, through its project; another admin of
+    // A project's Control Card, through its project; another admin of
     // the project is not its creator, so `control_card_get` would not find it.
     return {
       operation: 'project_control_card_get',
@@ -136,8 +136,8 @@ export interface LinkedControlOpenTarget {
   holderSubject?: string;
 }
 
-/** W424: where the "Open Control Card" button on a composed Card reads the
- *  linked Control Card from (claude-main's approved contract, 2026-09-30).
+/** Where the "Open Control Card" button on a composed Card reads the
+ *  linked Control Card from.
  *  The binding's control_id is the trusted key.
  *
  *  - A person's My Card (`source` "project-person") whose binding the project
@@ -149,7 +149,7 @@ export interface LinkedControlOpenTarget {
  *    the project Control Card: `issuer_ref` a work:project ref, `issuer_kind`
  *    "application" as the board creates it, or "project") is read through the
  *    project (`project_control_card_get`), so an admin who did not create that
- *    Control Card can open it too (W920).
+ *    Control Card can open it too.
  *  - Any other binding keeps `control_card_get`.
  *
  *  The displayed label or UUID never selects the Card. */
@@ -166,7 +166,7 @@ export function linkedControlOpenTarget(
     const targetSubject = clean(item.grantor_subject);
     return projectScoped && targetSubject ? { controlId, projectRef, targetSubject } : null;
   }
-  // W920: any other Card bound under a project's Control Card (an agent's
+  // Any other Card bound under a project's Control Card (an agent's
   // Card) reads it through that project (`project_control_card_get`); only its
   // creator would find it through `control_card_get`. The board creates a
   // project's Control Card with issuer_kind "application" (person Controls are

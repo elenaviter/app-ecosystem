@@ -323,7 +323,7 @@ It carries one switch, `external_mcp_family`, `on` or `off`.
 
 **Where it applies.** Only on a chain Connection Hub positively recognises as
 a project chain: an agent Card bound directly to its project's Control Card
-P (a Problem Board project, `work:project:<id>`), or a person's My Card under
+P (a project identified by the host-issued reference), or a person's My Card under
 their project Control C under that P. On every other chain nothing below
 applies and connectors fold like any other resource.
 
@@ -346,7 +346,7 @@ applies and connectors fold like any other resource.
 Control transaction, covered by its digest, revision and fence like any other
 Control edit. A direct write is refused
 `external_mcp_family_requires_project_transaction`; an invalid value is
-refused `control_card_external_mcp_family_invalid`. A new Problem Board
+refused `control_card_external_mcp_family_invalid`. A new
 project starts with the switch on.
 
 **Who changes the connectors.** Only the Card's owner adds a connector or
@@ -354,6 +354,16 @@ changes one (its grants, tools, accepted descriptor or invocation policy).
 Anyone else who may edit the Card, such as a project admin editing an agent
 Card, may leave each connector exactly as it is or remove it entirely; any
 other change is refused `card_custom_mcp_owner_only`.
+
+**The same for connected accounts.** Only the Card's owner adds an account to its
+`account_scope`, or a right on one. Anyone else who may edit the Card may take
+an account or a right away; any other change is refused
+`card_account_owner_only`. An account without named rights means every right,
+and `*` means every account, so either in place of a narrower entry is an
+addition. An account's own entry counts before `*`, so removing one that holds
+less than `*` is an addition too. A project's Control never adds an account:
+one in `or` mode adds its accounts only to Cards of its own owner, and a
+project's Control belongs to the project.
 
 **The project family.** The deployment's ceiling for the switch lives in the
 Connection Hub descriptor, in the same field shape as

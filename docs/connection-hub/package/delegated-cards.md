@@ -995,7 +995,7 @@ included, gets the grouped view by declaring it, not by building one.
 
 ```yaml
 resources:
-  - resource: problem_board
+  - resource: project_app
     operation_groups:
       review: {label: Review, order: 10}
       work: {label: Work, order: 20}
@@ -1491,7 +1491,7 @@ named-service and managed-MCP authority represented by that selection.
 User-connected MCP resources and account scope remain unchanged. New
 conversations start from the reset selection; existing conversations retain
 their saved positive choices and remain intersected with the live Control Card
-at every governed operation. Project Board worker Agent Cards do not offer the
+at every governed operation. A project app's worker Agent Cards do not offer the
 action: their linked Control Card is a ceiling, while their owner grant is the
 starting selection. A descriptor-managed hosted Agent Card has a stable
 identity, so Connection Hub refuses direct revocation; the reset action
@@ -1748,12 +1748,12 @@ The declaration lives beside the resource's operation catalog:
 authorization_profiles:
   worker:
     scope: work:profile:worker
-    label: Project Board worker
+    label: Project worker
     kind: agent
     operations: [worker.publish, worker.heartbeat]
   coordinator:
     scope: work:profile:coordinator
-    label: Project Board coordinator
+    label: Project coordinator
     kind: agent
     operations: ["*"]
 ```
@@ -2067,7 +2067,7 @@ badged `client door`, and shows the rest as served through it.
 
 The entry door is part of a connector Card's identity (owner, client, kind,
 `entry_resource`), not an editable grant, so every save carries it unchanged:
-a rename or a changed selection in the editor keeps it (W35). A refresh family
+a rename or a changed selection in the editor keeps it. A refresh family
 issued by the original exchange records only `resources` and takes its
 resource from the Card, so a Card without its door could never refresh again.
 A write therefore never removes the door. When the revision a write replaces
@@ -2083,7 +2083,7 @@ refused.
 
 ### Re-apply a profile in place: `delegated_access_apply_profile`
 
-The Card lever (Project Board W313, operator ruling of 2026-09-24): one action
+The Card lever: one action
 gives an agent's Card the coordinator operation set, and one returns it to the
 default worker set. Before it, a raise revoked the Card and consented a new
 one, which changed the access id and with it the agent's principal.
@@ -2106,7 +2106,7 @@ POST delegated_access_apply_profile
   before a raise. A resource that does not declare the profile keeps its
   selection. When no Card resource declares it, the call is refused with
   `delegated_access_profile_not_declared` and `available_profiles`.
-- **Scope (W420):** with `resources`, only the Card resources whose key or
+- **Scope:** with `resources`, only the Card resources whose key or
   governing selector is listed take the profile. Every other resource keeps
   its selection, even one that declares a profile of the same name, so one
   service's worker refresh never resets another service's permissions. A
@@ -2114,7 +2114,7 @@ POST delegated_access_apply_profile
   `delegated_access_profile_resource_not_on_card` (the scope named). An
   empty list is refused with `delegated_access_profile_resource_scope_empty`.
   Without `resources`, every declaring resource takes the profile, as before.
-  Project Board's worker and coordinator levers always send their own
+  The project app's worker and coordinator levers always send their own
   resource. `project_agent_card_apply_profile` takes the same field.
 - **How it saves:** through `delegated_access_update`, so the precondition,
   catalog pruning and every refusal of an ordinary edit apply. The Card keeps
@@ -2207,7 +2207,7 @@ carry.
 - **Per Control.** The policy is a Control's own and is never inherited
   through composition. In a chain, each link applies its own, so a link
   without it still intersects: the application that manages a chain sets it
-  on every Control it composes. Problem Board sets it on a project's Control
+  on every Control it composes. The project app sets it on a project's Control
   P, a person's project Control C and an invitation's Control.
 - **Who sets it.** Only the Control's own transaction writes it: the managing
   application's Card transaction, on a Control it creates (in the creation's
@@ -2410,7 +2410,7 @@ nothing is kept between requests.
 
 The standard resolver-backed port asks an application-owned membership
 operation for typed evidence for the actor and target. The Connection Hub
-descriptor names who it asks, by name, in its `authorities` block (W374):
+descriptor names who it asks, by name, in its `authorities` block:
 `membership` (roles in a scope, plus the `administrative_roles` that may
 administer per-person Control Cards), `agent_card`, `control_card`, and
 `credential_release` (which carries the `peer_proof_secret_ref`, because no
@@ -2421,13 +2421,13 @@ person session travels with it). Each is an in-platform app operation,
 ```yaml
 authorities:
   membership:
-    bundle_id: problem-board@1-0
+    bundle_id: project-app@1-0
     operation: project_membership_resolve
     administrative_roles: [owner, admin]
-  agent_card: {bundle_id: problem-board@1-0, operation: project_agent_card_authorize}
-  control_card: {bundle_id: problem-board@1-0, operation: project_control_card_authorize}
+  agent_card: {bundle_id: project-app@1-0, operation: project_agent_card_authorize}
+  control_card: {bundle_id: project-app@1-0, operation: project_control_card_authorize}
   credential_release:
-    bundle_id: problem-board@1-0
+    bundle_id: project-app@1-0
     operation: project_agent_github_authorize
     peer_proof_secret_ref: project_membership.peer_proof_secret
 ```
@@ -2443,7 +2443,7 @@ the descriptor names no membership authority, authorization returns
 `project_membership_resolver_missing`; platform roles remain outside this
 project-membership decision.
 
-**Scope fields, one transition (W374 slice b).** Every unsigned authority call
+**Scope fields during the descriptor transition.** Every unsigned authority call
 (`membership`, `agent_card`, `control_card`) names its scope twice, as `scope_ref`
 and as `project_ref`, with one value. `scope_ref` is the generic name; `project_ref`
 is what older hosts read. Connection Hub never parses the value: only the host
@@ -2466,13 +2466,13 @@ name, kind, field, or role list is refused as `authority_name_unknown`,
 refused as `authority_target_incomplete`; no default operation name is ever
 applied to a named authority.
 
-**Deprecated: `project_membership.provider`.** Descriptors written before
-W374 name the same host in one legacy block:
+**Deprecated: `project_membership.provider`.** Older descriptors
+name the same host in one legacy block:
 
 ```yaml
 project_membership:
   provider:
-    bundle_id: problem-board@1-0
+    bundle_id: project-app@1-0
     operation: project_membership_resolve
     agent_card_operation: project_agent_card_authorize
     control_card_operation: project_control_card_authorize
@@ -2541,7 +2541,7 @@ current invitation binding under the signed-in session:
 ```yaml
 project_invitation_binding:
   provider:
-    bundle_id: problem-board@1-0
+    bundle_id: project-app@1-0
     operation: project_invitation_binding_resolve
 ```
 
@@ -2660,7 +2660,7 @@ Connection Hub owns creation, immutable revisions, the current pointer,
 catalog drift, editing, update, revoke, linking, and live composition. The
 application that requested the Card supplies issuer coordinates and may store
 only its Card reference plus observed status facts. Application-specific
-policy belongs in the Card's bounded `properties`; for example, Project Board
+policy belongs in the Card's bounded `properties`; for example, a project app
 uses `properties.coordination.version_control.{model,reason}`.
 
 The exact Card editor uses the ordinary resource, operation, named-service,

@@ -338,6 +338,32 @@ async def test_the_person_themself_approves_a_start_without_a_kept_yes(hub):
     assert await hub.collect(code) == {ROW: ["item.read", "item.report"]}
 
 
+@pytest.mark.asyncio
+async def test_the_owners_no_to_the_replaced_agent_is_kept_before_the_approval(hub, monkeypatch):
+    """Which accounts a no closes has its own tests; here: for which Card it is kept, and that no Card comes without it."""
+    kept, away = [], []
+
+    class Switch:
+        async def said_no(self, *, owner):
+            return owner == PERSON
+
+        async def keep_no(self, **word):
+            if away:
+                raise RuntimeError("the store is away")
+            kept.append(word)
+
+    monkeypatch.setattr(module, "_project_account_switch", lambda _app: Switch())
+    await hub.yes()
+    code = await hub.device()
+    away.append(True)
+    assert _error(await hub.approve(code, replaces_access_id="card-gone")) == ("agent_launch_approval_unavailable", 503)
+    assert await hub.collect(code) in WAITS and kept == []
+    away.clear()
+    assert (await hub.approve(code, replaces_access_id="card-gone"))["ok"] is True
+    assert kept == [{"owner": PERSON, "earlier": None, "client_id": hub.waiting[code]["client_id"]}]
+    assert await hub.collect(code) == {ROW: ["item.read", "item.report"]}
+
+
 @pytest.mark.parametrize("terms", [{}, {"profile": "lead", "match": ENTRY["match"]}])
 def test_what_a_kept_yes_was_given_for(terms):
     name, match = approval.kept_terms({"resource": DESK, **terms})

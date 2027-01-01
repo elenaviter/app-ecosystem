@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""One construction of the caller layer's stores and services (W322).
+"""One construction of the caller layer's stores and services.
 
-Problem Board's ``pb`` and the ``connection-hub`` command line both start from
+Every command line, ``connection-hub`` included, starts from
 ``build_caller_services``; the command line adds its own client, host and
 management services on top.
 """

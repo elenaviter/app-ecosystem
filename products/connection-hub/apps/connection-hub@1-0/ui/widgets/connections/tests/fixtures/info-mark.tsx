@@ -1,4 +1,4 @@
-// W360: info marks where the Card screen puts them, at the left and right
+// Info marks where the Card screen puts them, at the left and right
 // edges and near the bottom, with the widget's own styles.
 import { createRoot } from 'react-dom/client'
 

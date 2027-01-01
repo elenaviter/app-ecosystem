@@ -110,8 +110,8 @@ test('focused consent labels persisted, proposed, and required selections', () =
   assert.equal(pendingSelectionStatus(false, false, false), null)
 })
 
-test('a held operation whose Once is used up asks again (W929)', () => {
-  // Operator, 2026-10-23: "Used once, approve again" instead of "Already granted".
+test('a held operation whose Once is used up asks again', () => {
+  // The rule: "Used once, approve again" instead of "Already granted".
   assert.equal(pendingSelectionStatus(true, true, true, true), 'Used once, approve again')
   assert.equal(pendingSelectionStatus(true, true, true, false), 'Already granted')
   assert.equal(pendingSelectionStatus(false, true, true, true), 'Pending - not granted yet',
@@ -280,7 +280,7 @@ const secretSelector = {
 }
 const concreteSecret = 'urn:kdcube:management:secret:demo-tenant:demo-project:bundle:connection-hub@1-0:connections.signing_key'
 
-test('a consent for one concrete secret resolves through the catalog secret selector (W929)', () => {
+test('a consent for one concrete secret resolves through the catalog secret selector', () => {
   const capability = resolvePendingOuterCapability(
     { resource: concreteSecret, outerOperation: 'kdcube.management.secret.value.write' },
     [resource, secretSelector],

@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass, field
 from dataclasses import replace as replace_fields
 from datetime import datetime, timedelta, timezone
-from typing import Any, Awaitable, Callable, Iterable, Mapping, Sequence
+from typing import Any, Awaitable, Callable, Collection, Iterable, Mapping, Sequence
 
 from connection_hub.concurrency import bounded_gather
 from connection_hub.phase_timing import current_phase_timer
@@ -89,6 +89,10 @@ from connection_hub.delegated_credentials.oauth.store import (
     GrantStoreUnavailable,
 )
 from connection_hub.delegated_credentials.named_service_policy import (
+    is_loan_client,
+    named_service_denial,
+    refused_in_a_project,
+    under_project,
     NamedServiceOperationsLackGrants,
     as_string_list,
     boundary_permits_operation,
@@ -204,6 +208,7 @@ from connection_hub.delegated_credentials.project_invitation_access import (
 from connection_hub.delegated_credentials.project_invitation_binding import (
     ProjectInvitationBindingResolver,
 )
+from connection_hub.delegated_credentials.catalog.server_tools import row_with_server_tools, server_rights
 from connection_hub.delegated_credentials.catalog.shared_reads import shared_catalog_read
 from connection_hub.delegated_credentials.project_person_access import (
     ProjectPersonControlLifecycle,
@@ -291,16 +296,20 @@ AUTOMATION_ACCESS_SCHEMA = "connection_hub.automation_access.v1"
 AUTOMATION_CLIENT_PREFIX = "automation"
 AUTOMATION_ACCESS_DEFAULT_TTL_SECONDS = ACCESS_TOKEN_TTL_SECONDS
 ALL_RESOURCES_RESOURCE = "*"
-# The deployment door's catalog row: a Card entered through it reaches exact secrets (W929).
+# The deployment door's catalog row: a Card entered through it reaches exact secrets.
 KDCUBE_DEPLOYMENT_DOOR_RESOURCE = "urn:kdcube:management:deployment:*:*"
 DELEGATED_SESSION_MAX_TTL_SECONDS = 7 * 24 * 3600
-# W918 H1: an owner's authority proof covers one Save's transaction window, never longer.
+# An owner's authority proof covers one Save's transaction window, never longer.
 GRANTOR_PROOF_TTL_SECONDS = 300
 
 AuthorityFactory = Callable[..., Any]
 NamedServiceDiscoveryFactory = Callable[..., Any]
 RelayFactory = Callable[[], Any]
 ResourceOverlayProvider = Callable[[str], Awaitable[Iterable[Any]]]
+
+# What the server behind a catalog row says about its tools now, as in ``tools/list``. ``None``: it can't be asked.
+ServerToolsProvider = Callable[[str], Awaitable[Iterable[Any] | None]]
+SERVER_TOOLS_SECONDS = 5.0  # for one server; a silent one leaves its row without tools, and nothing about it is accepted
 
 # Live delivery: registry mutations (an OAuth consent lands a grant, a manual
 # token is created, anything is revoked) are pushed to the user's OPEN
@@ -312,9 +321,9 @@ DELEGATED_ACCESS_CHANGED_EVENT = "connection_hub.delegated_access.changed"
 RESIDENT_MIGRATION_CONFLICT = "resident_profile_migration_conflict"
 
 _LOGGER = __import__("logging").getLogger("connection_hub.delegated_access")
-# W661 scope B (Infra r10 HOLD): planning rounds per begin when another planner's stored plan consumed the attempt.
+# Planning rounds per begin when another planner's stored plan consumed the attempt.
 _PLAN_ROUNDS = 3
-# W704: the cleanup only TRIES a request's section; a busy request is skipped for the next run.
+# The cleanup only TRIES a request's section; a busy request is skipped for the next run.
 _CLEANUP_SECTION_WAIT_SECONDS = 0.2
 
 
@@ -521,9 +530,9 @@ def admin_only_closed(resource: Any, delegable: Iterable[str], *, platform_admin
 
 
 def role_closed(resource: Any, delegable: Iterable[str]) -> bool:
-    """Whether a catalog row is closed to this person by their role (W379).
+    """Whether a catalog row is closed to this person by their role.
 
-    The operator's rule (2026-09-28 ~20:20Z): "it must show all the
+    The rule: "it must show all the
     resources that are allowed to be shown according to the role of logged
     in user". The descriptor's grants on the row decide, and nothing else: a
     row is offered to a person who may delegate at least one of its grants.
@@ -535,6 +544,18 @@ def role_closed(resource: Any, delegable: Iterable[str]) -> bool:
         return False
     held = {str(grant) for grant in delegable}
     return not any(grant in held for grant in grants)
+
+
+def _silent_server(selected: Mapping[str, Iterable[str]], pairs: Iterable[tuple[str, Any]],
+                   denied: Iterable[str]) -> dict[str, Any] | None:
+    """The answer when every refused right belongs to a server that says its rights itself and doesn't answer now: nobody
+    knows whether it can be given, so nothing is decided and the same request may pass in a moment."""
+    refused = set(denied)
+    silent = {name for name, row in pairs if row.tools_from_server and row.delegable_roles and refused.intersection(selected.get(name) or ())}
+    if not silent or refused - {right for name in silent for right in selected[name]}:
+        return None
+    return {"ok": False, "error": "delegated_access_server_unavailable", "status": 503, "retryable": True,
+            "resources": sorted(silent), "message": "This service doesn't answer right now. Nothing was saved. Try again in a moment."}
 
 
 def _grants_delegable(grants: Iterable[str], delegable: set[str]) -> bool:
@@ -646,7 +667,7 @@ def _grantor_authority(
 
 
 def _carried_application_roles(existing: Any) -> set[str]:
-    """The platform roles the stored Card's application-operations policy already holds (W768)."""
+    """The platform roles the stored Card's application-operations policy already holds."""
     try:
         policy = application_operation_role_policy(
             dict(existing.properties or {}),
@@ -666,7 +687,7 @@ def _application_part_unchanged(
     resource_grants: Mapping[str, Any],
     resource_operations: Mapping[str, Any],
 ) -> bool:
-    """True when a save keeps the stored Card's application policy and selects no new application operation (W768)."""
+    """True when a save keeps the stored Card's application policy and selects no new application operation."""
     try:
         before = application_operation_role_policy(
             dict(existing.properties or {}),
@@ -737,7 +758,7 @@ def _application_policy_refusal(
 
 ACCESS_SOURCE_MANUAL = "manual"
 ACCESS_SOURCE_OAUTH = "oauth"
-# The Card lever (W313 step 2) records who applied which profile on the
+# The Card lever records who applied which profile on the
 # revision it wrote, like the project-person control audit.
 AUTHORIZATION_PROFILE_AUDIT_PROVENANCE = "authorization_profile_audit"
 AUTHORIZATION_PROFILE_AUDIT_SCHEMA = "connection_hub.authorization_profile.audit.v1"
@@ -810,7 +831,7 @@ def _held_binding_refusal(
 ) -> dict[str, Any] | None:
     """A project's Control Card on another person's Card stays until the project removes it.
 
-    W260 (review on app-ecosystem#192): a binding that records a holder other
+    A binding that records a holder other
     than the Card's own grantor was attached through the project, with the
     project host deciding. Only the project path detaches or replaces it; the
     Card's owner cannot drop the project's narrowing on the plain path.
@@ -831,7 +852,7 @@ def _held_binding_refusal(
 
 
 def _profile_selection(profile: str, *, config: Any) -> dict[str, Any] | None:
-    """The selection first consent proposes for ``profile`` (W377).
+    """The selection first consent proposes for ``profile``.
 
     Every catalog resource that declares the profile contributes, as
     ``apply_authorization_profile`` computes it for one Card resource. None
@@ -887,19 +908,19 @@ def _control_card_started_from(record: "AutomationAccessRecord") -> dict[str, An
 
 
 def _control_card_unstarted(record: "AutomationAccessRecord") -> bool:
-    """Created with no start and never given a selection since (W377)."""
+    """Created with no start and never given a selection since."""
 
     return not _control_card_started_from(record) and not any(
         (record.resource_grants or {}).values()
     )
 
-# W562 F3: the issuer kind a project's Control Card is stored with (``ProjectControlCard`` reads a
+# The issuer kind a project's Control Card is stored with (``ProjectControlCard`` reads a
 # missing kind as this one too). Its writes go through the project, never the creator's own path.
 PROJECT_CONTROL_ISSUER_KIND = "project"
 
 
 def _project_path_required() -> dict[str, Any]:
-    # The managed P's refusal code (W578): the Hub screen shows its message instead of reloading.
+    # The managed P's refusal code: the Hub screen shows its message instead of reloading.
     return {
         "ok": False,
         "error": "card_transactions_direct_write_refused",
@@ -1552,7 +1573,7 @@ class AutomationAccessRecord:
 
 
 def _authority_snapshot(name: str, value: Any) -> Any:
-    """W603: one authority field in comparable form; a missing or malformed value is never equal to any."""
+    """One authority field in comparable form; a missing or malformed value is never equal to any."""
     if name == "operations":
         if not isinstance(value, (list, tuple)) or any(type(item) is not str or not item for item in value):
             return _MALFORMED
@@ -1573,9 +1594,9 @@ def _authority_snapshot(name: str, value: Any) -> Any:
 _MALFORMED = object()
 
 
-# P0 (10 Oct 2026): the bundle-load legacy binding repair's switch. Only
+# The bundle-load legacy binding repair's switch. Only
 # legacy_binding_repair.repair_legacy_project_bindings sets it, for its own run; no operation, request
-# or descriptor can. While it is set, W578 makes exactly two exceptions, each for the binding a NEW
+# or descriptor can. While it is set, the direct-write refusal makes exactly two exceptions, each for the binding a NEW
 # Card gets at creation and nothing else (see _legacy_unbound_c_to_its_root_p and
 # _refuse_bound_direct_write).
 LEGACY_BINDING_REPAIR: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -1583,7 +1604,7 @@ LEGACY_BINDING_REPAIR: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 
 def _legacy_unbound_c_to_its_root_p(record: Any, control: Any) -> bool:
-    """W578 exception 1: attach an UNBOUND person Control C to its own project's root Control P."""
+    """Attach an UNBOUND person Control C to its own project's root Control P."""
     if not LEGACY_BINDING_REPAIR.get() or record.control_card is not None or control.control_card is not None:
         return False
     if _clean(record.issuer_kind) != "project" or _clean(control.issuer_kind) != "application":
@@ -1951,6 +1972,26 @@ def _descriptor_withdrew(control: AutomationAccessRecord, claims: Mapping[str, S
                for resource in claims)
 
 
+def _labels(cards: Sequence[CardAuthority]) -> list[str]:
+    """The names the person gave their own Cards: what a page shows, never an id."""
+    return sorted({str(card.label or "") for card in cards} - {""})
+
+
+def _uses_mark(cards: Sequence[CardAuthority], links: Collection[str] = ()) -> str:
+    """One mark for exactly these Cards and links. Another one that holds the account, or one that no longer does, makes another
+    mark. A link's own Card doesn't: it is made at a call and lapses, and the link stands for it."""
+    own = (card.access_id for card in cards if card.client_id not in links)
+    return hashlib.sha256("\n".join(sorted({*own, *links})).encode("utf-8")).hexdigest()
+
+
+def _uses_of(cards: Sequence[CardAuthority], links: Collection[str] = ()) -> dict[str, Any]:
+    """For the page: the names, how many Cards there are (one may have no name, two the same), and the mark of this list.
+    A link counts in the mark only: the page names its project."""
+    own = [card for card in cards if card.client_id not in links]
+    return {"used_by": _labels(own), "connections": len(own), "uses": _uses_mark(cards, links)}
+
+
+
 def _outside_control(
     caller: AutomationAccessRecord,
     effective: AutomationAccessRecord,
@@ -1991,7 +2032,7 @@ def _outside_control(
         return {}
     edited = dict(control.provenance or {}).get(AGENT_DESCRIPTOR_CARD_EDIT_PROVENANCE_KEY) is True
     # A connector the app's descriptor no longer declares a family for was withdrawn
-    # by the app, even on a Control an administrator once saved (W240).
+    # by the app, even on a Control an administrator once saved.
     by_administrator = edited and not _descriptor_withdrew(control, claims)
     return {
         "by": "administrator" if by_administrator else "descriptor",
@@ -2022,6 +2063,7 @@ class AutomationAccessService:
         named_service_discovery_factory: NamedServiceDiscoveryFactory | None = None,
         relay_factory: RelayFactory | None = None,
         resource_overlay_provider: ResourceOverlayProvider | None = None,
+        server_tools_provider: ServerToolsProvider | None = None,
         invocation_policy_service: Any | None = None,
         project_authorization_port: ProjectAuthorizationPort | None = None,
         project_invitation_binding_resolver: (
@@ -2037,11 +2079,11 @@ class AutomationAccessService:
         self._tenant = _clean(tenant)
         self._project = _clean(project)
         self._config = config
-        # W918: this deployment's immutable External MCP family policy (None closes the gate).
+        # This deployment's immutable External MCP family policy (None closes the gate).
         self._project_resource_families = project_resource_families
-        # W918 H1: signs the owner's own authority proof; empty leaves the proof dormant (none issued).
+        # Signs the owner's own authority proof; empty leaves the proof dormant (none issued).
         self._grantor_authority_secret = str(grantor_authority_secret or "")
-        # W941: also issue the saver's proof for a managed Control's Save (``control_saver_proof``). Off by
+        # Also issue the saver's proof for a managed Control's Save (``control_saver_proof``). Off by
         # default: a managing application that predates it refuses a Control Save that carries a proof.
         self._control_saver_proof_enabled = control_saver_proof is True
         selected_backend = _clean(authority_backend).lower()
@@ -2061,6 +2103,7 @@ class AutomationAccessService:
         self._named_service_discovery_factory = named_service_discovery_factory
         self._relay_factory = relay_factory
         self._resource_overlay_provider = resource_overlay_provider
+        self._server_tools_provider = server_tools_provider
         # Required by the operations that stamp a card. Read-only and
         # credential-lifecycle operations do not need it.
         self._catalog_resolver = catalog_resolver
@@ -2277,14 +2320,14 @@ class AutomationAccessService:
             )
         except CallerWriteRefused as exc:
             if exc.reason == "card_transactions_direct_write_refused":
-                # W578: while Card transactions are on, a bound Control's
+                # While Card transactions are on, a bound Control's
                 # migration is not persisted outside its owner's transaction
                 # (the fail-closed boundary could narrow it); it is used in
                 # memory, at the CURRENT revision, as below.
                 return record_from_card(dataclasses.replace(migrated, card_revision=current.card_revision))
             if exc.reason != "caller_writer_not_enlisted" or actor_subject:
                 raise
-            # W580/B: a governed Control read on a path with no authenticated
+            # A governed Control read on a path with no authenticated
             # actor is not migrated durably here. The migrated snapshot (the
             # historical or fail-closed boundary) is used in memory for this
             # read; the next actor-bearing write persists it under the gate.
@@ -2465,11 +2508,11 @@ class AutomationAccessService:
             },
             "composition_mode": control.composition_mode,
             "properties": copy.deepcopy(dict(control.properties or {})),
-            # W918: "on" or "off" when the project's External MCP switch decides
+            # "on" or "off" when the project's External MCP switch decides
             # the caller's own connectors on this chain; absent otherwise. The
             # editor follows it instead of comparing connectors with the Control.
             # On a hosted agent's descriptor chain the descriptor's own
-            # user_external_mcp family decides them the same way (W240).
+            # user_external_mcp family decides them the same way.
             **({"external_mcp_family": family}
                if (family := hierarchy.external_mcp_family or descriptor_external_mcp_switch(
                    card_authority_from_record(record), hierarchy.control_card or hierarchy.effective_control_card)) else {}),
@@ -2504,13 +2547,9 @@ class AutomationAccessService:
         which stay listed for renewal until revoked. Guards and pickers keep
         reading the active list."""
         authorities = await self._cards().list_current(
-            subject_hash=_subject_key(grantor_subject)
+            subject_hash=_subject_key(grantor_subject), credentialless=False
         )
-        return [
-            record_from_card(authority)
-            for authority in authorities
-            if not authority_is_credentialless(authority)
-        ]
+        return [record_from_card(authority) for authority in authorities]
 
     async def _list_all_owner_records(
         self,
@@ -2781,7 +2820,7 @@ class AutomationAccessService:
         self, authority: CardAuthority, *, expected_revision: int, caller_write: CallerWrite | None,
         candidate: Mapping[str, Any] | None = None, include_expired: bool = False,
     ) -> tuple[Callable[[], Awaitable[None]] | None, Any]:
-        """W580/B: the bound-Card gate for a writer that did not bring its own.
+        """The bound-Card gate for a writer that did not bring its own.
 
         The binding is the stored Card's (or, for a create, the one the
         candidate takes). A Card bound to a registered kind is never written
@@ -2813,7 +2852,7 @@ class AutomationAccessService:
         )
 
     async def card_credential_limits(self, access_id: str, *, grantor_subject: str) -> tuple[int | None, int] | None:
-        """W585: the live Card's credential limits for the SDK token routes (Infra, 17:35).
+        """The live Card's credential limits for the SDK token routes.
 
         ``(expires_at or None, card_revision)`` of the ACTIVE Card the trusted
         server-side ``registry_access_id`` names, under its grantor; ``None``
@@ -2836,7 +2875,7 @@ class AutomationAccessService:
 
     def bind_card_coordinator(self, coordinator: Any, *, intents: Any, decisions: Any,
                               intent_ttl_seconds: int = 60) -> None:
-        """W502 ONE protocol: Card edits run through the generic coordinator (W581).
+        """Card edits run through the generic coordinator.
 
         The composition binds the Coordinator with the Hub's HubCardParticipant
         (built on the SDK DelegatedCardService and its per-Card flock), the
@@ -2845,7 +2884,7 @@ class AutomationAccessService:
         self._card_coordinator = (coordinator, intents, decisions, max(1, int(intent_ttl_seconds)))
 
     def _managed_direct_write_refused(self) -> dict[str, Any] | None:
-        """W578: with Card transactions enabled, a managed project Card write never takes a direct path.
+        """With Card transactions enabled, a managed project Card write never takes a direct path.
 
         A project's P, a person's C and their My Card, their bindings and an
         invitation's redemption change together with the project host's own
@@ -2865,13 +2904,13 @@ class AutomationAccessService:
         }
 
     def bind_card_credential_handles(self, handles: Any) -> None:
-        """W606: the Card handle store whose rows a coordinated edit moves (composition only)."""
+        """The Card handle store whose rows a coordinated edit moves (composition only)."""
         self._card_credential_handles = handles
 
     async def _handle_binding_effects(
         self, pairs: Sequence[tuple[CardAuthority | None, CardAuthority]],
     ) -> list[dict[str, Any]]:
-        """W606: one ``handle_binding`` per edited credential-bearing Card, decided from its own handle row.
+        """One ``handle_binding`` per edited credential-bearing Card, decided from its own handle row.
 
         A Card edit never changes the credential a remote party holds (the
         token is a pointer to the live Card); only the serving row's Card
@@ -2903,7 +2942,7 @@ class AutomationAccessService:
         return effects
 
     def bind_managed_card_edit(self, forwarders: Mapping[str, Any]) -> None:
-        """W638: per plan scope prefix, the project host that coordinates a managed Card edit.
+        """Per plan scope prefix, the project host that coordinates a managed Card edit.
 
         Bound with the Card transactions (bundle props, never a request). A
         managed write the direct writers refuse is forwarded to that host's
@@ -2924,7 +2963,7 @@ class AutomationAccessService:
         self, user: Mapping[str, Any], result: dict[str, Any], *, project_ref: str, target_subject: str,
         request_id: str,
     ) -> dict[str, Any]:
-        """W661 save #2 (operator, 10 Oct: bookkeeping never makes the next edit stale). After a managed
+        """After a managed
         person-Control save, committed or refused, the answer carries the Card as it is NOW (the same read the
         person-Control get route makes, under the caller's own authority), so the editor reloads it: its next
         save echoes the current revision and properties. A failed read leaves the answer as it was."""
@@ -2945,7 +2984,7 @@ class AutomationAccessService:
         label: Any = None, composition_mode: Any = None, accepted_operations: Any = None,
         invocation_modes: Any = None,
     ) -> tuple[AutomationAccessRecord, dict[str, Any], bool, dict[str, Any]]:
-        """Fresh pins -> concrete selection -> own diff. No prepare, marker or PB call."""
+        """Fresh pins -> concrete selection -> own diff. No prepare, marker or the project host call."""
         from .whole_card_save import (
             WholeCardSaveRefused, check_card_pin, check_catalog_pin, normalize_selection,
             same_selection, added_invocation_modes, checked_properties, held_mode_changes,
@@ -2983,7 +3022,7 @@ class AutomationAccessService:
             modes=invocation_modes, policy_bearing=kind in {"person_my", "agent_card", "caller_card"},
             held_modes=True)
         if held_mode_changes(record, modes):
-            # W872 (Mint's review): an entry equal to the stored policy changes nothing and is dropped. One local
+            # An entry equal to the stored policy changes nothing and is dropped. One local
             # read of this Card's policies, only when a held mode was sent; no Connection Hub round trip.
             policies = getattr(self, "_invocation_policies", None)
             if policies is None:
@@ -2995,7 +3034,7 @@ class AutomationAccessService:
                 for policy in stored
                 if policy.authority.surface == SURFACE_OUTER
                 and not policy.authority.provider_id and not policy.authority.account_id})
-        # W872: a mode the person switched on a held operation is a change of its own.
+        # A mode the person switched on a held operation is a change of its own.
         unchanged = (same_selection(record, selected, label=label, composition_mode=composition_mode)
                      and not held_mode_changes(record, modes))
         if unchanged and accepted_operations:
@@ -3016,9 +3055,9 @@ class AutomationAccessService:
         expected_catalog_version: str | None = None, label: str | None = None,
         _screen_save: bool = False,
     ) -> dict[str, Any] | None:
-        """The managed person-Control edit, made by the project's own transaction (W723: with its acceptance).
+        """The managed person-Control edit, made by the project's own transaction.
 
-        W735: a rename travels as its own exact, signed field, compared with the durable current Card.
+        A rename travels as its own exact, signed field, compared with the durable current Card.
         """
         from .managed_card_edit_forward import ManagedCardEditError, managed_card_edit_body
         forwarder = self._managed_card_edit_forwarder(project_ref)
@@ -3055,7 +3094,7 @@ class AutomationAccessService:
             # The editor sends the Card's properties back with every Save.
             # They are not part of this edit: only an unchanged copy may travel.
             # Compared with the durable current revision, the one the editor
-            # read, never the serving projection (live 10 Oct 22:49Z: a
+            # read, never the serving projection (a
             # projection behind the committed revision refused a fresh Save).
             from .managed_card_edit_forward import managed_card_location
             try:
@@ -3094,19 +3133,19 @@ class AutomationAccessService:
     async def _forward_person_removal(
         self, user: Mapping[str, Any], *, project_ref: str, target_subject: str,
     ) -> dict[str, Any] | None:
-        """W728: an admin's revocation of a live person's project Control, made as the project's removal.
+        """An admin's revocation of a live person's project Control, made as the project's removal.
 
-        The host (Problem Board) removes the person in ONE decision: membership ended, the person's Control
+        The host (the project host) removes the person in ONE decision: membership ended, the person's Control
         and My Card revoked. It decides the admin rule and the target from its own committed rows. The fence
         is the person's current Control revision as the Hub reads it now. The request id is derived from the
         actor, project, person and that revision, so retrying the same removal replays the host's one
         decision. None when no forwarder serves the project or the person has no current Control: the
-        caller then keeps W578's refusal.
+        caller then keeps the direct-write refusal.
 
-        A lost-answer retry (Infra's W728 review, 2026-10-11) reads the Control AFTER the host's removal
+        A lost-answer retry reads the Control AFTER the host's removal
         revoked it, one revision on (N -> N+1). The removal at the revision read is sent first, exactly as
         before (for a member whose Control was revoked some other way too; the host's answer stands, and today
-        it refuses that case, W743). Only when the host
+        it refuses that case). Only when the host
         refuses that as ``removal_target_invalid`` and the Control is revoked does the Hub send the first
         request again (revision N, its request id), and the host replays it only if its own removal audit row
         holds that request id for this actor; otherwise its refusal stands. A revoked Control alone is never
@@ -3150,9 +3189,9 @@ class AutomationAccessService:
         self, user: Mapping[str, Any], *, record: AutomationAccessRecord, project_ref: str, request_id: str,
         changes: Mapping[str, Any], kind: str = "agent_card",
     ) -> dict[str, Any] | None:
-        """W638: a project agent Card's (or a pending invitation Control's) Save, made by the project's transaction.
+        """A project agent Card's (or a pending invitation Control's) Save, made by the project's transaction.
 
-        W742: on the project's Control (P) the access rule (``composition_mode``) travels too, as an exact,
+        On the project's Control (P) the access rule (``composition_mode``) travels too, as an exact,
         signed field of the project's edit, only when it changes. A Save that changes nothing answers ok
         (``unchanged``) without a write: an AND sent to an AND P is not an error.
         """
@@ -3177,8 +3216,8 @@ class AutomationAccessService:
                     invocation_modes=changes.get("invocation_modes"))
             except ManagedCardEditError as exc:
                 return exc.to_dict()
-            # W918: a switch-only P Save changes no selection field; it is still a real edit.
-            # W937: either project switch (External MCP or A2A agents).
+            # A switch-only P Save changes no selection field; it is still a real edit.
+            # Either project switch (External MCP or A2A agents).
             switch_changes = kind == "project_control" and any(
                 changes.get(switch) is not None
                 and changes.get(switch) != dict(record.properties or {}).get(switch)
@@ -3190,8 +3229,8 @@ class AutomationAccessService:
         stored_mode = record.composition_mode
         if kind == "project_control" and (changes.get("composition_mode") is not None
                                           or any(changes.get(switch) is not None for switch in SWITCH_PROPERTIES)):
-            # W742: the rule is compared with P's durable current revision, never the serving projection (live
-            # 10 Oct 22:49Z: a projection behind the committed revision), so a repeated rule is a no-op.
+            # The rule is compared with P's durable current revision, never the serving projection (a
+            # projection behind the committed revision), so a repeated rule is a no-op.
             current = await self._load_record_any_state(record.access_id, grantor_subject=record.grantor_subject)
             if current is not None:
                 record = current[0]
@@ -3209,7 +3248,7 @@ class AutomationAccessService:
                     composition_mode = value
                     continue
             if field == "label" and value is not None and value != stored:
-                label = value  # W735: a rename travels as its own exact, signed field
+                label = value  # A rename travels as its own exact, signed field
                 continue
             if value is not None and (dict(value) if isinstance(value, Mapping) else value) != stored:
                 return {"ok": False, "error": "managed_card_edit_fields_unsupported", "status": 409,
@@ -3223,8 +3262,8 @@ class AutomationAccessService:
                      if changes.get(field) is not None}
         if whole_selection is not None:
             selection = whole_selection
-        # W918: the project's External MCP switch, compared with P's durable revision like the access rule.
-        # W937: the A2A switch the same way, each on its own.
+        # The project's External MCP switch, compared with P's durable revision like the access rule.
+        # The A2A switch the same way, each on its own.
         for switch in SWITCH_PROPERTIES:
             requested_family = changes.get(switch)
             if requested_family is None:
@@ -3250,8 +3289,8 @@ class AutomationAccessService:
                 composition_mode=composition_mode, label=label, invocation_modes=whole_modes,
                 external_mcp_family=switch_values.get("external_mcp_family"),
                 a2a_family=switch_values.get(A2A_FAMILY_PROPERTY))
-            # W918 H1: the proof covers exactly the edit this body carries, its catalog pin included.
-            # W941: a project Control edit's proof covers its whole edit (access rule and switches too).
+            # The proof covers exactly the edit this body carries, its catalog pin included.
+            # A project Control edit's proof covers its whole edit (access rule and switches too).
             from .grantor_authority_proof import AGENT_CARD, PROJECT_CONTROL, edit_of
             proof = self._owner_authority_proof(user, record=record, kind=kind, revision=revision,
                 request_id=request_id, edit=edit_of(body, target_kind=(
@@ -3268,11 +3307,11 @@ class AutomationAccessService:
 
     def _owner_authority_proof(self, user: Mapping[str, Any], *, record: AutomationAccessRecord, kind: str,
                                revision: int, request_id: str, edit: Mapping[str, Any]) -> str | None:
-        """W918 H1: a proof of the saving person's own authority for their own Save, else None.
+        """A proof of the saving person's own authority for their own Save, else None.
 
         Issued only from that person's authenticated session and only when the deployment configured the
         signing secret; it lives for one bounded transaction window. An agent Card's proof is its owner's
-        (the session's subject is the Card's grantor). W941: a project Control's proof is the saver's own,
+        (the session's subject is the Card's grantor). A project Control's proof is the saver's own,
         whoever stores the Control; it attests their own roles and grants nothing (the managing
         application still decides whether they may save it).
         """
@@ -3288,7 +3327,7 @@ class AutomationAccessService:
             target_kind = AGENT_CARD
         elif kind == "project_control" and getattr(self, "_control_saver_proof_enabled", False):
             # Off until the managing application accepts a project Control proof: an older board refuses a
-            # project Control Save that carries one (W941 C1, both directions).
+            # project Control Save that carries one.
             target_kind = PROJECT_CONTROL
         else:
             return None
@@ -3304,7 +3343,7 @@ class AutomationAccessService:
         self, user: Mapping[str, Any], *, record: AutomationAccessRecord, request_id: str | None,
         changes: Mapping[str, Any],
     ) -> dict[str, Any] | None:
-        """W638: a managed project Control's (P) Save, made by the project's own transaction.
+        """A managed project Control's (P) Save, made by the project's own transaction.
 
         None when ``record`` is not a managed P or no forwarder is configured:
         the caller then keeps its direct-write refusal. A Save without a route
@@ -3321,7 +3360,7 @@ class AutomationAccessService:
             identity = [_subject_from_user(user), record.access_id, changes.get("expected_card_revision"), selection]
             for switch in SWITCH_PROPERTIES:
                 if changes.get(switch) is not None:
-                    # W918/W937: two different switch values are two Saves; every other Save keeps its old id.
+                    # Two different switch values are two Saves; every other Save keeps its old id.
                     identity.append({switch: changes[switch]})
             digest = hashlib.sha256(json.dumps(
                 identity, sort_keys=True, separators=(",", ":"), default=str).encode("utf-8")).hexdigest()
@@ -3333,24 +3372,24 @@ class AutomationAccessService:
         self, user: Mapping[str, Any], *, record: AutomationAccessRecord, request_id: str | None,
         authorize_agent_card: Callable[[str, str], Awaitable[Any]] | None, changes: Mapping[str, Any],
     ) -> dict[str, Any] | None:
-        """W727: the owner's Save of their own project-linked agent Card, made by that project's transaction.
+        """The owner's Save of their own project-linked agent Card, made by that project's transaction.
 
-        Live 14 Oct 10:35:47Z: the Cards screen sends the owner's Save of their agent Card as an ordinary
-        update (projectAgentCardUpdateTarget is null for via "owner"). It forwarded only a managed P (W638) and
-        the caller's own My Card (W724), so a bound agent Card fell through to the direct write and W578
-        refused it (card_transactions_direct_write_refused). As the focused grant already does
+        The Cards screen sends the owner's Save of their agent Card as an ordinary
+        update (projectAgentCardUpdateTarget is null for via "owner"). It forwarded only a managed P and
+        the caller's own My Card, so a bound agent Card fell through to the direct write and
+        was refused (card_transactions_direct_write_refused). As the focused grant already does
         (_forward_managed_grant), the project bound in the Card's own control_card decides through
         ``authorize_agent_card``, and the Save goes as one managed agent_card edit. None when Card transactions
         are off, the Card is not a bound agent Card, or no project policy is given: the caller keeps its path
-        (and W578 its refusal).
+        (and its refusal).
         """
         if self._managed_direct_write_refused() is None or record.control_card is None:
             return None
         if self._managed_project_control_refused(record) is not None:
-            return None  # the project's own Control (P) has its own forward (W638)
+            return None  # the project's own Control (P) has its own forward
         from .managed_card_edit_forward import managed_my_card_owner
         if managed_my_card_owner(card_authority_from_record(record)) is not None:
-            return None  # a My Card (W724)
+            return None  # a My Card
         if record.control_card.issuer_kind == AGENT_DESCRIPTOR_ISSUER_KIND:
             # Its stored descriptor Control is validated and reserved by the
             # Hub-local Save below. It is not a project authorization target.
@@ -3395,12 +3434,12 @@ class AutomationAccessService:
         invocation_modes: Mapping[str, Any] | None = None,
         _screen_save: bool = False,
     ) -> dict[str, Any] | None:
-        """W724: a person's Save of their OWN project My Card, made by the project's own transaction.
+        """A person's Save of their OWN project My Card, made by the project's own transaction.
 
-        Live 11 Oct (W705): with Card transactions enabled, W578 refuses every direct authority change of a
+        With Card transactions enabled, every direct authority change is refused for a
         bound My Card, and no project route existed, so a person could not change their own My Card at all.
         None when this is not a managed My Card, Card transactions are off, or no forwarder serves its
-        project: the caller then takes its ordinary path (and W578 still refuses a direct authority change).
+        project: the caller then takes its ordinary path (and a direct authority change is still refused).
         """
         if self._managed_direct_write_refused() is None:
             return None
@@ -3429,7 +3468,7 @@ class AutomationAccessService:
         unchanged = (("properties", dict(record.properties or {}), properties),
                      ("composition_mode", record.composition_mode or "and",
                       None if composition_mode is None else (composition_mode or "and")))
-        # W735: a rename travels as its own exact, signed field; only a changed name does.
+        # A rename travels as its own exact, signed field; only a changed name does.
         label = label if label is not None and label != record.label else None
         if any(value is not None and (dict(value) if isinstance(value, Mapping) else value) != stored
                for _, stored, value in unchanged):
@@ -3487,10 +3526,9 @@ class AutomationAccessService:
                     "error": "managed_card_edit_" + outcome["state"], "status": 409})}
 
     async def _managed_grant_base(self, record: AutomationAccessRecord) -> AutomationAccessRecord:
-        """W727: the managed Card a grant merges into is its durable current revision.
+        """The managed Card a grant merges into is its durable current revision.
 
-        The serving projection ``_load_record`` reads can be behind a project transaction's commit (live 10 Oct
-        22:49Z), so a grant right after a Save would merge into the Card as it was before that Save. Only a
+        The serving projection ``_load_record`` reads can be behind a project transaction's commit, so a grant right after a Save would merge into the Card as it was before that Save. Only a
         managed target (the caller's own My Card, a bound agent Card) with Card transactions on is re-read;
         every other Card keeps the record its caller loaded.
         """
@@ -3509,13 +3547,13 @@ class AutomationAccessService:
         expected_card_revision: int | None, request_id: str | None, label: str | None,
         authorize_agent_card: Callable[[str, str], Awaitable[Any]] | None = None,
     ) -> dict[str, Any] | None:
-        """W727: a focused grant (the Cards screen's "add permission") on a managed Card, by the project's transaction.
+        """A focused grant (the Cards screen's "add permission") on a managed Card, by the project's transaction.
 
-        Live W705, 11 Oct 13:46:33Z: after a committed My Card Save, the screen's grant for the newly ticked
+        After a committed My Card Save, the screen's grant for the newly ticked
         operation was refused card_transactions_direct_write_refused. The grant's merged result (``candidate``,
         the Card's full current selection plus the addition) is forwarded as one managed edit: the caller's own
-        My Card (W724), or a bound project agent Card the project host authorizes for this actor (W638). None when
-        Card transactions are off or ``record`` is neither: the caller's direct path, and W578, stay as they were.
+        My Card, or a bound project agent Card the project host authorizes for this actor. None when
+        Card transactions are off or ``record`` is neither: the caller's direct path, and its refusal, stay as they were.
         A committed answer carries the Card as it is now, so the next grant fences on the advanced revision.
         """
         if self._managed_direct_write_refused() is None:
@@ -3557,7 +3595,7 @@ class AutomationAccessService:
         if agent:
             project_ref = _clean(record.control_card.issuer_ref)
             if authorize_agent_card is None:
-                return None  # no project policy to ask: W578 refuses the direct write
+                return None  # no project policy to ask: the direct write is refused
             if self._managed_card_edit_forwarder(project_ref) is None:
                 return None  # known non-project applications keep their existing writer rules
             decision = await authorize_agent_card(record.access_id, project_ref)
@@ -3585,7 +3623,7 @@ class AutomationAccessService:
         return forwarded
 
     def bind_managed_control_scopes(self, prefixes: Iterable[str]) -> None:
-        """W578: the scopes in which a configured coordinator plans a project's Control Card (P).
+        """The scopes in which a configured coordinator plans a project's Control Card (P).
 
         Each card-transaction caller's trusted ``plan_scope_prefix`` (bundle
         props, never a request). A P of a scope inside one is created, changed,
@@ -3598,7 +3636,7 @@ class AutomationAccessService:
 
     def _managed_project_control(self, *, access_id: str, issuer_kind: str, issuer_ref: str,
                                  grantor_subject: str) -> bool:
-        """W578: is this exact Card a managed project's P while Card transactions are enabled?
+        """Is this exact Card a managed project's P while Card transactions are enabled?
 
         The same identity the lifecycle planner requires of P: an application
         Control whose id is derived from its issuer ref and holder, in a scope
@@ -3619,7 +3657,7 @@ class AutomationAccessService:
         return _clean(access_id) == expected
 
     def _managed_project_control_refused(self, record: Any) -> dict[str, Any] | None:
-        """W578: refuse a direct write to a stored managed P (its own fields or its parent link)."""
+        """Refuse a direct write to a stored managed P (its own fields or its parent link)."""
 
         if (record is None or _clean(getattr(record, "issuer_kind", "")) != "application"
                 or not _record_is_credentialless(record)):
@@ -3630,7 +3668,7 @@ class AutomationAccessService:
         return self._managed_direct_write_refused()
 
     def _managed_project_binding_refused(self, record: Any) -> dict[str, Any] | None:
-        """W578: refuse a direct change of a stored link to a managed P (detach, or attach replacing it)."""
+        """Refuse a direct change of a stored link to a managed P (detach, or attach replacing it)."""
 
         binding = getattr(record, "control_card", None)
         if binding is None:
@@ -3641,7 +3679,7 @@ class AutomationAccessService:
             return None
         return self._managed_direct_write_refused()
 
-    # W578: the fields of a Control-bound Card whose change can lower (or move) its
+    # The fields of a Control-bound Card whose change can lower (or move) its
     # authority. While Card transactions are on a direct write may change none of
     # them; ``expires_at`` may only move forward. Display and bookkeeping fields
     # (label, manage_url, client_metadata, provenance, revision, issuance
@@ -3657,7 +3695,7 @@ class AutomationAccessService:
 
     async def _refuse_bound_direct_write(self, record: AutomationAccessRecord, authority: CardAuthority, *,
                                          expected_revision: int) -> None:
-        """W578: with Card transactions on, a Control-bound Card changes only through its owner's transaction.
+        """With Card transactions on, a Control-bound Card changes only through its owner's transaction.
 
         A person's My Card or a project-bound agent Card carries authority its
         Control's owner relies on (under an AND composition a project needs the
@@ -3688,7 +3726,7 @@ class AutomationAccessService:
         if (LEGACY_BINDING_REPAIR.get() and changed & self._BOUND_AUTHORITY_FIELDS == {"control_card"}
                 and int(after.get("expires_at") or 0) >= int(before.get("expires_at") or 0)
                 and card_handles_unchanged(handles, record)):
-            # W578 exception 2 (P0 legacy repair): only the binding moves, to the value a new Card gets.
+            # Only the binding moves, to the value a new Card gets.
             return
         if (changed & self._BOUND_AUTHORITY_FIELDS
                 or int(after.get("expires_at") or 0) < int(before.get("expires_at") or 0)
@@ -3707,7 +3745,7 @@ class AutomationAccessService:
         Routable now: an existing Card whose credential handles do not change
         (update, extend, prune, reset, a fold's Card write). Writes that change
         handles, revokes and creation still take the direct path until their
-        handle changes are recorded effects (W582); nothing binds the
+        handle changes are recorded effects; nothing binds the
         coordinator in production yet.
         """
         bound = getattr(self, "_card_coordinator", None)
@@ -3727,11 +3765,11 @@ class AutomationAccessService:
         action = caller_write.action if caller_write is not None else "update"
         actor = (caller_write.actor_subject if caller_write is not None else "") or record.grantor_subject
         actor_kind = "caller" if caller_write is not None and caller_write.actor_subject else "grantor"
-        # W606: the edited Card's handle row moves with the edit, inside the same decision.
+        # The edited Card's handle row moves with the edit, inside the same decision.
         effects = [*effects, *await self._handle_binding_effects([(current, authority)])]
         payload = card_intent_payload_digest(original=current, candidate=authority, effects=effects)
         request_id = (caller_write.request_id if caller_write is not None else "") or secrets.token_urlsafe(18)
-        # W581 v2 (46a29992): one global intent; the Hub's input is its projection,
+        # One global intent; the Hub's input is its projection,
         # whose candidate_digest commits to base, candidate and every effect.
         draft = IntentDraft(
             replay_scope=f"{PARTICIPANT}:{subject_hash}:{actor}", request_id=request_id,
@@ -3768,7 +3806,7 @@ class AutomationAccessService:
         except DecisionRefused as exc:
             # A refused COMMIT (an approval that expired, say) must not leave
             # the Card prepared: record the ABORT if nothing is decided yet,
-            # then finish whatever the store holds (W581 S2).
+            # then finish whatever the store holds.
             try:
                 await coordinator.decide(transaction_id, "aborted")
             except DecisionRefused:
@@ -3948,13 +3986,13 @@ class AutomationAccessService:
         authority = card_authority_from_record(record)
         await self._refuse_bound_direct_write(record, authority, expected_revision=expected_revision)
         if self._managed_project_control_refused(record) is not None:
-            # W578 (claude-main, #648): every direct writer, today's and any later
+            # Every direct writer, today's and any later
             # one, meets this; a managed P is written only through its project's
             # transaction (the participant stages it, never through this path).
             raise CallerWriteRefused("card_transactions_direct_write_refused")
         caller_request = None
         if before_commit is None:
-            # pre_gate: a writer with side effects decided BEFORE them (W580 F5);
+            # pre_gate: a writer with side effects decided BEFORE them;
             # the same decision is revalidated inside the commit here.
             before_commit, caller_request = pre_gate if pre_gate is not None else await self._enlisted_gate(
                 authority, expected_revision=expected_revision, caller_write=caller_write)
@@ -4029,7 +4067,7 @@ class AutomationAccessService:
         subject_hash = _subject_key(record.grantor_subject)
         caller_request = None
         if before_commit is None and getattr(self, "_caller_writers", None) is not None:
-            # Ops B3 (12:14): a revoke can remove the last usable admin, so a
+            # A revoke can remove the last usable admin, so a
             # governed Card is never revoked by an unnamed writer either.
             before_commit, caller_request = await self._enlisted_gate(
                 authority, expected_revision=authority.card_revision, caller_write=caller_write,
@@ -4069,7 +4107,7 @@ class AutomationAccessService:
         if revoked_record is None:
             await self._cards().forget(authority, subject_hash=subject_hash)
             return
-        # W489: a record has no lifecycle state, and the authority rebuilt
+        # A record has no lifecycle state, and the authority rebuilt
         # from it reads active. The revision handed over is the revoked one,
         # so restore that state; the Card service still refuses any other
         # difference from the current revision.
@@ -4272,7 +4310,7 @@ class AutomationAccessService:
         return before_commit, request
 
     def bind_caller_writers(self, registry: Any) -> None:
-        """W578: the hosting composition registers the caller-writer policies once."""
+        """The hosting composition registers the caller-writer policies once."""
         self._caller_writers = registry
 
     def _caller_actor_subject(self, user: Mapping[str, Any]) -> str:
@@ -4285,7 +4323,7 @@ class AutomationAccessService:
         self, user: Mapping[str, Any], *, access_id: str, resource: str,
         expected_card_revision: int, request_id: str = "", context_ref: str = "",
     ) -> dict[str, Any]:
-        """W578: explicit per-service Reset to Control, decided like any bound owner write.
+        """Explicit per-service Reset to Control, decided like any bound owner write.
 
         One service's selection becomes the current Control's selection for
         that service, resolved through the authoritative Control (never a
@@ -4302,9 +4340,9 @@ class AutomationAccessService:
                     "expected": int(expected_card_revision), "actual": int(existing.card_revision)}
         if existing.control_card is None:
             return {"ok": False, "status": 409, "error": "caller_writer_reset_requires_control"}
-        # TODO(W577): take effective_control_card from the hierarchy resolver
+        # TODO: take effective_control_card from the hierarchy resolver
         # once it lands; the raw current Control is not the effective ceiling
-        # under a parent chain (Infra, 11:06). Until then reset is not claimed
+        # under a parent chain. Until then reset is not claimed
         # complete for chained Controls.
         try:
             control, _ = await self._compose_with_control(existing)
@@ -4331,7 +4369,7 @@ class AutomationAccessService:
                            else {key: dict(value) for key, value in selection.operations.items()})
         return await self.update_access(
             user, access_id=existing.access_id,
-            _application_write=True,  # W661 S5: the Reset copies the Control's grants, managed ones included
+            _application_write=True,  # The Reset copies the Control's grants, managed ones included
             resource_grants={key: list(value) for key, value in candidate["resource_grants"].items()},
             resource_operations={key: list(value) for key, value in candidate["resource_operations"].items()},
             named_service_operations=forwarded_named,
@@ -4528,6 +4566,7 @@ class AutomationAccessService:
         config = oauth_delegated_config_from_connections(
             getattr(active, "connections", None) or {}
         )
+        config = await self._with_server_tools(config)
         provider = self._resource_overlay_provider
         owner = _clean(owner_subject)
         if provider is None or not owner:
@@ -4543,6 +4582,26 @@ class AutomationAccessService:
             and _clean(getattr(item, "resource", "")) not in existing
         )
         return replace_fields(config, resources=tuple(config.resources) + additions)
+
+    async def _with_server_tools(self, config: Any) -> Any:
+        """Rows that leave their tools to the server, together with what it says now. Nothing is kept."""
+        ask = self._server_tools_provider
+        marked = [row for row in config.resources if row.tools_from_server]
+        if ask is None or not marked:
+            return config
+
+        async def answered(row: Any) -> Any:
+            try:
+                async with asyncio.timeout(SERVER_TOOLS_SECONDS):
+                    tools = await ask(row.resource)
+            except Exception as exc:  # noqa: BLE001 - one silent server must not stop a save about another
+                _LOGGER.warning("[connection-hub.delegated_access] server tools not read resource=%s error_type=%s",
+                                row.resource, type(exc).__name__)
+                return row
+            return row if tools is None else row_with_server_tools(row, tools)
+
+        rows = dict(zip((id(row) for row in marked), await asyncio.gather(*map(answered, marked)), strict=True))
+        return server_rights(replace_fields(config, resources=tuple(rows.get(id(row), row) for row in config.resources)))
 
     @staticmethod
     def _version_of(active: Any) -> str:
@@ -4687,7 +4746,7 @@ class AutomationAccessService:
         return namespaces
 
     async def _viewer_authority(self, user: Mapping[str, Any]) -> ViewerAuthority:
-        """What the signed-in person's own role may delegate (W379).
+        """What the signed-in person's own role may delegate.
 
         The project routes read and write a Card under its owner and ask the
         project host who may act; the catalog rows are still offered by the
@@ -4763,12 +4822,12 @@ class AutomationAccessService:
                 **({"managed_grants": list(managed)} if (managed := tuple(
                     grant for grant in (getattr(resource, "managed_grants", ()) or ())
                     if grant in delegable)) else {}),
-                # W667: the operations a person's Card decides; a person's editor hides the rest.
+                # The operations a person's Card decides; a person's editor hides the rest.
                 **({"person_card_operations": list(person_ops)} if (person_ops := tuple(
                     getattr(resource, "person_card_operations", ()) or ())) else {}),
                 **({"person_member_operations": list(member_ops)} if (member_ops := tuple(
                     getattr(resource, "person_member_operations", ()) or ())) else {}),
-                # W775: agent-only operations; a person's editor folds them away, an agent's is unchanged.
+                # Agent-only operations; a person's editor folds them away, an agent's is unchanged.
                 **({"person_agent_operations": list(agent_ops)} if (agent_ops := tuple(
                     getattr(resource, "person_agent_operations", ()) or ())) else {}),
                 "operations": [
@@ -4783,7 +4842,7 @@ class AutomationAccessService:
                         **({"managed": True} if tool.name in managed_operations(resource) else {}),
                     }
                     for tool in resource.tools
-                    if _grants_delegable(tool.grants, delegable)
+                    if _grants_delegable(tool.grants, delegable) and not getattr(tool, "for_host", False)
                 ],
             }
             # How the service groups these operations for a Card editor.
@@ -4908,7 +4967,7 @@ class AutomationAccessService:
     def _secret_reachable_through_door(
         self, resource: str, *, entry_resource: str, config: Any
     ) -> bool:
-        """An exact secret of this deployment, through the deployment door (W929).
+        """An exact secret of this deployment, through the deployment door.
 
         Secrets are offered one by one, never as a child row of a door, so the
         exact reach of ``_oauth_allowed_resources`` cannot name them. A Card
@@ -5174,7 +5233,7 @@ class AutomationAccessService:
         resource_option_rows = await self.resource_options(user)
         timer.lap("resource_options")
         platform_admin = _is_platform_admin(user)
-        # W419: each Card's control view is its own read; read them together,
+        # Each Card's control view is its own read; read them together,
         # a few at a time, instead of one after another.
         control_views = await bounded_gather(
             [self._effective_control_view(record, viewer=user) for record in records_found]
@@ -5450,6 +5509,7 @@ class AutomationAccessService:
         request_id: str | None = None,
         _authorize_agent_card: Callable[[str, str], Awaitable[Any]] | None = None,
         _application_write: bool = False,
+        _accepted_operations: Mapping[str, Iterable[str]] | None = None,
         turn_token: str = "",
         conversation_id: str = "",
         conversation_epoch: int | None = None,
@@ -5475,7 +5535,10 @@ class AutomationAccessService:
         ``merge_existing=False`` is the EDIT semantics: the submitted selection
         REPLACES the record exactly (the user unchecked something). The
         credential is built + bound identically either way, so the minted token
-        passes the @mcp guard the same as any Delegated-By-KDCube grant."""
+        passes the @mcp guard the same as any Delegated-By-KDCube grant.
+
+        ``_accepted_operations``, only from this application: the tools, per resource, whose present access the
+        grantor has just looked at. An entry accepted before keeps what it accepted for every other one."""
         grantor_subject = _subject_from_user(user)
         if not grantor_subject:
             return {"ok": False, "error": "delegated_access_requires_authenticated_user"}
@@ -5585,6 +5648,8 @@ class AutomationAccessService:
         )
         available = set(inventory.grant_names())
         denied = [grant for grant in selected_grants if grant not in available]
+        if denied and (silent := _silent_server(selected_resource_grants, resource_pairs, denied)):
+            return silent
         if denied:
             return {
                 "ok": False,
@@ -5717,7 +5782,7 @@ class AutomationAccessService:
                     else:
                         return DescriptorAgentCardRefused("agent_capability_card_not_active").to_dict()
                 if existing is not None:
-                    existing = await self._managed_grant_base(existing)  # W727
+                    existing = await self._managed_grant_base(existing)
             except CardUnavailable as exc:
                 return {
                     "ok": False,
@@ -6071,7 +6136,7 @@ class AutomationAccessService:
             return {**saved, **outcome, "access_token": token,
                     "authorization_header": f"Bearer {token}" if token else ""}
         if existing is not None and self._managed_direct_write_refused() is not None:
-            # W727: a grant onto a managed Card (the caller's own My Card, or a bound agent Card the
+            # A grant onto a managed Card (the caller's own My Card, or a bound agent Card the
             # project authorizes) is that project's transaction; no credential is minted for it. A grant
             # never renames the Card (the route defaults the label to the client id), so no label travels.
             forwarded = await self._forward_managed_grant(
@@ -6175,6 +6240,7 @@ class AutomationAccessService:
                         if existing is not None
                         else None
                     ),
+                    accepted_operations=_accepted_operations,
                 ),
             ),
             provenance=(
@@ -6229,7 +6295,7 @@ class AutomationAccessService:
     ) -> "ResolvedCardAuthority":
         """The authority a save writes, resolved once for every entrance.
 
-        ``_grantor_bound`` (W918 H2, with ``_delegable_grants``) splits the bound
+        ``_grantor_bound`` splits the bound
         by resource: ``governed`` resources are bounded by ``_delegable_grants``
         (the project's own), every other resource by ``authority``, the Card
         owner's admission-time platform identity from a verified grantor proof.
@@ -6472,7 +6538,7 @@ class AutomationAccessService:
             if _delegable_grants is None
             else set(_as_list(_delegable_grants))
         )
-        # Grants refused only because no owner authority was proven (W918 H2).
+        # Grants refused only because no owner authority was proven.
         unproven: set[str] = set()
         if _delegable_grants is not None and _grantor_bound is not None:
             governed = set(_as_list(_grantor_bound.get("governed") or ()))
@@ -6496,7 +6562,7 @@ class AutomationAccessService:
             denied = [grant for grant in selected_grants if grant not in delegable_grants]
         if denied and _delegable_grants is not None:
             # A save bounded by its project host refuses only what it ADDS
-            # beyond that bound (W296, 2026-09-26): a grant the stored Card
+            # beyond that bound: a grant the stored Card
             # already carries stays, unless an operation newly selected here
             # carries it. Removing a permission or accepting a changed
             # descriptor never needs the editor to hold everything the Card holds.
@@ -6516,6 +6582,8 @@ class AutomationAccessService:
                 for grant in denied
                 if grant not in carried or added is None or grant in added
             ]
+        if denied and (silent := _silent_server(selected_resource_grants, resource_pairs, denied)):
+            return ResolvedCardAuthority(error=silent)
         if denied and unproven & set(denied):
             return ResolvedCardAuthority(error={
                 "ok": False,
@@ -6540,7 +6608,7 @@ class AutomationAccessService:
                     + "."
                 ),
             })
-        # W768: as for grants (W296), a save bounded by its project host is not
+        # As for grants, a save bounded by its project host is not
         # refused for the application roles the stored Card already carries,
         # when it leaves its application-operations part exactly as stored: the
         # same default role, the same per-operation roles, and no newly selected
@@ -6644,6 +6712,8 @@ class AutomationAccessService:
             if cfg is None:
                 continue
             allowed_for_resource = set(catalog_config.resource_grants(resource_value))
+            if cfg.tools_from_server and cfg.delegable_roles:   # it doesn't answer now: what the Card holds for it stays
+                allowed_for_resource.update(dict(existing.resource_grants or {}).get(resource_value) or ())
             disallowed = [
                 grant
                 for grant in grants_for_resource
@@ -6714,7 +6784,7 @@ class AutomationAccessService:
                     "message": str(exc),
                 }
                 if isinstance(exc, NamedServiceOperationsLackGrants):
-                    # W997: each action with the grants it lacks, so the save names them.
+                    # Each action with the grants it lacks, so the save names them.
                     error["operations"] = [
                         {"namespace": namespace, "operation": operation, "grants": list(grants)}
                         for namespace, operation, grants in exc.operations
@@ -6749,7 +6819,7 @@ class AutomationAccessService:
     ) -> dict[str, Any]:
         """Re-apply a descriptor authorization profile to an existing Card, in place.
 
-        W313 step 2, the Card lever: one action gives an agent's Card the
+        One action gives an agent's Card the
         coordinator operation set, and one returns it to the default worker
         set, instead of revoking the Card and consenting a new one (which
         changed the access id and the agent's principal). The selection is the
@@ -6761,7 +6831,7 @@ class AutomationAccessService:
         precondition and pruning apply unchanged, and the new revision carries
         an audit of who applied which profile, from which revision.
 
-        ``resources`` scopes the reset (W420): the declared selectors whose
+        ``resources`` scopes the reset: the declared selectors whose
         Card resources take the profile. Every other Card resource keeps its
         selection, even when it declares the same profile, so a service's
         worker refresh never resets another service's permissions. A scope
@@ -6907,7 +6977,7 @@ class AutomationAccessService:
                 "profile": name,
                 "applied": applied,
                 **({"resource_scope": sorted(scope)} if scope is not None else {}),
-                # The project path (W319) acts under the owner's key for an
+                # The project path acts under the owner's key for an
                 # admin of the agent's project: the audit names that admin.
                 "actor_subject": _clean(_actor_subject) or grantor_subject,
                 "request_id": _clean(request_id),
@@ -6936,7 +7006,7 @@ class AutomationAccessService:
             resource_operations=resource_operations,
             expected_card_revision=expected_card_revision,
             _delegable_grants=_delegable_grants,
-            # W379: the acting person's own platform-admin fact on the
+            # The acting person's own platform-admin fact on the
             # project path, never a fixed False.
             _platform_admin=bool(_actor_platform_admin) if _actor_subject else None,
             _record_transform=_stamp_profile_audit,
@@ -6958,7 +7028,7 @@ class AutomationAccessService:
         _extra_record_transform: Callable[[Any, Any], Any] | None = None,
         _actor_platform_admin: bool = False,
     ) -> dict[str, Any]:
-        """Add operations to an existing Card, keeping everything else (W371).
+        """Add operations to an existing Card, keeping everything else.
 
         The generic additive write: for each Card resource whose catalog row
         offers a requested operation, the operation and the grants it needs are
@@ -7075,7 +7145,7 @@ class AutomationAccessService:
             resource_operations=resource_operations,
             expected_card_revision=expected_card_revision,
             _delegable_grants=_delegable_grants,
-            # W379: the acting person's own platform-admin fact on the
+            # The acting person's own platform-admin fact on the
             # project path, never a fixed False.
             _platform_admin=bool(_actor_platform_admin) if _actor_subject else None,
             _record_transform=_stamp_operations_added,
@@ -7301,13 +7371,13 @@ class AutomationAccessService:
                 "retryable": True,
                 "status": 503,
             }
-        if existing is None:
+        if existing is None or is_loan_client(existing.client_id):   # the Card of a link changes with its link alone
             return {"ok": False, "error": "delegated_access_not_found"}
         if existing.grantor_subject != grantor_subject:
             return {"ok": False, "error": "delegated_access_not_owned"}
         refused = self._managed_project_control_refused(existing)
         if refused is not None:
-            # W638: the owner's Save of a managed P goes through the project's own transaction.
+            # The owner's Save of a managed P goes through the project's own transaction.
             forwarded = await self._forward_managed_project_control(user, record=existing, request_id=request_id,
                 changes={"resource_grants": resource_grants, "resource_operations": resource_operations,
                          "named_service_operations": named_service_operations, "account_scope": account_scope,
@@ -7317,11 +7387,11 @@ class AutomationAccessService:
                          "expected_catalog_version": expected_catalog_version,
                          "invocation_modes": invocation_modes, "_screen_save": _screen_save})
             return forwarded if forwarded is not None else refused
-        # W562 F3: a project's Control Card (issuer_kind "project", stored under its creator) changes only through
-        # the project (W260, ``project_control_card_access``), where the project decides who may and bounds the
+        # A project's Control Card (issuer_kind "project", stored under its creator) changes only through
+        # the project, where the project decides who may and bounds the
         # edit by what that person may delegate. Its creator's own path (``control_card_update``,
         # ``delegated_access_update``, a profile or an added operation) is refused, as a managed P's direct write
-        # is (W578). The creation's first selection and the project's own writers (a person's Control, an
+        # is. The creation's first selection and the project's own writers (a person's Control, an
         # application write, an issuer-decided write) keep their paths. The first selection is only that while
         # the Card is still at its creation revision: once anything wrote it (the project too, even emptying
         # it), a restart from a profile is the creator's own write.
@@ -7330,7 +7400,7 @@ class AutomationAccessService:
                 and not (_through_project or first_selection or _person_control or _application_write
                          or _issuer_decision is not None)):
             return _project_path_required()
-        # W941: a Control's account policy is set or changed only by its own transaction (a person's or an
+        # A Control's account policy is set or changed only by its own transaction (a person's or an
         # invitation's Control is written here by that transaction, ``_person_control``); a direct write may
         # keep or remove it, never add it.
         if not _person_control and (refused := account_scope_policy_direct_write_refusal(
@@ -7348,7 +7418,7 @@ class AutomationAccessService:
         if own_my is not None:
             return own_my
         if not _caller_actor_subject:
-            # W727 (live 14 Oct 10:35:47Z): the owner's whole Save of their own project-linked agent Card.
+            # The owner's whole Save of their own project-linked agent Card.
             owner_agent = await self._forward_owner_agent_card_save(
                 user, record=existing, request_id=request_id, authorize_agent_card=_authorize_agent_card,
                 changes={"resource_grants": resource_grants, "resource_operations": resource_operations,
@@ -7409,7 +7479,7 @@ class AutomationAccessService:
             account_scope = selected.get("account_scope", existing.account_scope)
             properties = selected.get("properties", existing.properties)
         if resource_grants is None:
-            # W737: only the managed forwards above read an omitted selection as "unchanged"; a direct
+            # Only the managed forwards above read an omitted selection as "unchanged"; a direct
             # write still replaces the record exactly, as before.
             resource_grants = {}
         try:
@@ -7535,7 +7605,7 @@ class AutomationAccessService:
                 catalog_config, self._resource_grants(resource_grants), self._resource_grants(existing.resource_grants))
             if resource_operations is not None:
                 # An operation that needs a managed grant (every Card), and on a person's Control Card an
-                # operation the application decides for a person (W560), stays as the Card holds it.
+                # operation the application decides for a person, stays as the Card holds it.
                 changes += managed_operation_changes(
                     catalog_config, self._resource_grants(resource_operations),
                     self._resource_grants(existing.resource_operations), person_control=_person_control)
@@ -7568,7 +7638,7 @@ class AutomationAccessService:
                     "resources": outside_entry,
                     "entry_resource": entry_resource,
                 }
-        # W937: an entry-bound row is held only by the connector Card its OAuth grant created
+        # An entry-bound row is held only by the connector Card its OAuth grant created
         # (record_oauth_grant with a concrete entry). A Card editor never adds one, and no other
         # Card kind keeps one.
         entry_bound_added = sorted(
@@ -7663,6 +7733,15 @@ class AutomationAccessService:
         selected_operations = resolved.operations
         selected_account_scope = resolved.account_scope
         selected_properties = resolved.properties
+        if _caller_actor_subject:
+            from .owner_only_accounts import account_owner_only_refusal
+            owner_only = account_owner_only_refusal(original=existing, account_scope=selected_account_scope,
+                                                    actor_subject=_caller_actor_subject,
+                                                    composition_mode=selected_composition_mode)
+            if owner_only is not None:
+                return {"ok": False, "error": owner_only, "status": 403,
+                        "message": "Only this Card's owner adds an account or a right on one. You may take one away. "
+                                   "Nothing was saved."}
         if (
             existing.source == ACCESS_SOURCE_AGENT
             and existing.card_kind == CARD_KIND_AGENT
@@ -7906,7 +7985,7 @@ class AutomationAccessService:
                 ),
             },
             # The entry door is part of a connector Card's identity, not an
-            # editable grant: every save carries it (W35). Dropping it emptied
+            # editable grant: every save carries it. Dropping it emptied
             # the field on any editor Save, and the next refresh of an
             # original-exchange family was refused for good.
             entry_resource=existing.entry_resource,
@@ -7970,7 +8049,7 @@ class AutomationAccessService:
             )
         except IssuerWriteRefused as exc:
             return exc.to_dict()
-        # W578: a Card bound to a Control whose kind has a registered caller
+        # A Card bound to a Control whose kind has a registered caller
         # policy is decided by that policy, before and inside the commit, when
         # the issuer gate does not already govern it.
         caller_request = None
@@ -9094,8 +9173,8 @@ class AutomationAccessService:
     ) -> dict[str, Any]:
         """Read one credentialless Control Card owned by this user.
 
-        ``_delegable_grants`` and ``_platform_admin`` are for the project path
-        (W379): the Card is read under its creator, and what it may take is
+        ``_delegable_grants`` and ``_platform_admin`` are for the project path:
+        the Card is read under its creator, and what it may take is
         offered by the reading person's own role. ``holder_subject`` reads
         an application's shared descriptor Control, for a platform administrator.
         """
@@ -9232,7 +9311,7 @@ class AutomationAccessService:
 
         ``initial_profile`` instead starts it from a descriptor authorization
         profile: what first consent proposes for that profile, on every
-        catalog resource that declares it (W377). No other Card is read, so an
+        catalog resource that declares it. No other Card is read, so an
         issuer can create its Control Card before any Card exists. Every
         answer names what the Card started from in ``started_from``, so a
         caller can refuse a Card an older Connection Hub made empty. Such a
@@ -9271,10 +9350,10 @@ class AutomationAccessService:
             )
         except ControlCardError as exc:
             return {"ok": False, "error": exc.reason, "status": 400}
-        # W941: a Control's account policy is set only by its own transaction, never by a direct create.
+        # A Control's account policy is set only by its own transaction, never by a direct create.
         if (refused := account_scope_policy_direct_write_refusal({}, properties)) is not None:
             return refused
-        # W578: a managed project's P is created only through its lifecycle
+        # A managed project's P is created only through its lifecycle
         # plan; an existing one is neither started nor repaired here.
         if self._managed_project_control(access_id=control_id, issuer_kind=issuer_kind, issuer_ref=issuer_ref,
                                          grantor_subject=grantor_subject):
@@ -9491,7 +9570,7 @@ class AutomationAccessService:
         record: AutomationAccessRecord,
         profile: str,
     ) -> dict[str, Any]:
-        """Start a Card that was created empty from ``profile``, once (W377).
+        """Start a Card that was created empty from ``profile``, once.
 
         A Connection Hub that predates ``initial_profile`` ignored it and made
         the Card with nothing selected. Its id is fixed per issuer and person,
@@ -9584,11 +9663,11 @@ class AutomationAccessService:
         """Edit a Control Card through the ordinary catalog-aware Card path.
 
         ``_delegable_grants`` and ``_record_transform`` are for the project
-        path (W260, ``project_control_card_access``): the edit is bounded by
+        path: the edit is bounded by
         the acting person's grants and stamped with who made it, while the
         Card stays stored under its creator.
         """
-        # W562 F3: ``_through_project`` marks that project path and ``_initial_start`` the creation's own
+        # ``_through_project`` marks that project path and ``_initial_start`` the creation's own
         # first selection (``_start_control_card``); ``update_access`` refuses any other write to a
         # project's Control Card.
         # An application's shared descriptor Control is written on its
@@ -9620,7 +9699,7 @@ class AutomationAccessService:
             return {"ok": False, "error": "control_card_not_found", "status": 404}
         refused = self._managed_project_control_refused(existing)
         if refused is not None:
-            # W638: a managed P's Save goes through the project's own transaction. W742: on the project path the
+            # A managed P's Save goes through the project's own transaction. On the project path the
             # edit names the person the Hub authenticated (``_acting_user``), never P's storage owner.
             forwarded = await self._forward_managed_project_control(_acting_user or user, record=existing, request_id=request_id,
                 changes={"resource_grants": resource_grants, "resource_operations": resource_operations,
@@ -9631,10 +9710,10 @@ class AutomationAccessService:
                          "expected_catalog_version": expected_catalog_version, "_screen_save": _screen_save,
                          "external_mcp_family": external_mcp_family, "a2a_family": a2a_family})
             return forwarded if forwarded is not None else refused
-        # W918: the switch is written only by its Control's own transaction; the switch owns that refusal.
+        # The switch is written only by its Control's own transaction; the switch owns that refusal.
         if (refused := direct_switch_write_refusal(external_mcp_family)) is not None:
             return refused
-        # W937: the project's A2A switch, the same rule.
+        # The project's A2A switch, the same rule.
         if (refused := direct_switch_write_refusal(a2a_family, switch_property=A2A_FAMILY_PROPERTY)) is not None:
             return refused
         updated = await self.update_access(
@@ -9733,7 +9812,7 @@ class AutomationAccessService:
         target_subjects: Iterable[str],
         request_id: str,
     ) -> dict[str, Any]:
-        """W2203: several live people's Control Cards in one read, each answered as the read of one person answers
+        """Several live people's Control Cards in one read, each answered as the read of one person answers
         it, against one read of the active catalog and of each saved version."""
 
         actor_subject = _subject_from_user(user)
@@ -9847,7 +9926,7 @@ class AutomationAccessService:
 
         refused = self._managed_direct_write_refused()
         if refused is not None and _clean(invitation_ref) and self._managed_card_edit_forwarder(project_ref) is not None:
-            # W638: a pending invitation's Control, edited by the project's own transaction.
+            # A pending invitation's Control, edited by the project's own transaction.
             from .managed_card_edit_forward import ManagedCardEditError, managed_card_location
             try:
                 access_id, grantor = managed_card_location(
@@ -9865,7 +9944,7 @@ class AutomationAccessService:
                          "expected_catalog_version": expected_catalog_version, "_screen_save": _screen_save})
             return refused if forwarded is None else forwarded
         if refused is not None:
-            # W723 (live W705, 11 Oct): the person's "Accept update" decisions travel with the selection.
+            # The person's "Accept update" decisions travel with the selection.
             forwarded = await self._forward_person_control_edit(
                 user, project_ref=project_ref, target_subject=target_subject, request_id=request_id,
                 selection={field: value for field, value in (
@@ -9936,8 +10015,8 @@ class AutomationAccessService:
 
         refused = self._managed_direct_write_refused()
         if refused is not None:
-            # W728: with Card transactions on, a LIVE person's revocation is the project's removal of that
-            # person, made in the host's own transaction. Never a direct write; no forwarder keeps W578.
+            # With Card transactions on, a LIVE person's revocation is the project's removal of that
+            # person, made in the host's own transaction. Never a direct write; without a forwarder it is refused.
             if not _clean(invitation_ref):
                 forwarded = await self._forward_person_removal(
                     user, project_ref=_clean(project_ref), target_subject=_clean(target_subject))
@@ -9975,7 +10054,7 @@ class AutomationAccessService:
         target_subject: str,
         request_id: str,
     ) -> dict[str, Any]:
-        """W502 repair: bind one person's project Control under the project's Control Card.
+        """Bind one person's project Control under the project's Control Card.
 
         The project host decides the operation and names the Control Card;
         the result names this person's outcome for a migration report.
@@ -10006,7 +10085,7 @@ class AutomationAccessService:
         invitation_ref: str,
         control_id: str,
     ) -> dict[str, Any]:
-        """W502 join: the signed-in invitee reads their pending invitation Card's revision and state.
+        """The signed-in invitee reads their pending invitation Card's revision and state.
 
         A read under bind's own authority (the board's binding resolver for
         this session's verified email); no Card is written.
@@ -10092,7 +10171,7 @@ class AutomationAccessService:
         target_subject: str = "",
         request_id: str,
     ) -> dict[str, Any]:
-        """Read the person-owned settings on a My Card (W371): GitHub link, commit email."""
+        """Read the person-owned settings on a My Card: GitHub link, commit email."""
 
         actor_subject = _subject_from_user(user)
         if not actor_subject:
@@ -10117,7 +10196,7 @@ class AutomationAccessService:
         request_id: str,
         expected_card_revision: int | None = None,
     ) -> dict[str, Any]:
-        """Set or clear person-owned settings on a My Card (W371)."""
+        """Set or clear person-owned settings on a My Card."""
 
         actor_subject = _subject_from_user(user)
         if not actor_subject:
@@ -10275,8 +10354,8 @@ class AutomationAccessService:
         moves an existing binding to a new Control Card without an interval in
         which no rule applies.
 
-        ``_control_holder`` is for the project path only (W260,
-        ``project_control_card_access``): the project host decided the attach
+        ``_control_holder`` is for the project path only (``project_control_card_access``):
+        the project host decided the attach
         and named the Control Card's creator, who holds it; the binding
         records that holder so the runtime resolves the Control Card under it.
         No operation passes it from a request, so a caller never names a
@@ -10399,7 +10478,7 @@ class AutomationAccessService:
         )
         if _record_transform is not None:
             updated = _record_transform(record, updated)
-        # W578: a bound attach/detach is decided by the binding's policy.
+        # A bound attach/detach is decided by the binding's policy.
         try:
             before_commit, caller_request = await caller_writer_before_commit(
                 getattr(self, "_caller_writers", None), card_authority_from_record(record),
@@ -10509,7 +10588,7 @@ class AutomationAccessService:
     ) -> dict[str, Any]:
         """Unlink the named Control Card so the caller Card applies alone.
 
-        A binding whose Control Card another person holds (a project's, W260)
+        A binding whose Control Card another person holds (a project's)
         is removed only through the project path, which asked the project host
         (``_through_project``); the agent's owner cannot drop it here.
         """
@@ -10574,7 +10653,7 @@ class AutomationAccessService:
         )
         if _record_transform is not None:
             updated = _record_transform(record, updated)
-        # W578: a bound attach/detach is decided by the binding's policy.
+        # A bound attach/detach is decided by the binding's policy.
         try:
             before_commit, caller_request = await caller_writer_before_commit(
                 getattr(self, "_caller_writers", None), card_authority_from_record(record),
@@ -10620,7 +10699,7 @@ class AutomationAccessService:
             "access": updated.to_public_dict(),
         }
 
-    # Compatibility for already-staged Problem Board bundles. New callers use
+    # Compatibility for already-staged the project host bundles. New callers use
     # the generic Control Card operations above.
     async def project_control_basis(
         self, user: Mapping[str, Any], *, access_id: str
@@ -10692,7 +10771,7 @@ class AutomationAccessService:
         grantor_subject: str,
         access_id: str,
     ) -> DelegatedCardView | None:
-        """The read model of one active card as the guarded surfaces judge it (W981).
+        """The read model of one active card as the guarded surfaces judge it.
 
         A card linked to a Control is composed with it exactly as the platform
         guard composes it: ``compose_control_hierarchy`` with this service's own
@@ -10856,6 +10935,25 @@ class AutomationAccessService:
             },
             "operations": list(record.operations),
             "client_id": record.client_id,
+        }
+
+    async def agent_card_rights(self, *, grantor_subject: str, client_id: str) -> dict[str, Any] | None:
+        """What the Card of this client was made for, also after its access has run out; ``None`` when there is none or it was
+        ended. Only to compare with: it holds no access, and it opens nothing."""
+        grantor, client = _clean(grantor_subject), _clean(client_id)
+        if not grantor or not client:
+            return None
+        loaded = await self._load_record_any_state(stable_resident_access_id(grantor, client), grantor_subject=grantor)
+        if loaded is None:
+            return None
+        record, state = loaded
+        if state != CARD_STATE_ACTIVE or record.source != ACCESS_SOURCE_AGENT or _clean(record.client_id) != client:
+            return None
+        return {
+            "resource_grants": {key: list(value) for key, value in record.resource_grants.items()},
+            "resource_operations": {key: list(value) for key, value in record.resource_operations.items()},
+            "account_scope": {provider: {account: list(claims) for account, claims in accounts.items()}
+                              for provider, accounts in record.account_scope.items()},
         }
 
     async def agent_namespace_grant_state(
@@ -11041,6 +11139,10 @@ class AutomationAccessService:
             )
             if removed is not None:
                 return {"governed": True, "granted": False, "removed": removed}
+            if composition is not None and refused_in_a_project(named, namespace=ns, operation=op) and under_project(composition):
+                # The door asks the same before it lets a call in; this answers an app that asks with a Card's number.
+                return {"governed": True, "granted": False, "not_granted": named_service_denial(ns, op),
+                        "resource": cfg.resource, "access_id": exact_access_id or record.access_id}
             # The claim the operation costs is subject to the same ceiling as the
             # operation itself. A claim the card holds and the catalog no longer
             # publishes is a removal, not a missing grant: it answers `removed`
@@ -11547,7 +11649,7 @@ class AutomationAccessService:
         requested = _as_list(requested_grants)
         # An authorization profile chooses what the consent page pre-ticks.
         # The person's selection is the Card: any catalog service this client
-        # reaches, checked below exactly as every Card selection is (W272).
+        # reaches, checked below exactly as every Card selection is.
         if entry:
             allowed = self._oauth_allowed_resources(
                 entry_resource=entry,
@@ -11683,7 +11785,7 @@ class AutomationAccessService:
     ) -> dict[str, dict[str, str]]:
         """The consent's outer-operation policies, validated: one per selected operation (ValueError).
 
-        ``apply_oauth_invocation_policies`` and the W585 issuance plan use the
+        ``apply_oauth_invocation_policies`` and the issuance plan use the
         same rules, so the one-decision path admits exactly what the old route did.
         """
 
@@ -11768,16 +11870,16 @@ class AutomationAccessService:
     ) -> tuple[AutomationAccessRecord, int, AutomationAccessRecord | None, dict[str, Any]] | None:
         """The Card ``record_oauth_grant`` writes: (record, committed revision, the Card held before, account scope).
 
-        Computed, not written. W603's original issuance plans the same candidate
+        Computed, not written. The original issuance plans the same candidate
         from the same inputs, so both paths grant exactly the same authority.
-        ``now`` is the issuance instant (the database clock for W603).
+        ``now`` is the issuance instant (the database clock for an original issuance).
         """
         grantor = _clean(grantor_subject)
         client = _clean(client_id)
         if not grantor or not client:
             return None
         if grantor.startswith("integration:"):
-            # W585 gate (d): the same rule as _delegate_mutation_refusal. A
+            # The same rule as _delegate_mutation_refusal. A
             # delegated bearer that approved a consent is not a grantor, so no
             # Card is created or changed under an "integration:" identity
             # (outside every human's Control chain). Refused before any effect;
@@ -12045,7 +12147,7 @@ class AutomationAccessService:
                 config=authority_config,
             )
             if not _application_write:
-                # W661 S5 (G2): an OAuth consent never adds or removes an application-managed grant or
+                # An OAuth consent never adds or removes an application-managed grant or
                 # operation; refused before the Card is persisted (the route then withholds the tokens).
                 held_grants = dict(existing_card.resource_grants) if existing_card is not None else {}
                 held_operations = dict(existing_card.resource_operations) if existing_card is not None else {}
@@ -12057,7 +12159,7 @@ class AutomationAccessService:
                 if changes:
                     raise CallerWriteRefused(MANAGED_GRANT_NOT_EDITABLE)
         elif not _application_write:
-            # L2, decided fail-CLOSED (Main, 2026-10-09 10:39Z): with the catalog unavailable no managed
+            # Fail-CLOSED: with the catalog unavailable no managed
             # grant is known, so a consent that changes the Card's authority is refused (retryable); a refresh
             # that carries the Card forward unchanged still passes.
             held_grants = self._resource_grants(dict(existing_card.resource_grants)) if existing_card is not None else {}
@@ -12164,7 +12266,7 @@ class AutomationAccessService:
         # its _issue_tokens has already bound the access grant and created the
         # refresh token, and only its CardConflict branch revokes (KD 3fc59611,
         # oauth/http/routes.py). Until that route revokes on every withheld
-        # branch (Ops D1, SDK scope), no host may bind a caller-writer
+        # branch, no host may bind a caller-writer
         # registry: a refused grant would leave live, unreturned tokens, and a
         # refresh rotation's withheld grant still resolves to the active Card.
         await self._persist_record(record, expected_revision=existing_card_revision,
@@ -12178,7 +12280,7 @@ class AutomationAccessService:
         await self.notify_change(grantor, action="granted", access=record.to_public_dict())
         return record
 
-    # ── W603: an original OAuth issuance under ONE Card decision ────────────
+    # ── An original OAuth issuance under ONE Card decision ────────────
     #
     # begin_oauth_issuance plans the Card ``record_oauth_grant`` would write and
     # its two ``credential_issue`` effects, stores that plan once (database
@@ -12192,7 +12294,7 @@ class AutomationAccessService:
     # write, and no bearer, code or verifier reaches the Hub.
 
     def bind_oauth_issuance_store(self, store: Any) -> None:
-        """W603: the PostgreSQL OAuth authority holding issuance plans and reservations (composition only)."""
+        """The PostgreSQL OAuth authority holding issuance plans and reservations (composition only)."""
         self._oauth_issuance_store = store
 
     def bind_conversation_slices(self, store: Any, tokens: Any) -> None:
@@ -12373,7 +12475,7 @@ class AutomationAccessService:
         expected_card_revision: int | None = None,
         invocation_policies: Mapping[str, Any] | None = None,
     ) -> Any:
-        """W603: plan one authorization-code exchange's Card change and begin its ONE decision.
+        """Plan one authorization-code exchange's Card change and begin its ONE decision.
 
         Returns the ``OAuthIssuancePlan``. ``original_request_id`` is the SDK's
         identity of the original exchange; the same request with the same
@@ -12383,7 +12485,7 @@ class AutomationAccessService:
         same code. Refuses ``card_transactions_unavailable`` (retryable) when
         Card transactions or the issuance store are not bound.
 
-        ``invocation_policies`` (W585 host gap) are the consent's outer-operation
+        ``invocation_policies`` are the consent's outer-operation
         policies, ``{resource: {operation: "always"|"once"}}``, validated as
         ``apply_oauth_invocation_policies`` does. They become this decision's
         ``invocation_policy`` effects, never a second write. ``None`` (the
@@ -12421,9 +12523,9 @@ class AutomationAccessService:
             raise IssuanceRefused("issuance_request_invalid") from None
         request = decision_request_id(scope=f"{PARTICIPANT}:oauth-issuance", grantor_subject=grantor,
                                       client_id=client, original_request_id=original_request_id)
-        # W704: plan -> put -> begin -> record -> bind run inside this request's section (the composed Card
+        # Plan -> put -> begin -> record -> bind run inside this request's section (the composed Card
         # mutation lock: under R the KDCube Redis cluster lock, observed_redis_lock_async), which the cleanup
-        # also takes. It holds no PostgreSQL connection (Spark C1). Without a composed Card service (never in
+        # also takes. It holds no PostgreSQL connection. Without a composed Card service (never in
         # a hub composition) the lock-free r11 rules below still hold on their own.
         from contextlib import AsyncExitStack
 
@@ -12445,7 +12547,7 @@ class AutomationAccessService:
                 locked=section is not None)
 
     def _oauth_request_section(self, request: str, *, wait_seconds: float | None = None) -> Any:
-        """W704: the per-request section of the composed Card service, or None when none is composed."""
+        """The per-request section of the composed Card service, or None when none is composed."""
         card_store = getattr(self._cards(), "card_store", None)
         service = getattr(card_store, "_card_intent_service", None)
         factory = getattr(service, "oauth_request_section", None)
@@ -12459,9 +12561,9 @@ class AutomationAccessService:
         from .oauth.issuance_store import IssuanceStoreRefused
         from .oauth_issuance import IssuanceRefused
 
-        # W661 scope B: the attempt (clock + candidate link) is recorded before the candidate file, and the
+        # The attempt (clock + candidate link) is recorded before the candidate file, and the
         # first planner's clock wins, so a retry or a concurrent planner names the same file.
-        # A planner that finds its attempt consumed re-reads the stored plan and replays it (Infra r10 HOLD).
+        # A planner that finds its attempt consumed re-reads the stored plan and replays it.
         planned_here = False
         for _round in range(_PLAN_ROUNDS):
             stored = await store.read_issuance_plan_request(request)
@@ -12488,7 +12590,7 @@ class AutomationAccessService:
         if not planned_here and stored["original_input_digest"] != input_digest:
             raise IssuanceRefused("issuance_replay_changed")
         if stored.get("candidate_released"):
-            # W704: the cleanup released this unbegun plan's candidate after its deadline; it never begins.
+            # The cleanup released this unbegun plan's candidate after its deadline; it never begins.
             raise IssuanceRefused("issuance_plan_released")
         return await self._begin_planned_issuance(stored["plan"], intents=intents, decisions=decisions, store=store)
 
@@ -12498,7 +12600,7 @@ class AutomationAccessService:
                                    locked: bool = False) -> dict[str, Any]:
         """The immutable plan: the candidate Card, the decision draft, both effects and every deadline.
 
-        ``locked`` (W704): the caller holds this request's section, so the attempt row is this planner's
+        ``locked``: the caller holds this request's section, so the attempt row is this planner's
         alone: a file the row names and this plan will not use is discarded before the row is re-pointed."""
         from connection_hub.authority_registry import DELEGATED_CLIENT_AUTHORITY_ID
 
@@ -12512,7 +12614,7 @@ class AutomationAccessService:
         )
 
         now = await store.issuance_clock()
-        # W661 scope B: a retry of a crashed attempt plans at that attempt's clock, so the same inputs build
+        # A retry of a crashed attempt plans at that attempt's clock, so the same inputs build
         # the same candidate and name the same version file; an expired attempt starts over (its file goes).
         attempt = await store.read_plan_attempt(request)
         if attempt is None:
@@ -12520,7 +12622,7 @@ class AutomationAccessService:
         elif attempt["expired"]:
             # A crashed attempt past its deadline starts over (only if still the one read), at a strictly later
             # clock, so it never names the old file. With candidate cleanup ENABLED and under the section, its
-            # old file goes first (W704); otherwise the old file is kept (the documented residual).
+            # old file goes first; otherwise the old file is kept (the documented residual).
             if locked and self.oauth_candidate_cleanup_enabled() and attempt.get("candidate"):
                 await self._discard_planned_candidate(attempt["candidate"], request)
             now = await store.renew_expired_plan_attempt(decision_request_id=request,
@@ -12528,7 +12630,7 @@ class AutomationAccessService:
                                                          planned_at=now, expires_at=now + ttl)
         else:
             now = attempt["planned_at"]
-        # Infra r10 HOLD: no lock is held, so another planner of this request may have stored its plan and
+        # No lock is held, so another planner of this request may have stored its plan and
         # deleted the attempt meanwhile (the pin then reads no row, or pins a NEW row after that delete). A
         # stored plan always wins: never build a second candidate for it; begin replays the stored plan.
         if now is None:
@@ -12564,7 +12666,7 @@ class AutomationAccessService:
             original_pointer, original = current
         effects = [credential_issue_effect(access_id=candidate.access_id, slot=slot, expires_at=candidate.expires_at,
                                            card_revision=candidate.card_revision) for slot in ISSUANCE_SLOTS]
-        # W606: a re-consent moves the existing handle row through handle_binding (one writer per row);
+        # A re-consent moves the existing handle row through handle_binding (one writer per row);
         # credential_issue writes handle metadata only for a create.
         effects += await self._handle_binding_effects([(original, candidate)])
         if invocation_policies is not None:
@@ -12572,7 +12674,7 @@ class AutomationAccessService:
                 resource_operations=record_inputs.get("resource_operations") or {},
                 invocation_policies=invocation_policies)
         if len(effects) > MAX_EFFECTS:
-            # One decision carries at most MAX_EFFECTS; never drop, truncate or split (CodeApp, W585).
+            # One decision carries at most MAX_EFFECTS; never drop, truncate or split.
             raise IssuanceRefused("issuance_too_many_policies")
         actor_kind = "caller"  # the same enlisted actor record_oauth_grant names (CallerWrite oauth_grant)
         if original is None:
@@ -12590,7 +12692,7 @@ class AutomationAccessService:
         reserved_until = min(delivery_deadline, decision_expires)
         if reserved_until <= now:
             raise IssuanceRefused("issuance_card_expired")
-        # W661 scope B (b): the plan holds LINKS, never Card bodies ("each card has it data ONCE. others
+        # The plan holds LINKS, never Card bodies ("each card has it data ONCE. others
         # LINK"). The original is the committed version current.json names; the candidate is written once
         # as its own version file, hidden behind a staging tag that no transaction has (cards/version_link).
         at, tag = datetime.fromtimestamp(now, tz=timezone.utc), staging_tag("oauth-issuance-candidate", request)
@@ -12598,14 +12700,14 @@ class AutomationAccessService:
         recorded = {"link": link, "subject_hash": subject_hash, "access_id": candidate.access_id}
         if locked and self.oauth_candidate_cleanup_enabled() and attempt is not None and not attempt["expired"] \
                 and attempt.get("candidate") and attempt["candidate"] != recorded:
-            # A retry of a crashed attempt whose Card base moved builds another file: the old one goes (W704).
+            # A retry of a crashed attempt whose Card base moved builds another file: the old one goes.
             await self._discard_planned_candidate(attempt["candidate"], request)
         recorded_row = await store.record_attempt_candidate(decision_request_id=request, planned_at=now,
                                                             candidate=recorded)
         if recorded_row is False:  # only an explicit False: the attempt is gone, its plan stored elsewhere
             raise _PlanAttemptConsumed("attempt_gone")
         if await store.read_issuance_plan_request(request) is not None:
-            # W704 (Infra 23:27Z): a plan stored meanwhile, with the same or CHANGED inputs, wins: no file is
+            # A plan stored meanwhile, with the same or CHANGED inputs, wins: no file is
             # written for this attempt (begin replays it or refuses issuance_replay_changed).
             raise _PlanAttemptConsumed("plan_stored")
         try:
@@ -12640,7 +12742,7 @@ class AutomationAccessService:
 
     async def _oauth_policy_effects(self, *, grantor: str, candidate: Any, resource_operations: Mapping[str, Any],
                                     invocation_policies: Mapping[str, Any]) -> list[dict[str, Any]]:
-        """W585: the consent's policies as this decision's existing ``invocation_policy`` effects.
+        """The consent's policies as this decision's existing ``invocation_policy`` effects.
 
         Each is bound to the candidate Card's own access id and owner, and to
         the policy's current revision, which the policy target re-checks at
@@ -12677,7 +12779,7 @@ class AutomationAccessService:
 
     async def _plan_card(self, plan: Mapping[str, Any], which: str, transaction_id: str = "", *,
                          member_index: int = 0) -> Any:
-        """A plan's ``original`` or ``candidate`` Card: read by its link (W661 scope B), or a legacy v1
+        """A plan's ``original`` or ``candidate`` Card: read by its link, or a legacy v1
         plan's stored body.
 
         The original is committed history: the store's own committed read, then the link's exact content
@@ -12685,7 +12787,7 @@ class AutomationAccessService:
         tag; or, once the plan is bound to ``transaction_id``, the transaction that adopted it
         (``transaction_id`` for a single Card, ``member_transaction_id(transaction_id, 0)`` for a
         first-consent group). A candidate with NO marker is accepted only when the bound decision is
-        actually COMMITTED in the decision log (Infra, r3): never because a transaction id exists."""
+        actually COMMITTED in the decision log: never because a transaction id exists."""
         from .cards.transaction_store import member_transaction_id
         from .cards.version_link import is_version_link, load_version, staging_tag
         from .oauth_issuance import IssuanceRefused
@@ -12702,9 +12804,10 @@ class AutomationAccessService:
         access_id = member.get("access_id", plan["access_id"])
         try:
             if which == "original":
-                found = await card_store.read_revision(subject_hash=subject_hash, access_id=access_id,
-                                                       revision_name=value["revision_name"])
-                if (found is None or found.content_hash() != value["content_hash"]
+                read = await card_store.read_revision_as_written(subject_hash=subject_hash, access_id=access_id,
+                                                                 revision_name=value["revision_name"])
+                found, written = read if read is not None else (None, "")
+                if (found is None or written != value["content_hash"]
                         or found.card_revision != value["card_revision"] or found.access_id != access_id):
                     raise CardRecordError("version_link_missing")
                 return found
@@ -12753,7 +12856,7 @@ class AutomationAccessService:
 
         spec = plan["intent"]
         effects = tuple(dict(effect) for effect in spec["effects"])
-        # W661 scope B (lane 3 + lane 4): a linked plan hands its planned candidate file to the intent record,
+        # A linked plan hands its planned candidate file to the intent record,
         # which ADOPTS that same file for the real transaction (member 0 of a group) under the Card section:
         # no second version. A legacy body plan sets neither field and keeps the old path.
         if spec["shape"] == "group":
@@ -12785,7 +12888,7 @@ class AutomationAccessService:
 
     async def _issuance_plan(self, plan: Mapping[str, Any], transaction_id: str, intent_digest: str,
                              snapshot: bool = True) -> Any:
-        """The SDK-facing ``OAuthIssuancePlan``. W661 scope B: the candidate's authority snapshot
+        """The SDK-facing ``OAuthIssuancePlan``. The candidate's authority snapshot
         (operations, resource grants and operations) is read from the linked candidate, never stored
         twice; a legacy plan that stored it keeps it."""
         from .oauth_issuance import IssuanceRefused, OAuthIssuancePlan
@@ -12906,7 +13009,7 @@ class AutomationAccessService:
 
     async def reserve_oauth_issuance(self, *, plan: Any, slot: str, token_sha256: str, record: Mapping[str, Any],
                                      ttl_seconds: int) -> str:
-        """W603: reserve one credential the SDK minted for this plan; returns the opaque reservation id.
+        """Reserve one credential the SDK minted for this plan; returns the opaque reservation id.
 
         Only ``plan.transaction_id`` selects: every other plan field must equal
         the stored plan (``issuance_plan_mismatch`` otherwise), and the Card
@@ -12934,7 +13037,7 @@ class AutomationAccessService:
             raise IssuanceRefused("issuance_decision_closed")
         if slot not in trusted.slots:
             raise IssuanceRefused("reservation_slot_undeclared")
-        # W661 scope B: the authority snapshot is the trusted plan's, derived from the linked candidate.
+        # The authority snapshot is the trusted plan's, derived from the linked candidate.
         snapshot = {name: trusted.to_dict()[name] for name in ("operations", "resource_grants", "resource_operations")}
         checked = self._checked_issuance_record({**stored, **snapshot}, slot, record)
         try:
@@ -12945,7 +13048,7 @@ class AutomationAccessService:
             raise IssuanceRefused(exc.reason) from None
 
     async def release_oauth_issuance(self, *, transaction_id: str, slot: str) -> str:
-        """W603: the SDK releases a reservation STAGE never bound (``reservation_bound`` once it is)."""
+        """The SDK releases a reservation STAGE never bound (``reservation_bound`` once it is)."""
         from .oauth.issuance_store import IssuanceStoreRefused
         from .oauth_issuance import IssuanceRefused
 
@@ -12956,12 +13059,12 @@ class AutomationAccessService:
             raise IssuanceRefused(exc.reason) from None
 
     async def expire_oauth_issuance_reservations(self, *, limit: int = 100) -> int:
-        """W603: the scheduled sweep: never-bound reservations past their deadline end ``expired``."""
+        """The scheduled sweep: never-bound reservations past their deadline end ``expired``."""
         *_parts, store = self._issuance_parts()
         return await store.expire_issuance_reservations(limit=limit)
 
     async def _discard_planned_candidate(self, recorded: Mapping[str, Any], request: str) -> bool:
-        """W704: delete one planned candidate file still owned by this request's staging tag; True if deleted.
+        """Delete one planned candidate file still owned by this request's staging tag; True if deleted.
 
         Called only inside the request's section. The Card's own section nests inside it (the order begin and
         record use). An adopted file (any other owner) is never touched: lane 3 owns it."""
@@ -12999,7 +13102,7 @@ class AutomationAccessService:
                 for member in spec.get("members", (spec,))]
 
     def enable_oauth_candidate_cleanup(self, enabled: bool = True) -> None:
-        """W704: THE activation switch for every planned-candidate deletion, OFF by default. Off: the planner
+        """THE activation switch for every planned-candidate deletion, OFF by default. Off: the planner
         keeps an old attempt's file and the cleanup releases nothing (no deletion anywhere, the documented
         residual). On: the planner deletes, inside the request section, the file of an attempt it renews or a
         moved-base retry abandons, and ``release_unbegun_oauth_issuance_plans`` runs. Turning it on in a
@@ -13010,7 +13113,7 @@ class AutomationAccessService:
         return bool(getattr(self, "_oauth_candidate_cleanup", False))
 
     async def release_unbegun_oauth_issuance_plans(self, *, limit: int = 50) -> int:
-        """W704: the bounded cleanup of planned candidate files no plan or transaction will use; how many files.
+        """The bounded cleanup of planned candidate files no plan or transaction will use; how many files.
 
         Releases nothing unless ``enable_oauth_candidate_cleanup`` turned it on, and nothing schedules it. It
         reads at most ``limit`` expired attempt rows and ``limit`` unbound plans past their deadline,
@@ -13084,7 +13187,7 @@ class AutomationAccessService:
             yield True
 
     async def read_oauth_issuance(self, *, transaction_id: str) -> Any:
-        """W603: the issuance's outcome as it stands now, READ ONLY; returns the ``OAuthIssuanceResult``.
+        """The issuance's outcome as it stands now, READ ONLY; returns the ``OAuthIssuanceResult``.
 
         For a caller recovering an uncertain original response: it never
         prepares, decides, finishes or claims anything, so a read before both
@@ -13100,13 +13203,13 @@ class AutomationAccessService:
         return await self._issuance_result(plan, trusted, decisions=decisions, store=store)
 
     async def read_oauth_issuance_plan(self, *, transaction_id: str) -> Any:
-        """W603: the stored ``OAuthIssuancePlan`` of a transaction, READ ONLY (the plan ``begin`` returned)."""
+        """The stored ``OAuthIssuancePlan`` of a transaction, READ ONLY (the plan ``begin`` returned)."""
         _coordinator, _intents, decisions, _ttl, store = self._issuance_parts()
         _plan, trusted, _row = await self._trusted_issuance(transaction_id, decisions=decisions, store=store)
         return trusted
 
     async def read_oauth_issuance_plan_by_request(self, *, decision_request_id: str) -> Any:
-        """W585: the ``OAuthIssuancePlan`` ``begin`` returned for one original exchange, READ ONLY.
+        """The ``OAuthIssuancePlan`` ``begin`` returned for one original exchange, READ ONLY.
 
         For a caller that lost ``begin``'s answer before it kept the transaction
         id. ``decision_request_id`` is the plan's own field-tagged request
@@ -13136,7 +13239,7 @@ class AutomationAccessService:
         return trusted
 
     async def complete_oauth_issuance(self, *, transaction_id: str, expect: Mapping[str, str] | None = None) -> Any:
-        """W603: prepare, commit and finish the issuance's decision; returns the ``OAuthIssuanceResult``.
+        """Prepare, commit and finish the issuance's decision; returns the ``OAuthIssuanceResult``.
 
         Every reservation is derived from the transaction; ``expect``
         (slot -> token_sha256) is only an equality check. Completions of one
@@ -13435,29 +13538,43 @@ class AutomationAccessService:
         }
 
     def bind_account_stores(self, accounts_for: Callable[[str], Any] | None) -> None:
-        """W578: the grantor's connected-account store, composed with the shared account lock."""
+        """The grantor's connected-account store, composed with the shared account lock."""
         self._account_stores_for = accounts_for
 
     async def _account_binding_members(
-        self, grantor_subject: str, provider_id: str, account_id: str,
+        self, grantor_subject: str, provider_id: str, account_id: str, *, uses: str | None = None,
+        links: Collection[str] = (),
     ) -> list[tuple[CardAuthority, CardAuthority]] | dict[str, Any]:
-        """W578: every live Card of the grantor that binds the account, with its candidate minus that account.
+        """Every live Card of the grantor that binds the account, with its candidate minus that account.
 
         Classified by each Card's actual binding: a Card bound under a Control
         (a My Card, a person or project Control) or a credentialless Control
         changes only through its owner's transaction, so while that route does
         not exist the whole disconnect refuses. Only unbound Cards are members.
+
+        With ``uses``, the mark of the list the person confirmed (``account_uses``), their own bound Cards and
+        their own Controls are members too. It only takes the account away: a person's accounts are theirs to take back,
+        and nothing a Control's owner relies on changes. What still refuses is ``_keeps_the_account``.
+
+        ``links`` are the client ids under which the caller itself lends the account on; it ends them, Card and all, once
+        the account is gone. They count in the mark and are no members. One it did not name is a Card like any other.
         """
         cards = await self._cards().list_active(subject_hash=_subject_key(grantor_subject))
         members = []
-        for current in sorted(cards, key=lambda card: card.access_id):
-            accounts = dict((current.account_scope or {}).get(provider_id) or {})
-            if account_id not in accounts:
-                continue
-            if current.control_card is not None or authority_is_credentialless(current):
-                return {"ok": False, "error": "card_transactions_direct_write_refused", "removed": False,
-                        "message": "This account is bound by a project Card; the project must change it.",
-                        "retryable": False, "status": 409}
+        bound = [card for card in cards if account_id in ((card.account_scope or {}).get(provider_id) or {})]
+        if uses is not None and uses != _uses_mark(bound, links):
+            return {"ok": False, "error": "account_uses_changed", "removed": False, "retryable": False, "status": 409,
+                    **_uses_of(bound, links)}
+        bound = [card for card in bound if card.client_id not in links]
+        if held := [card for card in bound if (card.control_card is not None or authority_is_credentialless(card)
+                                               if uses is None else self._keeps_the_account(card, provider_id))]:
+            return {"ok": False, "error": "card_transactions_direct_write_refused", "removed": False,
+                    "message": "This account is bound by a project Card; the project must change it.",
+                    # their owner is asking, and hears where to take the account out
+                    **self._held(held, provider_id),
+                    "retryable": False, "status": 409}
+        for current in sorted(bound, key=lambda card: card.access_id):
+            accounts = dict(current.account_scope[provider_id])
             accounts.pop(account_id, None)
             scope = {p: dict(b) for p, b in (current.account_scope or {}).items()}
             if accounts:
@@ -13468,18 +13585,103 @@ class AutomationAccessService:
                                                     card_revision=current.card_revision + 1)))
         return members
 
+    def _keeps_the_account(self, card: CardAuthority, provider_id: str) -> bool:
+        """Whether the account can't be taken out of this Card of the person by the person alone.
+
+        A Control that a project, an agent's descriptor or another issuer governs changes with them. Beside a ``*`` a name
+        taken out would fall back to it: that would give more, not less.
+        """
+        control = authority_is_credentialless(card)
+        if card.control_card is None and not control:
+            return False
+        scope = card.account_scope or {}
+        return "*" in scope or "*" in (scope.get(provider_id) or {}) or control and (
+            card.issuer_kind == AGENT_DESCRIPTOR_ISSUER_KIND or self._issuers.is_managed(card.issuer_kind)
+            or self._managed_project_control(access_id=card.access_id, issuer_kind=card.issuer_kind, issuer_ref=card.issuer_ref,
+                                             grantor_subject=card.grantor_subject))
+
+    def _held(self, cards: Sequence[CardAuthority], provider_id: str) -> dict[str, Any]:
+        """For the account's owner, whose Cards these are: the names, and in ``held`` where each one is changed.
+
+        ``kind``: a "connection", or a "limit" over some. ``any_account``: it says so instead of naming the account.
+        ``by``: who changes the limit, its "person", the "program" of an agent, or "other". ``issuer_ref``: the limit's own
+        reference as it is stored; the app that made the limit knows its own by it, the Hub reads nothing out of it.
+        Beside a "connection" it speaks of the limit above it: what is changed there is the connection itself, by its person.
+        """
+        rows = []
+        for card in cards:
+            limit = authority_is_credentialless(card)
+            over, scope = card if limit else card.control_card, card.account_scope or {}
+            by = "person"
+            if over is not None:
+                holder = card.grantor_subject if limit else str(over.holder_subject or "") or card.grantor_subject
+                if over.issuer_kind == AGENT_DESCRIPTOR_ISSUER_KIND:
+                    by = "program"
+                elif self._issuers.is_managed(over.issuer_kind) or self._managed_project_control(
+                        access_id=card.access_id if limit else over.control_id, issuer_kind=over.issuer_kind,
+                        issuer_ref=over.issuer_ref, grantor_subject=holder):
+                    by = "other"
+            rows.append({"name": str(card.label or ""), "access_id": card.access_id, "kind": "limit" if limit else "connection",
+                         "any_account": "*" in scope or "*" in (scope.get(provider_id) or {}), "by": by,
+                         **({"issuer_ref": over.issuer_ref} if over is not None and over.issuer_ref else {})})
+        return {"held_by": _labels(cards), "held": sorted(rows, key=lambda row: (row["name"], row["access_id"]))}
+
+    async def account_uses(self, *, grantor_subject: str, provider_id: str, account_id: str,
+                           links: Collection[str] = ()) -> dict[str, Any]:
+        """Which of the person's own Cards hold the account, by name, and the mark of exactly this list."""
+        cards = await self._cards().list_active(subject_hash=_subject_key(grantor_subject))
+        bound = [card for card in cards if account_id in ((card.account_scope or {}).get(provider_id) or {})]
+        return _uses_of(bound, links)
+
+    async def accounts_in_settings(self, *, grantor_subject: str) -> list[tuple[str, str, str]]:
+        """The accounts that managed limits name, for a page that lists all of a person's accounts: the limit's own reference as
+        it is stored, the provider and the account. One read for all of them. These Cards carry no credential, so the list of the
+        person's Cards leaves them out; ``account_uses`` counts them."""
+        cards = await self._cards().list_active(subject_hash=_subject_key(grantor_subject))
+        named = {(card.issuer_ref, provider, account) for card in cards if card.issuer_ref and authority_is_credentialless(card)
+                 for provider, accounts in (card.account_scope or {}).items() for account in accounts or {} if "*" not in (provider, account)}
+        return sorted(named)
+
+    async def _controls_above(self, members: Sequence[tuple[CardAuthority, CardAuthority]]) -> tuple[dict[str, Any], ...]:
+        """Every Control over a member that isn't one itself, as a read the decision holds: it may not change meanwhile."""
+        targets = {(_subject_key(card.grantor_subject), card.access_id) for card, _ in members}
+        reads: dict[tuple[str, str], int] = {}
+        for current, _ in members:
+            card, seen = current, 0
+            while card.control_card is not None:
+                holder = str(card.control_card.holder_subject or "") or card.grantor_subject
+                key, seen = (_subject_key(holder), card.control_card.control_id), seen + 1
+                loaded = await self._cards().load(key[1], subject_hash=key[0])
+                if loaded is None or seen > 32:
+                    raise CallerWriteRefused("control_card_unresolvable")
+                card = loaded[0]
+                if key not in targets:
+                    reads[key] = card.card_revision
+        return tuple({"subject_hash": key[0], "access_id": key[1], "revision": reads[key]} for key in sorted(reads))
+
+    async def account_disconnect_refusal(self, *, grantor_subject: str, provider_id: str, account_id: str,
+                                         uses: str | None = None, links: Collection[str] = ()) -> dict[str, Any] | None:
+        """What would refuse ``disconnect_account_in_transaction`` because of a Card that keeps the account, or None. Asked before
+        anything else of the account ends; the transaction decides it again."""
+        if getattr(self, "_card_coordinator", None) is None:
+            return None
+        confirmed = {**({"links": links} if links else {}), **({} if uses is None else {"uses": uses})}
+        members = await self._account_binding_members(grantor_subject, provider_id, account_id, **confirmed)
+        return members if isinstance(members, dict) else None
+
     async def disconnect_account_in_transaction(
-        self, *, grantor_subject: str, provider_id: str, account_id: str,
+        self, *, grantor_subject: str, provider_id: str, account_id: str, uses: str | None = None,
+        links: Collection[str] = (),
     ) -> dict[str, Any] | None:
-        """W578: an account disconnect as ONE durable transaction, the account deleted only after COMMIT.
+        """An account disconnect as ONE durable transaction, the account deleted only after COMMIT.
 
         ``None`` only when Card transactions are off (the caller keeps its
         ordered path). Otherwise the account's incarnation is bound and
         ``account_delete`` names that exact incarnation. Every unbound Card
         binding the account is a group member, its candidate minus that
         account; when no Card binds it, the same decision carries the effect
-        alone, as a versioned effects-only input (card_effects.py; CodeApp,
-        7 October 2026 02:45 UTC), never an empty group. After ``begin`` the
+        alone, as a versioned effects-only input (card_effects.py),
+        never an empty group. After ``begin`` the
         account is fenced for this transaction and the Cards are listed again:
         a different set (a Card that gained the binding included) aborts,
         retryably. Then prepare (STAGE holds the incarnation), COMMIT and
@@ -13490,6 +13692,7 @@ class AutomationAccessService:
         bound = getattr(self, "_card_coordinator", None)
         if bound is None:
             return None
+        confirmed = {**({"links": links} if links else {}), **({} if uses is None else {"uses": uses})}
         accounts_for = getattr(self, "_account_stores_for", None)
         unavailable = {"ok": False, "error": "card_transactions_unavailable", "removed": False,
                        "retryable": True, "status": 503}
@@ -13513,7 +13716,7 @@ class AutomationAccessService:
         if not incarnation:
             return {"ok": True, "removed": False}
         try:
-            members = await self._account_binding_members(grantor_subject, provider_id, account_id)
+            members = await self._account_binding_members(grantor_subject, provider_id, account_id, **confirmed)
         except Exception:  # noqa: BLE001 - Cards unreadable (CardUnavailable, a store outage): retry
             _LOGGER.warning("[connection_hub.disconnect] binding Cards unreadable: account=%s", account_id,
                             exc_info=True)
@@ -13525,13 +13728,44 @@ class AutomationAccessService:
                   "payload": {"access_id": members[0][0].access_id if members else "",
                               "grantor_subject": grantor_subject, "provider_id": provider_id,
                               "account_id": account_id, "incarnation": incarnation}}
-        # W606: each credential-bearing member Card's handle row moves with the disconnect's decision.
+        # Each credential-bearing member Card's handle row moves with the disconnect's decision.
         bindings = await self._handle_binding_effects(members) if members else []
+        # A bound Card is changed as its binding's policy allows, and under the Controls it was read with.
+        gated: list[tuple[Callable[[], Awaitable[None]] | None, Any, CardAuthority]] = []
+        reads: tuple[dict[str, Any], ...] = ()
+
+        async def told(state: str) -> None:
+            for _, request, card in gated:
+                await caller_write_outcome(getattr(self, "_caller_writers", None), request, state=state,
+                                           card_revision=card.card_revision)
+
+        try:
+            reads = await self._controls_above(members)
+            for current, candidate in members:
+                if current.control_card is None:
+                    continue
+                gate, request = await self._enlisted_gate(
+                    candidate, expected_revision=current.card_revision, caller_write=CallerWrite("prune", grantor_subject))
+                gated.append((gate, request, candidate))
+        except CallerWriteRefused as exc:
+            await told("refused")
+            return {"ok": False, "error": "card_transactions_direct_write_refused", "reason": exc.reason, "removed": False,
+                    **self._held([card for card, _ in members if card.control_card is not None], provider_id),
+                    "retryable": False, "status": 409}
+        except Exception:  # noqa: BLE001 - nothing begun: a finite, retryable answer
+            _LOGGER.warning("[connection_hub.disconnect] a Control could not be read", exc_info=True)
+            await told("refused")
+            return unavailable
         if members:
-            participant_input = hub_group_participant_input(
-                members=[group_member(original=current, candidate=candidate, action="update")
-                         for current, candidate in members],
-                actor_subject=grantor_subject, actor_kind="grantor", effects=[effect, *bindings])
+            try:
+                participant_input = hub_group_participant_input(
+                    members=[group_member(original=current, candidate=candidate, action="update")
+                             for current, candidate in members],
+                    actor_subject=grantor_subject, actor_kind="grantor", effects=[effect, *bindings], reads=reads)
+            except DecisionRefused as exc:   # such as more Cards than one decision takes
+                await told("refused")
+                return {"ok": False, "error": "account_binding_not_pruned", "reason": str(exc), "removed": False,
+                        **self._held([card for card, _ in members], provider_id), "retryable": False, "status": 409}
         else:
             participant_input = hub_effects_participant_input(
                 subject_hash=subject_hash, effects=[effect], actor_subject=grantor_subject, actor_kind="grantor")
@@ -13544,35 +13778,43 @@ class AutomationAccessService:
             row = await decisions.begin(draft)
         except Exception:  # noqa: BLE001 - nothing begun: a finite, retryable answer
             _LOGGER.warning("[connection_hub.disconnect] account transaction could not begin", exc_info=True)
+            await told("refused")
             return unavailable
         transaction_id = row.transaction_id
         card_service = getattr(self._cards(), "card_service", None)
         try:
-            # Inside the abort scope (claude-main, #645): a failure to record the
+            # Inside the abort scope: a failure to record the
             # intent is an ABORT too, never a begun transaction left to recovery.
             await intents.record(CardGroupIntent(
                 transaction_id=transaction_id, intent_digest=row.intent.digest,
                 members=tuple(CardGroupMemberIntent(subject_hash=subject_hash, original=current,
                                                     candidate=candidate, action="update")
                               for current, candidate in members),
-                effects=(effect, *bindings), actor_subject=grantor_subject, actor_kind="grantor") if members else
+                effects=(effect, *bindings), actor_subject=grantor_subject, actor_kind="grantor",
+                reads=reads) if members else
                 CardEffectsIntent(transaction_id=transaction_id, intent_digest=row.intent.digest,
                                   subject_hash=subject_hash, effects=(effect,), actor_subject=grantor_subject,
                                   actor_kind="grantor"))
             if card_service is None:
                 raise DecisionRefused("card_transactions_unavailable")
             await card_service.reserve_accounts([(provider_id, account_id)], transaction_id=transaction_id)
-            again = await self._account_binding_members(grantor_subject, provider_id, account_id)
+            again = await self._account_binding_members(grantor_subject, provider_id, account_id, **confirmed)
             if (not isinstance(again, list) or [(c.access_id, c.card_revision) for c, _ in again]
                     != [(c.access_id, c.card_revision) for c, _ in members]):
                 raise DecisionRefused("card_account_binding_changed")
             await coordinator.prepare_existing(transaction_id)
+            for gate, request, candidate in gated:
+                if request is not None and request.change_digest != change_digest(candidate.to_dict()):
+                    raise CallerWriteRefused("caller_writer_candidate_changed")
+                if gate is not None:
+                    await gate()
         except BaseException as exc:
-            # claude-main #645 P2: nothing escapes undecided after begin. Every
+            # Nothing escapes undecided after begin. Every
             # refusal or failure before COMMIT is an ABORT, finished at once so
             # the fence is released; a failed abort is left to recovery.
             try:
                 await coordinator.decide(transaction_id, "aborted")
+                await told("refused")
                 await coordinator.finish(transaction_id)
             except Exception:  # noqa: BLE001 - recovery presumes the abort
                 _LOGGER.warning("[connection_hub.disconnect] abort not finished: transaction=%s", transaction_id,
@@ -13583,7 +13825,7 @@ class AutomationAccessService:
                         "status": 503}
             if not isinstance(exc, Exception):
                 raise  # cancellation propagates, after its transaction was aborted
-            if isinstance(exc, (DecisionRefused, CardTransactionRefused)):
+            if isinstance(exc, (DecisionRefused, CardTransactionRefused, CallerWriteRefused)):
                 return {"ok": False, "error": "account_binding_not_pruned", "reason": str(exc), "removed": False,
                         "retryable": True, "status": 409}
             _LOGGER.warning("[connection_hub.disconnect] account transaction refused: transaction=%s",
@@ -13591,6 +13833,7 @@ class AutomationAccessService:
             return {**unavailable, "reason": "card_transaction_aborted"}
         try:
             await coordinator.decide(transaction_id, "committed", witness_digest=participant_input["candidate_digest"])
+            await told("committed")
             await coordinator.finish(transaction_id)
         except Exception:  # noqa: BLE001 - decided or not, recovery finishes it; never claimed removed
             _LOGGER.warning("[connection_hub.disconnect] account transaction not finished: transaction=%s",
@@ -13618,7 +13861,7 @@ class AutomationAccessService:
         Never raises. A Card it could not prune (for example one with an
         unresolved transaction) is reported in ``not_pruned`` with ``ok``
         False, never skipped silently: its binding would otherwise survive
-        and revive on reconnect (W580 finding 2). The caller decides whether
+        and revive on reconnect. The caller decides whether
         the disconnect may proceed.
         """
         subject = _clean(grantor_subject)
@@ -13796,7 +14039,7 @@ class AutomationAccessService:
                 "status": 409,
             }
         try:
-            record = await self._managed_grant_base(record)  # W727
+            record = await self._managed_grant_base(record)
         except CardUnavailable as exc:
             return {
                 "ok": False,
@@ -13920,7 +14163,7 @@ class AutomationAccessService:
             # Audit A3: an edit that leaves nothing recognised is REFUSED, never
             # revoked, exactly as update_access does since the 2026-09-12
             # incident. The client holds tokens that point at this Card; an
-            # ordinary edit must never invalidate them (operator, 2026-10-07:
+            # ordinary edit must never invalidate them (the rule:
             # "changing what this token points into should not invalidate the
             # actual token the parties possess"). Revocation stays the explicit
             # delegated_access_revoke command.
@@ -13967,7 +14210,7 @@ class AutomationAccessService:
             label=new_label or record.label,
             card_revision=record.card_revision + 1,
         )
-        # W661 S5 (G2): a consent extension never adds or removes an application-managed grant or operation.
+        # A consent extension never adds or removes an application-managed grant or operation.
         changes = managed_grant_changes(
             extend_config, self._resource_grants(dict(updated.resource_grants)),
             self._resource_grants(dict(record.resource_grants)))
@@ -13976,7 +14219,7 @@ class AutomationAccessService:
             self._resource_grants(dict(record.resource_operations)))
         if changes:
             return managed_grant_refusal(changes)
-        # W727: a managed Card (the caller's own My Card, or a bound agent Card the project authorizes)
+        # A managed Card (the caller's own My Card, or a bound agent Card the project authorizes)
         # changes only through its project's transaction. ``expected_card_revision`` is the revision the
         # screen last saw, required for a managed Card only.
         forwarded = await self._forward_managed_grant(
@@ -14068,7 +14311,7 @@ class AutomationAccessService:
                 "retryable": True,
                 "status": 503,
             }
-        if loaded is None:
+        if loaded is None or is_loan_client(loaded[0].client_id):   # its access is for this app alone, never handed out
             return {"ok": False, "error": "delegated_access_not_found", "status": 404}
         record, state = loaded
         if record.grantor_subject != grantor_subject:
@@ -14079,7 +14322,7 @@ class AutomationAccessService:
         if mode_value not in ("reissue", "prolong"):
             return {"ok": False, "error": "invalid_renew_mode", "mode": mode_value}
         if record.source in (CREDENTIALLESS_CARD_SOURCE, PROJECT_PERSON_SELECTION_SOURCE):
-            # W735 (W730 row X2): a Control (P, C) and a person's My Card never carry an expiry (the Card model
+            # A Control (P, C) and a person's My Card never carry an expiry (the Card model
             # refuses one), so there is nothing to renew; named, rather than a manual/agent source refusal.
             return {
                 "ok": False,
@@ -14249,7 +14492,7 @@ class AutomationAccessService:
             }
         # The precondition read applies the shared Card fence, so a Card with
         # an unresolved transaction is refused BEFORE the credential's life is
-        # extended (W580 finding 1). A stage that lands after this read and
+        # extended. A stage that lands after this read and
         # before the commit is still refused at the commit, but the extension
         # is not undone: only one shared SQL transaction closes that (N1).
         try:
@@ -14274,9 +14517,9 @@ class AutomationAccessService:
             provenance=provenance,
         )
         if coordinated:
-            # Ops 13:19: a credential that has already ended is refused, Card
+            # A credential that has already ended is refused, Card
             # unchanged, exactly as before routing. The check is read-only and
-            # runs BEFORE the policy is asked (W580 F6, Ops 13:32), so no
+            # runs BEFORE the policy is asked, so no
             # decision is opened for a write that cannot happen. The effect
             # moves only live credentials, so one that ends later is not revived.
             credentials_live = getattr(store, "card_credentials_live", None)
@@ -14288,7 +14531,7 @@ class AutomationAccessService:
             except GrantStoreUnavailable as exc:
                 return {"ok": False, "error": "delegated_credential_store_unavailable",
                         "reason": exc.operation, "retryable": True, "status": 503}
-        # W580 F5: the binding's policy (and the prolong shape rule) decides
+        # The binding's policy (and the prolong shape rule) decides
         # BEFORE the credential's life is touched; a refusal extends nothing.
         try:
             pre_gate = await self._enlisted_gate(
@@ -14297,8 +14540,8 @@ class AutomationAccessService:
         except CallerWriteRefused as exc:
             return exc.to_dict()
         # Under the ONE protocol the credential's life is a decision-bound
-        # effect: one ABSOLUTE deadline, applied only after the COMMIT (W582,
-        # Ops 13:16). Without a coordinator (not yet composed) the direct
+        # effect: one ABSOLUTE deadline, applied only after the COMMIT.
+        # Without a coordinator (not yet composed) the direct
         # extension below runs only after the policy allowed it (F5).
         lifetime = [{"kind": "credential_lifetime", "key": "card",
                      "payload": {"access_id": record.access_id, "expires_at": int(new_expires_at),
@@ -14306,7 +14549,7 @@ class AutomationAccessService:
                                  **({} if chosen else {"moves_with_use": True})}}] if coordinated else []
 
         async def ended_after_decision() -> dict[str, Any]:
-            # W580 F6: the policy was asked, so its decision is finalized
+            # The policy was asked, so its decision is finalized
             # refused like every other refused bound write, never left open.
             await caller_write_outcome(getattr(self, "_caller_writers", None), pre_gate[1],
                                        state="refused", card_revision=committed_revision)
@@ -14401,7 +14644,7 @@ class AutomationAccessService:
         if refused is not None:
             return _managed_revoke_refusal(refused, record)
         if record.control_card is not None:
-            # W578: ending a Card bound under a Control (a person's My Card, a
+            # Ending a Card bound under a Control (a person's My Card, a
             # project-bound agent Card) changes the authority its Control's
             # owner relies on, so while Card transactions are on only that
             # owner's transaction may end it; until it is enlisted it refuses.
@@ -14445,7 +14688,7 @@ class AutomationAccessService:
             )
         except IssuerWriteRefused as exc:
             return exc.to_dict()
-        # W578: a revoke of a bound Card is decided by its binding's policy.
+        # A revoke of a bound Card is decided by its binding's policy.
         caller_request = None
         if before_commit is None:
             try:
@@ -14581,6 +14824,7 @@ __all__ = [
     "NamedServiceDiscoveryFactory",
     "RelayFactory",
     "ResourceOverlayProvider",
+    "ServerToolsProvider",
     "notify_delegated_access_changed",
     "register_delegated_access_live_session",
 ]
@@ -14588,9 +14832,9 @@ __all__ = [
 
 
 def _managed_revoke_refusal(refused: Mapping[str, Any], record: Any) -> dict[str, Any]:
-    """The W578 refusal of a managed Card's revoke, naming the project action that ends that kind (W729).
+    """The refusal of a managed Card's revoke, naming the project action that ends that kind.
 
-    The error and status stay W578's, so a screen that knows that code keeps working; ``reason`` and
+    The error and status stay as they were, so a screen that knows that code keeps working; ``reason`` and
     ``message`` come from the project domain (managed_card_edit_forward.managed_revoke_reason).
     """
     from .managed_card_edit_forward import managed_revoke_reason

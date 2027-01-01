@@ -144,7 +144,7 @@ def reconcile_selection(
                 )
             continue
         cfg = config.card_selector_config(resource)
-        wildcard = _clean(getattr(cfg, "resource", "")).rstrip("/") == "*"
+        wildcard = _clean(getattr(cfg, "resource", "")).rstrip("/") == "*" or getattr(cfg, "tools_from_server", False)
         offered = {
             _clean(getattr(tool, "name", "")): {
                 _clean(grant)

@@ -63,7 +63,7 @@ CARD_LOCK_WAIT_SECONDS = 30.0
 # A slice section guards one small file write and may sit inside a Card section
 # (a consent's STAGE), so it waits far less than the Card section's budget.
 SLICE_LOCK_WAIT_SECONDS = 5.0
-# W704: the OAuth issuance request section's file layer: a fixed set of stripe files, never one per request.
+# The OAuth issuance request section's file layer: a fixed set of stripe files, never one per request.
 OAUTH_REQUEST_LOCK_DIR = ".oauth-request-locks"
 OAUTH_REQUEST_LOCK_STRIPES = 256
 BeforeCardCommit = Callable[[], Awaitable[None]]
@@ -189,7 +189,7 @@ TXN_SECTION_SHARDS = 256
 
 def txn_section_lock_path(store: Any, txn: str) -> Any:
     """The file of a card-version txn's own section: one of TXN_SECTION_SHARDS fixed files chosen by the txn's
-    digest, so lock files stay bounded (Mint N-P1: a per-txn file would grow with every late rollback). The lock
+    digest, so lock files stay bounded. The lock
     resource stays per txn (under R its Redis key expires with its TTL); unrelated txns on one shard only wait."""
     import hashlib
 
@@ -230,7 +230,7 @@ class DelegatedCardService:
 
     @asynccontextmanager
     async def _account_binding_mark(self, current: Any, candidate: CardAuthority, *, subject_hash: str):
-        """W578: hold this direct write's mark on every account it adds; refuse a disconnect's fence."""
+        """Hold this direct write's mark on every account it adds; refuse a disconnect's fence."""
         from .account_fence import AccountFenceRefused, binding_mark
 
         try:
@@ -241,7 +241,7 @@ class DelegatedCardService:
             raise CardConflict(exc.reason) from None
 
     async def card_section_held(self, subject_hash: str, access_id: str) -> bool:
-        """W578: whether that Card's mutation section is held right now, by the bound production lock."""
+        """Whether that Card's mutation section is held right now, by the bound production lock."""
         try:
             async with self._mutation_lock(
                 lock_path=self._lock_path(subject_hash=subject_hash, access_id=access_id),
@@ -253,7 +253,7 @@ class DelegatedCardService:
             return True
 
     async def reserve_accounts(self, accounts: Any, *, transaction_id: str) -> None:
-        """W578: fence these connected accounts for a disconnect transaction (see ``account_fence``)."""
+        """Fence these connected accounts for a disconnect transaction (see ``account_fence``)."""
         from .account_fence import AccountFenceRefused, reserve_accounts
         from .transaction_store import CardTransactionRefused
 
@@ -283,7 +283,7 @@ class DelegatedCardService:
         )
 
     def _account_fence_section(self, provider_id: str, account_id: str):
-        """W578: one account fence's section of the bound production mutation lock."""
+        """One account fence's section of the bound production mutation lock."""
         from .account_fence import FENCES_DIRNAME, account_key
 
         key = account_key(provider_id, account_id)
@@ -335,7 +335,7 @@ class DelegatedCardService:
         )
 
     def oauth_request_section(self, decision_request_id: str, *, wait_seconds: float = CARD_LOCK_WAIT_SECONDS):
-        """W704: the composed mutation lock (proc-only; under R the KDCube Redis cluster lock, then the observed
+        """The composed mutation lock (proc-only; under R the KDCube Redis cluster lock, then the observed
         file lock) for ONE OAuth issuance request. Its plan, begin, record and bind, and the cleanup of its
         planned candidate, all take this section first; a Card section nests inside it, never the reverse.
 
@@ -365,11 +365,11 @@ class DelegatedCardService:
 
     @asynccontextmanager
     async def _card_version_sections(self, cards: Any):
-        """W661 v6.2: every member Card's mutation lock, in sorted (subject_hash, access_id) order.
+        """Every member Card's mutation lock, in sorted (subject_hash, access_id) order.
 
         The lock is a flock that never expires or is stolen (CardMutationLock). Started writes are drained
         INSIDE the locks (drain_writes_before_release), so a cancelled call's to_thread write cannot land
-        after a lock is released (EMain's late-write question, 16:3xZ).
+        after a lock is released.
         """
         from contextlib import AsyncExitStack
         from ..durable_io import drain_writes_before_release
@@ -384,7 +384,7 @@ class DelegatedCardService:
                                  now: datetime, effects: Any = (), request_id: str = "", actor: Any = None,
                                  prepare: Any = None, binding: Any = None,
                                  active_catalog: Any = None, reads: Any = ()) -> list[dict[str, Any]]:
-        """W661 STAGE: the members' next versions, not yet final; ``members`` = (subject_hash, access_id,
+        """The members' next versions, not yet final; ``members`` = (subject_hash, access_id,
         base_version | None, candidate). Answers links only: card, version, checksum.
 
         ``now`` is the request's own time (contract: "who and when are fields of the record"), never this
@@ -395,7 +395,7 @@ class DelegatedCardService:
         try:
             # One lock order for every card-version operation: the txn's own section first, then the member
             # (and read) Cards in the one sorted order. A ROLLBACK or PUBLISH of the same txn that found no
-            # members yet therefore still serializes with this STAGE (Spark, R+PG run 11 Oct).
+            # members yet therefore still serializes with this STAGE.
             async with self._txn_section(txn), \
                     self._card_version_sections([(m[0], m[1]) for m in members] + [(r[0], r[1]) for r in reads]):
                 return await card_version_stage(self._store, txn=txn, request_digest=request_digest, catalog=catalog,
@@ -430,7 +430,7 @@ class DelegatedCardService:
 
         The txn's own section is always taken first (the order STAGE uses too), so an operation that found no
         members yet cannot interleave with a same-txn STAGE that is creating them: without it, a ROLLBACK
-        holding no Card lock could act on a marker a concurrent STAGE had just written (R+PG run, 11 Oct).
+        holding no Card lock could act on a marker a concurrent STAGE had just written.
         """
         for _ in range(3):
             expected = sorted(set(await self._card_version_members(txn)))
@@ -445,12 +445,12 @@ class DelegatedCardService:
 
     async def publish_card_version(self, *, txn: str, run_effect: Any = None,
                                    binding: Any = None) -> list[dict[str, Any]]:
-        """W661 PUBLISH: base fence, current.json, marker published, then the recorded effects.
+        """Base fence, current.json, marker published, then the recorded effects.
 
         Serving stays consistent as in decide_transaction: each member's
         projection is marked updating before its current.json moves, and its
-        durable current is installed after (live 10 Oct: without this a
-        person Control served v12 for an hour after PB published v13).
+        durable current is installed after (seen live: without this a
+        person Control served v12 for an hour after the project host published v13).
         """
         from .transaction_store import card_version_publish, card_version_txn_id, read_card_version_marker
 
@@ -474,7 +474,7 @@ class DelegatedCardService:
                         current = await self._store.read_current(subject_hash=member["subject_hash"],
                                                                  access_id=access_id)
                         if current is not None and current.revision_name == member["revision_name"]:
-                            continue  # W756: never clear the cache fence of an unfinished publication.
+                            continue  # Never clear the cache fence of an unfinished publication.
                         await self._cache.finalize_removal(access_id, mutation_id=mutation_id)
                     except Exception:  # noqa: BLE001 - an unreleased marker only expires; readers stay closed
                         pass
@@ -485,7 +485,7 @@ class DelegatedCardService:
 
     async def rollback_card_version(self, *, txn: str, run_effect: Any = None, release: Any = None,
                                     binding: Any = None, links: Any = (), at: Any = None) -> str:
-        """W661 ROLLBACK: rolled_back | already_published | unknown_txn; never removes a published version.
+        """Rolled_back | already_published | unknown_txn; never removes a published version.
 
         A ROLLBACK that finds the txn published finishes that PUBLISH, so the
         members' durable current is served afterwards either way.
@@ -566,7 +566,7 @@ class DelegatedCardService:
                                       compensation_at: Any = None) -> dict[str, Any]:
         """v6.3 item 7: restore the pre-``txn`` content as a NEW version, fenced on txn's exact version.
 
-        Runs only for a conclusively uncommitted PB outcome (PB decides under its row lock). Never overwrites a
+        Runs only for a conclusively uncommitted the project host outcome (the project host decides under its row lock). Never overwrites a
         successor (compensation_superseded), never rewinds, copies no Card body out of the Hub. The restore is
         an ordinary STAGE + PUBLISH of the deterministic compensation txn, so a retry is idempotent.
         """
@@ -604,7 +604,7 @@ class DelegatedCardService:
         return {"state": "already_compensated" if done else "compensated", "members": members}
 
     def _collection_section(self, collection_id: str):
-        """W651 retention: one sealed collection's lock, taken OUTERMOST (before any Card section) by
+        """One sealed collection's lock, taken OUTERMOST (before any Card section) by
         every stage and finish that resolves the collection and by the sweep, in that one fixed order."""
         from .card_read_collection import collection_lock_path
 
@@ -645,7 +645,7 @@ class DelegatedCardService:
             raise CardConflict("card_mutation_lock_timeout") from exc
 
     async def sweep_expired_collections(self, *, now: int, limit: int = 8) -> dict[str, int]:
-        """W651 retention, bounded per call: delete sealed collections whose deadline passed and that no
+        """Delete sealed collections whose deadline passed and that no
         in-flight transaction names (``protected_collections``); zero horizon beyond the deadline (Main,
         2026-10-09). Eligibility is re-read under the collection's lock, so a concurrent PREPARE either
         completes first (and protects it) or finds it gone (``card_read_collection_unknown``)."""
@@ -723,7 +723,7 @@ class DelegatedCardService:
                 await self._reconcile(
                     access_id=authority.access_id, current=current, moment=moment
                 )
-                # W578: a write that ADDS a connected account marks it before
+                # A write that ADDS a connected account marks it before
                 # the durable commit, so a disconnect fencing that account sees
                 # it (and this write sees the disconnect's fence).
                 renewed = current is not None and only_renews(current[1], authority, now=moment)
@@ -769,23 +769,23 @@ class DelegatedCardService:
         catalog: str = "", group: Mapping[str, Any] | None = None, collection: Mapping[str, Any] | None = None,
         collection_reads: Any = (), candidate_link: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """W578: stage one Card of a cross-realm transaction under its mutation fence; nothing is served.
+        """Stage one Card of a cross-realm transaction under its mutation fence; nothing is served.
 
-        W502 lane D: ``collection`` and its resolved ``collection_reads`` hold the
+        ``collection`` and its resolved ``collection_reads`` hold the
         dependencies by reference instead of ``reads`` (transaction_store.stage).
 
         ``effects`` are the writer's non-Card changes, recorded in the prepared
-        receipt and applied only when FINISH materializes a COMMITTED decision
-        (W580 F1/F3/F4); an ABORT discards them. Their prepare hook runs after
+        receipt and applied only when FINISH materializes a COMMITTED decision;
+        an ABORT discards them. Their prepare hook runs after
         the receipt is written, so a failed prepare refuses the stage but the
         Card stays fenced (card_transaction_unresolved) until the coordinator
-        records the ABORT and finishes it (Ops 13:05 correction).
+        records the ABORT and finishes it.
 
         The serving projection is marked updating with the transaction's own
         mutation id BEFORE the first durable write, so no cached resolver
-        serves BEFORE while the Card is undecided or after PB committed it
-        (Ops F8). When the marker expires, a cache miss reads durable state,
-        which refuses while undecided or follows PB's recorded decision. A
+        serves BEFORE while the Card is undecided or after the project host committed it.
+        When the marker expires, a cache miss reads durable state,
+        which refuses while undecided or follows the project host's recorded decision. A
         replay keeps its own marker; a refused stage releases it; decide and
         abort finalize it with the same id.
         """
@@ -794,7 +794,7 @@ class DelegatedCardService:
         mutation_id = transaction_mutation_id(transaction_id)
         access_id = candidate.access_id
         try:
-            # W502 read reservations: the candidate's section and every dependency
+            # The candidate's section and every dependency
             # Card's section, taken in one sorted order so stages cannot deadlock.
             async with AsyncExitStack() as sections:
                 keys = sorted({(subject_hash, access_id), *((r["subject_hash"], r["access_id"])
@@ -805,7 +805,7 @@ class DelegatedCardService:
                         subject_hash=section_subject, access_id=section_access))
                 existing = await read_receipt(self._store, transaction_id)
                 if existing is None:
-                    # A fresh stage passes the full shared fence (Ops F2); a
+                    # A fresh stage passes the full shared fence; a
                     # replay of this transaction's own prepared receipt is
                     # validated by stage() itself, which this fence would refuse.
                     await self._assert_no_lifecycle_preparation(subject_hash=subject_hash, access_id=access_id)
@@ -818,7 +818,7 @@ class DelegatedCardService:
                             renewed=_transaction_only_renews(original, candidate, effects, now=now))
                     except Exception as exc:
                         raise CardServingUnavailable("serving_state_unavailable", access_id=access_id) from exc
-                # W578: a staged write that ADDS a connected account holds its mark
+                # A staged write that ADDS a connected account holds its mark
                 # until its own decision, when the binding becomes live.
                 await self._mark_staged_binding(transaction_id, subject_hash, original, candidate)
                 try:
@@ -846,17 +846,17 @@ class DelegatedCardService:
         self, *, transaction_id: str, intent_digest: str, decision: str, subject_hash: str, access_id: str,
         reason: str = "", now: int | None = None,
     ) -> dict[str, Any]:
-        """W578: materialize the coordinator's recorded decision, keeping serving consistent.
+        """Materialize the coordinator's recorded decision, keeping serving consistent.
 
         For COMMITTED the serving projection is marked updating BEFORE the
         receipt rename (the one visibility point), so no resolver serves the
-        broader BEFORE as current after a narrowing commit (Ops F3); the
+        broader BEFORE as current after a narrowing commit; the
         after-state is installed after it. The serving mutation id is derived
         from the transaction, so a retry owns the marker an earlier attempt
         left. A replay of an already committed decision skips the mark (the
         rename already happened) and re-installs the after-state over its own
         marker, an absent key or an older projection; one already served is
-        left as it is, so finishing COMMITTED succeeds (Ops F7). A serving
+        left as it is, so finishing COMMITTED succeeds. A serving
         failure after the rename raises CardServingUnavailable and the
         decision stands. ABORTED serves nothing new and releases this
         transaction's marker, if one was left.
@@ -878,7 +878,7 @@ class DelegatedCardService:
                         raise CardServingUnavailable("serving_state_unavailable", access_id=access_id) from exc
                 decided = await decide(self._store, transaction_id=transaction_id, intent_digest=intent_digest,
                                        decision=decision, reason=reason)
-                # W578: decided either way, a staged binding is now live or gone; its mark goes.
+                # Decided either way, a staged binding is now live or gone; its mark goes.
                 self._clear_staged_binding_from_receipt(transaction_id, decided)
                 if decided["state"] == "committed" and decided.get("effects"):
                     # Effects before serving: readers refuse until they are applied.
@@ -934,19 +934,19 @@ class DelegatedCardService:
         effects: Any = (), reads: Any = (), catalog: str = "", collection: Mapping[str, Any] | None = None,
         actor_subject: str | None = None, now_epoch: int | None = None, candidate_links: Any = None,
     ) -> dict[str, Any]:
-        """W578: stage a card group (several Cards) under ONE transaction decision.
+        """Stage a card group (several Cards) under ONE transaction decision.
 
         ``members`` are ``(subject_hash, original or None, candidate, action)``,
         in the group's canonical (subject_hash, access_id) order. Each member's
         action is checked against its original exactly as the caller-writer
-        gate checks a bound write (EMain Q3): only attach binds and only detach
+        gate checks a bound write: only attach binds and only detach
         unbinds, create only for an absent original, update and reset keep
         the protected fields, revoke publishes only an ended state. The
         aggregate receipt is written first, every member is staged under its
         own Card section, and the aggregate is marked staged last; the group's
         reads, catalog and effects ride on its lead member.
 
-        Locking (W578 rule, kept for W502 lane D, Main 23:22Z): every read,
+        Locking: every read,
         enumerated or a sealed collection's leaf, is verified and fenced
         atomically with the LEAD member, in one sorted section over the lead's
         candidate and every read, before any other member stages; each other
@@ -966,7 +966,7 @@ class DelegatedCardService:
                 collection_lock_path(self._store, collection_id)
             except (CardStorageError, KeyError, TypeError) as exc:
                 raise CardTransactionRefused("card_read_collection_id_invalid") from exc
-        # W651: the collection's lock OUTERMOST, then the Card sections each step takes (one fixed order).
+        # The collection's lock OUTERMOST, then the Card sections each step takes (one fixed order).
         async with self._optional_collection_section(collection_id):
             return await self._stage_group(
                 transaction_id=transaction_id, intent_digest=intent_digest, participant=participant,
@@ -991,7 +991,7 @@ class DelegatedCardService:
             raise CardTransactionRefused("card_transaction_group_invalid")
         if candidate_links is not None and len(candidate_links) != len(ordered):
             raise CardTransactionRefused("card_transaction_group_invalid")
-        # W502 lane D: the group's dependencies by reference to the Hub's own sealed collection.
+        # The group's dependencies by reference to the Hub's own sealed collection.
         collection_ref, collection_reads = None, []
         if collection is not None:
             from .card_read_collection import resolve_collection
@@ -1036,7 +1036,7 @@ class DelegatedCardService:
                 refusal = (binding_change_refusal(action, before, after)
                            or (None if candidate.state != CARD_STATE_ACTIVE else "card_group_revoke_not_ended"))
             elif action == "recreate":
-                # W502: a fresh Card in place of a revoked one (newly invited): same id and
+                # A fresh Card in place of a revoked one (newly invited): same id and
                 # grantor, the next revision, and only from a revoked original.
                 refusal = (None if (original.state == CARD_STATE_REVOKED and candidate.state == CARD_STATE_ACTIVE
                                     and candidate.access_id == original.access_id
@@ -1091,7 +1091,7 @@ class DelegatedCardService:
         self, *, transaction_id: str, intent_digest: str, decision: str, reason: str = "",
         now: int | None = None,
     ) -> dict[str, Any]:
-        """W578: materialize the group's one recorded decision on every member, then the aggregate.
+        """Materialize the group's one recorded decision on every member, then the aggregate.
 
         The lead member first: it carries the group's effects, applied before
         any member is served, so no member is served AFTER without them. A
@@ -1113,7 +1113,7 @@ class DelegatedCardService:
         from .transaction_store import CardTransactionRefused, finish_group, read_receipt
 
         if decision == "committed" and not group["staged"]:
-            # EMain F1: never commit any member of a group that was not staged as a whole.
+            # Never commit any member of a group that was not staged as a whole.
             raise CardTransactionRefused("card_transaction_not_staged")
         for member in group["members"]:
             if await read_receipt(self._store, member["transaction_id"]) is None:
@@ -1123,13 +1123,13 @@ class DelegatedCardService:
                 subject_hash=member["subject_hash"], access_id=member["access_id"], reason=reason, now=now)
         finished = await finish_group(self._store, transaction_id=transaction_id, intent_digest=intent_digest,
                                       decision=decision, reason=reason)
-        await self.release_accounts(transaction_id)  # W578: a disconnect's fences end with its decision
+        await self.release_accounts(transaction_id)  # A disconnect's fences end with its decision
         return finished
 
     async def stage_read_set_transaction(
         self, *, transaction_id: str, intent_digest: str, participant: str, reads: Any = (), catalog: str = "",
     ) -> dict[str, Any]:
-        """W578: hold Cards, absences and the active catalog under one decision; write and serve nothing.
+        """Hold Cards, absences and the active catalog under one decision; write and serve nothing.
 
         Every read Card's section is taken in one sorted order (as a stage takes
         its dependency sections), each read is verified at its revision and
@@ -1155,7 +1155,7 @@ class DelegatedCardService:
         count: int, catalog: str = "", scope: str | None = None, deadline: int | None = None,
         actor_subject: str | None = None, now: int | None = None,
     ) -> dict[str, Any]:
-        """W502 lane D: hold a Hub-sealed collection's Cards, absences and catalog under one decision.
+        """Hold a Hub-sealed collection's Cards, absences and catalog under one decision.
 
         The reads come from the Hub's own sealed collection, never from the
         initiator's intent; they are taken in the same sorted section order as a
@@ -1214,7 +1214,7 @@ class DelegatedCardService:
     async def decide_read_set_transaction(
         self, *, transaction_id: str, intent_digest: str, decision: str, reason: str = "",
     ) -> dict[str, Any]:
-        """W578: the recorded decision releases a read set's fences; nothing was staged, nothing is served."""
+        """The recorded decision releases a read set's fences; nothing was staged, nothing is served."""
         from .transaction_store import _receipt_collection_id, finish_read_set, is_read_collection_receipt, read_receipt
 
         receipt = await read_receipt(self._store, transaction_id)
@@ -1226,7 +1226,7 @@ class DelegatedCardService:
     async def stage_effects_transaction(
         self, *, transaction_id: str, intent_digest: str, participant: str, subject_hash: str, effects: Any,
     ) -> dict[str, Any]:
-        """W578: an effects-only transaction (card_effects.py): no Card, one owner's bounded effects.
+        """An effects-only transaction (card_effects.py): no Card, one owner's bounded effects.
 
         Inside the section of every account the effects delete (taken in one
         sorted order, the same sections the fence's reserve and release take):
@@ -1265,7 +1265,7 @@ class DelegatedCardService:
     async def decide_effects_transaction(
         self, *, transaction_id: str, intent_digest: str, decision: str, reason: str = "",
     ) -> dict[str, Any]:
-        """W578: materialize an effects-only transaction's recorded decision; idempotent; re-driven by recovery.
+        """Materialize an effects-only transaction's recorded decision; idempotent; re-driven by recovery.
 
         COMMITTED applies every effect exactly once (account_delete deletes the
         pinned incarnation and finishes its index and credential cleanup);
@@ -1294,7 +1294,7 @@ class DelegatedCardService:
 
     async def abort_unstaged_effects(self, *, transaction_id: str, intent_digest: str,
                                      effects: Any) -> dict[str, Any]:
-        """W578: tombstone an effects-only transaction never prepared here, then release its fence.
+        """Tombstone an effects-only transaction never prepared here, then release its fence.
 
         Under the same account sections its STAGE takes, so a late stage either
         finished first (its receipt is returned and finished through the
@@ -1319,7 +1319,7 @@ class DelegatedCardService:
 
     async def abort_unstaged_transaction(self, *, transaction_id: str, subject_hash: str,
                                          access_id: str, intent_digest: str = "") -> dict[str, Any]:
-        """W581 F1 under the Card's section (Ops B2): tombstone a transaction never prepared here.
+        """Tombstone a transaction never prepared here.
 
         Inside the same section every stage of this Card takes, so an in-flight
         stage either finished first (its receipt exists: returned as is, and
@@ -1334,7 +1334,7 @@ class DelegatedCardService:
                 if existing is not None:
                     return existing
                 tombstone = await abort_unstaged(self._store, transaction_id, intent_digest=intent_digest)
-                await self.release_accounts(transaction_id)  # W578: presumed abort releases a crashed fence
+                await self.release_accounts(transaction_id)  # Presumed abort releases a crashed fence
                 try:
                     await self._cache.finalize_removal(access_id, mutation_id=transaction_mutation_id(transaction_id))
                 except Exception:  # noqa: BLE001 - it only expires; readers stay closed meanwhile
@@ -1370,7 +1370,7 @@ class DelegatedCardService:
         self._effect_applier = applier
 
     async def _decided_only_renews(self, receipt: Mapping[str, Any], saved: CardAuthority, *, moment: int) -> bool:
-        """Whether a committed transaction only renewed its Card's key (W2538: a renewal is not announced).
+        """Whether a committed transaction only renewed its Card's key.
 
         It reads the one revision the transaction replaced. When that can't be read, the save counts as a change.
         """
@@ -1392,7 +1392,7 @@ class DelegatedCardService:
         When ``committing`` (the prepared receipt of a recorded COMMITTED), a
         projection already serving exactly its AFTER also satisfies the mark:
         a reader restored it from durable state once the stage marker expired
-        and PB had decided, so nothing broader can be served (Ops F9).
+        and the project host had decided, so nothing broader can be served.
         """
 
         try:
@@ -1500,7 +1500,7 @@ class DelegatedCardService:
         This is a writer's precondition read, so it applies the shared fence
         first: a Card with an unresolved transaction or preparation is refused
         here, before the writer makes any side write (a minted credential, an
-        invocation policy), not only later at commit (Ops 11:22). The commit
+        invocation policy), not only later at commit. The commit
         still rechecks it."""
         await self._assert_no_lifecycle_preparation(subject_hash=subject_hash, access_id=access_id)
         current = await self._store.read_current_authority(

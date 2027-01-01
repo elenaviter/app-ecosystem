@@ -103,7 +103,7 @@ test('widget integration sends the pair, keeps 409 results and refreshes reads w
   assert.match(slice, /applyDelegatedAccessRevokeResult\(/)
 })
 
-// W2212: a Revoke compares the rights, the holder and the state of the Card,
+// A Revoke compares the rights, the holder and the state of the Card,
 // never its revision alone. These are exactly the fields that count.
 test('the fields that count are named: rights, holder, state', () => {
   assert.deepEqual([...REVOKE_RIGHTS_FIELDS], [

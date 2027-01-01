@@ -1,10 +1,26 @@
 bundle:
   repo: "https://github.com/elenaviter/app-ecosystem.git"
-  ref: "2026.09.02.1410"
+  ref: "2026.12.30.1800"
   description: |
-    Release 2026.09.02.1410 for connection-hub@1-0.
+    Release 2026.12.30.1800 for connection-hub@1-0.
 
     Highlights
+
+    - A project can use connected accounts and outside services allowed in its settings.
+      Account owners control the permissions that their accounts carry.
+    - Approval requests show the action and files covered by a call. Projects can allow
+      account owners to choose a standing permission per sending tool.
+    - External MCP changes can require a new project approval. Sign-in uses addresses
+      belonging to the configured service. A permitted call can run on a person's machine.
+    - Removing an account ends its project connections. Suspending an agent pauses its
+      access to accounts and services until it is restored.
+    - Device approvals take place on the application's page, where a repeated approval
+      can recover its earlier result. Project mailboxes use an allowed recipient list
+      and an hourly limit.
+
+    Previous release 2026.09.02.1410
+
+    Highlights from that release
 
     - Adds provider-console OAuth clients for MCP providers that support neither
       Client ID Metadata Documents nor dynamic client registration.

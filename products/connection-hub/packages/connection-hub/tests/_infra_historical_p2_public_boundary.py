@@ -1,9 +1,9 @@
-"""Owned W691 historical public-handler composition controls.
+"""Historical public-handler composition controls.
 
 Real signed handler, generic planner, Card version port/service/files, SDK
 observed file lock and fixture Redis nonces. Catalog resolution and serving
 cache are explicit author fixtures; handle effects use declared stand-ins.
-No production PB SQL, Docker-share exclusion, R/P or deployed E2E claim.
+No production the project host SQL, Docker-share exclusion, R/P or deployed E2E claim.
 Every operation reconstructs its host and store from disk, not a prior plan.
 """
 from __future__ import annotations
@@ -29,8 +29,8 @@ from connection_hub.delegated_credentials.cards.store import BundleStorageDelega
 from kdcube_ai_app.apps.chat.sdk.integrations.connection_hub.delegated_credentials.cards.service import _kdcube_card_mutation_lock
 from service_foundation.coordination.durable_wire import canonical_json_bytes
 
-import test_w607_existing_card_selection_plan as selection
-import test_w661_card_version_operation as wire
+import test_existing_card_selection_plan as selection
+import test_card_version_operation as wire
 from test_card_service import _Cache
 
 

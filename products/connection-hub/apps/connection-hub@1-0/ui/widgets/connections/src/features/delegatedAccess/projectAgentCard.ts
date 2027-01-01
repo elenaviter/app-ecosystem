@@ -1,4 +1,4 @@
-// W319: open another person's agent Card through a project the agent attends.
+// Open another person's agent Card through a project the agent attends.
 //
 // Connection Hub keeps a Card under its owner, so a project's other admins
 // never find it in their own Card list. A board link carries the project; the
@@ -6,7 +6,7 @@
 // the board whether this person is the owner, an admin of a project the agent
 // attends now (open and change), or a platform admin (open only).
 //
-// W319 slice 2: an agent its owner shared with the person opens the same way,
+// An agent its owner shared with the person opens the same way,
 // without a project (the link says `shared=1`); Connection Hub decides the
 // share itself: view opens read-only, edit also changes the Card.
 

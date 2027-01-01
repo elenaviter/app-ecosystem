@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W661 scope B: a Card version held by LINK, never by a copy of its body.
+"""A Card version held by LINK, never by a copy of its body.
 
 Operator rule: "each card has it data ONCE. others LINK". A record that has to name a Card version
 (the OAuth issuance plan, lane 4; the Hub's intent v2, lane 3) stores only

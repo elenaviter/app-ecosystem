@@ -58,6 +58,7 @@ from connection_hub.delegated_gateway.routing import (
 )
 
 DEFAULT_MAX_ARGUMENT_BYTES = 256 * 1024
+HARD_MAX_ARGUMENT_BYTES = 10 * 1024 * 1024   # for a provider that takes more than the default
 DEFAULT_MAX_RESULT_BYTES = 1024 * 1024
 DEFAULT_MAX_TOOLS = 512
 
@@ -75,7 +76,7 @@ _POLICY_DENIAL_REASONS = frozenset(
 
 _PROVIDER_ADMISSION_REASONS = frozenset(
     {
-        # Remote A2A connectors (W937): a task belongs to the Card that sent it.
+        # Remote A2A connectors: a task belongs to the Card that sent it.
         "a2a_context_not_found",
         "a2a_task_not_found",
         "operation_arguments_invalid",
@@ -200,6 +201,8 @@ class DelegatedMCPGateway:
                         description=tool.description,
                         input_schema=tool.input_schema,
                         output_schema=tool.output_schema,
+                        shown_files=tool.shown_files,
+                        place_for_files=tool.place_for_files,
                     )
                 )
                 if len(listed) > self._max_tools:
@@ -226,17 +229,25 @@ class DelegatedMCPGateway:
                     "access_describe_arguments_invalid", tool_name=requested
                 )
             payload = dict(arguments or {})
-            unknown = set(payload) - {"include_requestable"}
+            unknown = set(payload) - {"include_requestable", "for_tool"}
+            for_tool = payload.get("for_tool")
             if unknown or not isinstance(
                 payload.get("include_requestable", False), bool
-            ):
+            ) or ("for_tool" in payload and (
+                not isinstance(for_tool, str) or not 1 <= len(for_tool.strip()) <= 128
+                or payload.get("include_requestable", False)
+            )):
                 raise DelegatedGatewayError(
                     "access_describe_arguments_invalid", tool_name=requested
                 )
-            card, description = await self._describe_current_access(
-                caller,
-                include_requestable=bool(payload.get("include_requestable", False)),
-            )
+            if for_tool is not None:
+                card = await self._current_card(caller, require_active=True)
+                description = await self._describe_tool(caller, card, for_tool.strip())
+            else:
+                card, description = await self._describe_current_access(
+                    caller,
+                    include_requestable=bool(payload.get("include_requestable", False)),
+                )
             return GatewayCallResult(
                 result=ProviderCallResult.from_value(description),
                 access_id=card.access_id,
@@ -251,7 +262,7 @@ class DelegatedMCPGateway:
                 descriptor_digest=canonical_digest(ACCESS_DESCRIBE_SCHEMA),
             )
 
-        call_arguments = self._validated_arguments(arguments)
+        call_arguments, argument_bytes = self._validated_arguments(arguments)
         invocation = str(invocation_id or "").strip()
         if (
             not invocation
@@ -283,6 +294,11 @@ class DelegatedMCPGateway:
 
         provider = self._providers.provider_for(resource)
         context = GatewayProviderContext(caller=caller, card=card, resource=resource)
+        if argument_bytes > self._max_argument_bytes:
+            # only a provider that says so takes more, and it looks itself at what the call holds
+            larger = getattr(provider, "argument_limit", None)
+            if larger is None or argument_bytes > min(larger(context), HARD_MAX_ARGUMENT_BYTES):
+                raise DelegatedGatewayError("tool_arguments_too_large")
         try:
             descriptor = await provider.current_descriptor(context)
             tools = await provider.list_tools(context)
@@ -432,6 +448,29 @@ class DelegatedMCPGateway:
         )
         return card, payload
 
+    async def _describe_tool(
+        self, caller: GatewayCaller, card: DelegatedCardView, name: str
+    ) -> dict[str, Any]:
+        """Check an accepted route's current contract without admitting a call."""
+        route = accepted_route_index(card, self._providers).resolve(name)
+        if route is None:
+            return {"tool": {"name": name, "available": False, "reason": "tool_not_in_current_card"}}
+        resource = card.resource_map()[route.resource_id]
+        provider = self._providers.provider_for(resource)
+        context = GatewayProviderContext(caller=caller, card=card, resource=resource)
+        try:
+            descriptor = await provider.current_descriptor(context)
+            tools = await provider.list_tools(context)
+            current = current_tool_map(resource=resource, descriptor=descriptor, tools=tools)
+        except DelegatedGatewayError as exc:
+            return {"tool": {"name": name, "available": False, "reason": exc.reason, "retryable": exc.retryable}}
+        except Exception:  # noqa: BLE001 - provider details are secret-bearing
+            return {"tool": {"name": name, "available": False, "reason": "resource_provider_unavailable", "retryable": True}}
+        if route.operation not in current:
+            reason = operation_unavailable_reason(resource=resource, descriptor=descriptor, operation=route.operation)
+            return {"tool": {"name": name, "available": False, "reason": reason}}
+        return {"tool": {"name": name, "available": True}}
+
     @property
     def inflight_count(self) -> int:
         return len(self._background)
@@ -487,7 +526,7 @@ class DelegatedMCPGateway:
 
     def _validated_arguments(
         self, arguments: Mapping[str, Any] | None
-    ) -> dict[str, Any]:
+    ) -> tuple[dict[str, Any], int]:
         value = {} if arguments is None else arguments
         if not isinstance(value, Mapping):
             raise DelegatedGatewayError("tool_arguments_not_object")
@@ -496,9 +535,9 @@ class DelegatedMCPGateway:
             size = _json_size(copied)
         except GatewayContractError:
             raise DelegatedGatewayError("tool_arguments_not_json") from None
-        if size > self._max_argument_bytes:
+        if size > max(self._max_argument_bytes, HARD_MAX_ARGUMENT_BYTES):
             raise DelegatedGatewayError("tool_arguments_too_large")
-        return copied
+        return copied, size
 
     def _validate_result(self, result: ProviderCallResult) -> ProviderCallResult:
         if not isinstance(result, ProviderCallResult):
@@ -719,6 +758,7 @@ class DelegatedMCPGateway:
 
 __all__ = [
     "DEFAULT_MAX_ARGUMENT_BYTES",
+    "HARD_MAX_ARGUMENT_BYTES",
     "DEFAULT_MAX_RESULT_BYTES",
     "DEFAULT_MAX_TOOLS",
     "DelegatedMCPGateway",

@@ -228,7 +228,7 @@ test('Effective Card row states expose AND removals and OR additions', () => {
   assert.equal(compositionRowState(false, false, 'or'), 'absent')
 })
 
-test('W918: the project External MCP switch, not the Control list, decides the caller\'s own connectors', () => {
+test('the project External MCP switch, not the Control list, decides the caller\'s own connectors', () => {
   const connector = 'urn:connection-hub:remote-mcp:mcp_d538f6ab38ed27bbd51c184d'
   const caller = { resource_operations: { [connector]: ['search', 'delete'], 'https://svc.example/mcp': ['read'] } }
   const control = { resource_operations: { 'https://svc.example/mcp': [] } }

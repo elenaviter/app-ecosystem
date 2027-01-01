@@ -25,7 +25,7 @@ from datetime import datetime, timezone
 from typing import Any, Mapping
 
 _DEFERRED_WRITES: ContextVar[list[asyncio.Task] | None] = ContextVar("delegated_lifecycle_writes", default=None)
-# W661 K1: roots whose writes must pass guards first (the Hub registers its Card store root: proc-only, and with
+# Roots whose writes must pass guards first (the Hub registers its Card store root: proc-only, and with
 # lock backend redis the Card-lock owner check). One entry per root and guard name: nothing grows.
 _WRITE_GUARDS: dict[str, dict[str, Any]] = {}
 
@@ -127,7 +127,7 @@ class DurableDecodeError(ValueError):
 
 
 def unlink_guarded(path: pathlib.Path) -> None:
-    """W661 K1: delete one file (missing is fine), after the write guard of its root: deletions are writes too."""
+    """Delete one file (missing is fine), after the write guard of its root: deletions are writes too."""
     _check_write_guards(path)
     pathlib.Path(path).unlink(missing_ok=True)
 
@@ -182,7 +182,7 @@ def _read_text(path: pathlib.Path) -> str | OSError | None:
 
 
 def _fsync_directory(directory: pathlib.Path) -> None:
-    """Make a rename in ``directory`` durable (W661: "There is no fsync"). Best effort where unsupported."""
+    """Make a rename in ``directory`` durable. Best effort where unsupported."""
     try:
         fd = os.open(directory, os.O_RDONLY)
     except OSError:
@@ -199,7 +199,7 @@ def _write_text_atomic(path: pathlib.Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path = path.with_name(f".{path.name}.tmp.{os.getpid()}.{os.urandom(6).hex()}")
     try:
-        # W661: the bytes are durable before the rename makes them visible, and the rename is durable
+        # The bytes are durable before the rename makes them visible, and the rename is durable
         # before the call returns (temp file, fsync, rename, fsync of the directory).
         tmp_path.write_text(text, encoding="utf-8")
         fd = os.open(tmp_path, os.O_RDONLY)

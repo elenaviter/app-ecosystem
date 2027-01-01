@@ -30,6 +30,8 @@ class ResolvedCardComposition:
     caller_card: CardFacts
     effective_card: CardFacts
     control_card: CardFacts | None = None
+    # The Card of the project above the caller, however far up it stands; None without a project.
+    project_control: CardFacts | None = None
 
     @property
     def mode(self) -> str:

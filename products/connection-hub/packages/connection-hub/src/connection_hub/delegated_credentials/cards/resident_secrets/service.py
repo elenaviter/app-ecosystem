@@ -213,7 +213,7 @@ class ResidentCardSecretService:
             cleanup_failure=cleanup_failure,
         )
 
-    # ── W606: re-wrap the SAME bearer for a committed Card edit, prepared at STAGE ──
+    # ── Re-wrap the SAME bearer for a committed Card edit, prepared at STAGE ──
 
     @staticmethod
     def rewrap_secret_ref(transaction_id: str, access_id: str) -> str:

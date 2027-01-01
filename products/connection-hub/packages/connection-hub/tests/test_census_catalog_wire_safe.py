@@ -24,7 +24,7 @@ from connection_hub.delegated_credentials.catalog.hashing import connections_con
 from service_foundation.coordination.durable_wire import WireRefused, canonical_json_bytes
 import test_card_census_read as census
 from test_catalog_publisher import CONNECTIONS
-from test_w502_catalog_reservation import _publish
+from test_catalog_reservation import _publish
 
 TIMEOUT_PATH = "connections.delegated_credentials.oauth.client_id_metadata_documents.fetch_timeout_seconds"
 
@@ -107,7 +107,7 @@ async def test_a_census_over_a_catalog_stored_before_the_fix_names_the_path(tmp_
     assert f"answer.result.catalog.document.{TIMEOUT_PATH}" in caplog.text and "5.0" not in caplog.text
 
 
-# Live 2026-10-09 20:25Z, after the float fix: Fit to role still "unavailable" and NEITHER side named why.
+# Live, after the float fix: Fit to role still "unavailable" and NEITHER side named why.
 # Every census outcome now leaves one value-free line on the Hub: a signed refusal's fixed code, the
 # answer size and catalog size, or the failing exception's class.
 @pytest.mark.asyncio

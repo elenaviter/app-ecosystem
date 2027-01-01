@@ -5,8 +5,7 @@ processes.
 
 ## Current Status
 
-`2026.12.10.0431` is released together with app-foundation, connection-hub and
-project-board at one version (W322). It includes a generic
+`2026.12.30.1800` includes durable coordination contracts and a generic
 host-relay lifecycle under `service_foundation.host_relay`:
 
 - `HostRelayAdapter` defines one asynchronous `poll_once()` domain boundary;
@@ -46,10 +45,9 @@ when ordinary work is push-driven.
 `service-foundation` does not import `app-foundation`, and `app-foundation`
 does not import `service-foundation`. Products may depend on either or both.
 
-The in-progress generic durable decision coordinator and PostgreSQL store live
-under `service_foundation.coordination`. Their v2 canonical authority bytes
-and frozen test vector are documented in
+The generic durable decision coordinator and PostgreSQL store live under
+`service_foundation.coordination`. The v2 wire encoding and its test vector are
+documented in
 [`docs/service-foundation/durable-decision.md`](../../docs/service-foundation/durable-decision.md).
-The package has not been released with this coordination feature yet.
 
 License: MIT. Source: https://github.com/elenaviter/app-ecosystem

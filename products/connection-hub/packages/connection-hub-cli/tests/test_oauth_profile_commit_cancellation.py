@@ -1,4 +1,4 @@
-"""A failed profile commit revokes its unrecorded grant, with or without cancellation (W461; probe by codex-infra)."""
+"""A failed profile commit revokes its unrecorded grant, with or without cancellation."""
 import asyncio
 import threading
 import time

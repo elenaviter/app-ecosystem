@@ -1,4 +1,4 @@
-// W260: a project's Control Card, opened through the project.
+// A project's Control Card, opened through the project.
 //
 // Connection Hub keeps the project Control Card under the person who created
 // it, so another admin of the project never finds it in their own list and the

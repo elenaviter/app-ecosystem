@@ -257,9 +257,9 @@ export function AgentCardConsentReview({
         if (answer.error === 'agent_capability_selection_outside_control') {
           setRefused(refusedRows(answer.details));
           setError(outsideControlText(answer.details, resourceLabel)
-            || `Connection Hub refused the change: ${String(answer.error)}. Nothing was changed.`);
+            || `The change was refused: ${String(answer.error)}. Nothing was changed.`);
         } else {
-          setError(`Connection Hub refused the change: ${String(answer.error || 'unknown reason')}. Nothing was changed.`);
+          setError(`The change was refused: ${String(answer.error || 'unknown reason')}. Nothing was changed.`);
         }
         return false;
       }

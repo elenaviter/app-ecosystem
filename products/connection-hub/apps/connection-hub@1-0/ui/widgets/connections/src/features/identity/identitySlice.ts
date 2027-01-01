@@ -12,7 +12,7 @@ export interface IdentityState {
   edges: ConnectionEdge[];
   telegramChallenge: ConnectionEdgeChallengeResult | null;
   loading: boolean;
-  /** W3046: the list was read at least once; until then an empty ``edges`` says nothing. */
+  /** The list was read at least once; until then an empty ``edges`` says nothing. */
   read: boolean;
   busy: boolean;
   error: string;
@@ -37,31 +37,6 @@ export const loadConnectionEdges = createAsyncThunk<ConnectionEdgesResult, void,
   async (_arg, { rejectWithValue }) => {
     try {
       return await getOp<ConnectionEdgesResult>('connection_edges_list');
-    } catch (e) {
-      return rejectWithValue(message(e));
-    }
-  },
-);
-
-export interface LinkIdentityArgs {
-  provider: string;
-  providerSubject: string;
-  label?: string;
-}
-
-export const upsertConnectionEdge = createAsyncThunk<ConnectionEdgeMutationResult, LinkIdentityArgs, { rejectValue: string }>(
-  'identity/upsertEdge',
-  async ({ provider, providerSubject, label }, { rejectWithValue }) => {
-    try {
-      const res = await postOp<ConnectionEdgeMutationResult>('connection_edge_upsert', {
-        provider,
-        provider_subject: providerSubject,
-        label: label || providerSubject,
-      });
-      if (res && res.ok === false) {
-        return rejectWithValue(res.message || res.error || 'Identity link failed');
-      }
-      return res;
     } catch (e) {
       return rejectWithValue(message(e));
     }
@@ -176,22 +151,18 @@ const identitySlice = createSlice({
         state.error = action.payload ?? 'Failed to load connection edges';
       });
 
-    [upsertConnectionEdge, removeConnectionEdge].forEach((thunk) => {
-      builder
-        .addCase(thunk.pending, (state) => {
-          state.busy = true;
-          state.error = '';
-        })
-        .addCase(thunk.fulfilled, (state) => {
-          state.busy = false;
-        })
-        .addCase(thunk.rejected, (state, action) => {
-          state.busy = false;
-          state.error = (action.payload as string) ?? 'Identity operation failed';
-        });
-    });
-
     builder
+      .addCase(removeConnectionEdge.pending, (state) => {
+        state.busy = true;
+        state.error = '';
+      })
+      .addCase(removeConnectionEdge.fulfilled, (state) => {
+        state.busy = false;
+      })
+      .addCase(removeConnectionEdge.rejected, (state, action) => {
+        state.busy = false;
+        state.error = action.payload ?? 'Identity operation failed';
+      })
       .addCase(createTelegramLinkChallenge.pending, (state) => {
         state.busy = true;
         state.error = '';

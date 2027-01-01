@@ -1,4 +1,4 @@
-// W1874: one person confirms one action asked by a registered service (Project Board's Reveal of a project secret).
+// One person confirms one action asked by a registered service (the project host's Reveal of a project secret).
 // The page shows only what the service asked, in its own sentences, with Approve and Deny. Hub issues nothing: the
 // service learns the decision and who made it, and checks its own rules again. Only the person the confirmation names
 // sees it; anyone else, or after it lapses, sees that there is nothing to confirm.
@@ -74,7 +74,6 @@ export function ActionConfirmationPage({ confirmationId }: { confirmationId: str
   return (
     <div className="page claim-page">
       <section className="card claim-card" aria-live="polite">
-        <span className="badge badge-ok">Connection Hub</span>
         <h1>Confirm this action</h1>
 
         {status === 'checking' ? <div className="notice">Checking what you are asked to confirm…</div> : null}
@@ -86,11 +85,11 @@ export function ActionConfirmationPage({ confirmationId }: { confirmationId: str
               {(asked?.lines || []).map((line, index) => <p key={index}>{line}</p>)}
             </div>
             <p className="muted">Approving gives no access to anything. {service} checks its own rules again.</p>
-            <div className="button-row">
-              <button type="button" className="btn" disabled={status === 'deciding'}
-                onClick={() => void decide('approved')}>Approve</button>
+            <div className="button-row project-accounts__answers">
               <button type="button" className="btn btn-ghost" disabled={status === 'deciding'}
                 onClick={() => void decide('denied')}>Deny</button>
+              <button type="button" className="btn" disabled={status === 'deciding'}
+                onClick={() => void decide('approved')}>Approve</button>
             </div>
           </>
         ) : null}
@@ -116,7 +115,7 @@ export function ActionConfirmationPage({ confirmationId }: { confirmationId: str
           </>
         ) : null}
         {status === 'failed' ? (
-          <div className="error" role="alert">This page could not reach Connection Hub. Reload it to try again.</div>
+          <div className="error" role="alert">This page got no answer. Reload it to try again.</div>
         ) : null}
       </section>
     </div>

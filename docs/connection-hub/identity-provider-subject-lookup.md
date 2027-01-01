@@ -1,12 +1,12 @@
 # Identity provider-subject lookup (service-only)
 
-## 2026-10-07: live contract (W609)
+## 2026-10-07: live contract
 
 `identity_provider_subject_resolve` answers one question for a **registered
 service**: "which account of provider P is platform user U linked to?" It
 returns the provider subject of that one link, for example a Telegram user id,
-and nothing else. Project Board uses it to post each project member's
-notifications into their own Telegram chat.
+and nothing else. An application can use it, for example, to post each
+project member's notifications into their own Telegram chat.
 
 It is a first-class Hub operation, not a widened form of an existing one:
 
@@ -16,9 +16,8 @@ It is a first-class Hub operation, not a widened form of an existing one:
 | `identity_family_resolve` | the signed-in person, **for themselves** | platform user → their identity family | the caller's own family; any other user is refused (`identity_family_cross_user_access_denied`) |
 | **`identity_provider_subject_resolve`** | **a registered admission service, by its own key** | platform user → one provider subject | `{provider, provider_subject}` only |
 
-`identity_family_resolve` stays caller-scoped. Before W609, Project Board looked
-people up through it, so only the person who triggered a notification could be
-found.
+`identity_family_resolve` stays caller-scoped. Looking people up through it finds only
+the person who triggered the request.
 
 ### Request
 
@@ -28,7 +27,7 @@ found.
 {
   "platform_user_id": "cognito:<sub>",
   "provider": "telegram",
-  "service_proof": {"service_id": "problem-board", "timestamp": "<unix seconds>",
+  "service_proof": {"service_id": "project-app", "timestamp": "<unix seconds>",
                     "nonce": "<hex>", "signature": "<hex>"}
 }
 ```
@@ -50,7 +49,7 @@ HMAC-SHA256(service secret,
 ```
 
 A delegated-admission proof never verifies here, and this proof never verifies
-there. Both Connection Hub and Project Board pin the same contract vector in
+there. Both Connection Hub and the project app pin the same contract vector in
 their tests.
 
 ### Who may call it
@@ -104,18 +103,18 @@ connections:
     admission:
       enabled: true
       services:
-        problem-board:
-          label: "Project Board notification recipients"
+        project-app:
+          label: "Notification recipients"
           enabled: true
-          secret_ref: "connections.delegated_credentials.admission.services.problem-board.signing_secret"
+          secret_ref: "connections.delegated_credentials.admission.services.project-app.signing_secret"
           resources:
           - "urn:kdcube:identity:provider-subject:telegram"
 ```
 
 **The secret.** Generate one new random value (`openssl rand -hex 32`), never reusing
 another secret. Set the same value in Connection Hub's secret above and in the
-calling service's own secret; for Project Board that is
-`connection_hub.identity_lookup_secret`. Never print it. Reload Connection Hub
+calling service's own secret; that application names where it
+keeps it. Never print it. Reload Connection Hub
 first, then the service.
 
 ### Source map
@@ -123,6 +122,4 @@ first, then the service.
 - `apps/connection-hub@1-0/entrypoint.py`: `_identity_provider_subject_resolve`,
   `identity_subject_lookup_signature`, and the `identity_provider_subject_resolve`
   operation.
-- `apps/connection-hub@1-0/tests/test_w609_identity_provider_subject.py`.
-- Project Board's caller: `services/notify.py` `_chat_id` /
-  `telegram_subject_lookup_signature`.
+- The application tests cover provider-subject lookup and reject mismatched service proof.

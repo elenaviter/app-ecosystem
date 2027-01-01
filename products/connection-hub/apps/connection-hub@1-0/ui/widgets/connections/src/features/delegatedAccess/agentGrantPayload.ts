@@ -32,7 +32,7 @@ export interface GrantAgentAccessArgs {
   replace?: boolean;
   /** Per-account claim binding: {provider_id: {account_id: [claims]}}. */
   accountScope?: Record<string, Record<string, string[]>>;
-  /** W727: the Card revision this grant is made against. A project-managed
+  /** The Card revision this grant is made against. A project-managed
    *  Card is changed only by its project's transaction, which requires it. */
   expectedCardRevision?: number;
   /** The conversation the consent was raised in, and its deletion epoch if known. */

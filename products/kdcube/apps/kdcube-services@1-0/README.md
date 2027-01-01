@@ -69,6 +69,8 @@ For source tests, use a prepared platform service interpreter, point
 `PYTHONPATH` at the pinned KDCube source, install this app's `requirements.txt`,
 and run `python -m pytest -q -rs tests` from this directory. Its `pytest.ini`
 enables the async test mode previously inherited from the platform checkout.
+The settings checks use the pinned platform checkout by default. Set
+`KDCUBE_SERVICES_TEST_BUNDLES` to check a different deployment descriptor.
 
 It is intentionally neutral: it is not an "admin bundle" as a whole. Some tools
 are admin-only because their descriptor grants are delegable only by admins.

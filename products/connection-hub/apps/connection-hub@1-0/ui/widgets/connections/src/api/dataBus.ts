@@ -46,13 +46,13 @@ async function claim(): Promise<{ token: string; sessionId: string; bundleId: st
   });
   const result = await postPublicOp<FederatedClaimResult>('federated_data_bus_claim', {});
   if (result.ok === false) {
-    throw new Error(result.message || result.error || 'Connection Hub Data Bus claim failed');
+    throw new Error(result.message || result.error || 'The live connection was refused');
   }
   const token = String(result.federated_token || '').trim();
   const sid = String(result.session_id || '').trim();
   const bundleId = String(result.bundle_id || settings.getBundleId()).trim();
   if (!token || !sid || !bundleId) {
-    throw new Error('Connection Hub Data Bus claim did not return token, session, and bundle.');
+    throw new Error('The live connection came back incomplete.');
   }
   trace('claim issued', { sessionId: sid, bundleId, expiresAt: result.expires_at || 0 });
   return { token, sessionId: sid, bundleId, expiresAt: Number(result.expires_at || 0) };
@@ -120,7 +120,7 @@ function ensureConnected(current: Socket): Promise<void> {
       cleanup();
       current.disconnect();
       reset(current);
-      reject(new Error('Timed out connecting Connection Hub live channel.'));
+      reject(new Error('The live connection took too long.'));
     }, 8000);
     current.once('connect', onConnect);
     current.once('connect_error', onConnectError);

@@ -66,6 +66,8 @@ class LinkedInMemberAdapter(DelegatedToKdcubeAdapter):
     authorize_url = "https://www.linkedin.com/oauth/v2/authorization"
     token_url = "https://www.linkedin.com/oauth/v2/accessToken"
     oauth_default_scopes = ("openid", "profile", "email")
+    # Only the person ends it, there: LinkedIn's guide names no call that does.
+    access_settings_url = "https://www.linkedin.com/mypreferences/d/permitted-services"
 
     # Identity scopes every MEMBER LinkedIn connection needs, whatever was
     # ticked. Org-only connects (see provider_scopes_for_claims) skip them.

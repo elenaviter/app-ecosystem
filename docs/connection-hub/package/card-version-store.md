@@ -1,6 +1,6 @@
-# Card version store (W661, piece 1)
+# Card version store
 
-How the Hub's Card store keeps a Card version for Project Board's save: STAGE, PUBLISH and ROLLBACK
+How the Hub's Card store keeps a Card version for the project app's save: STAGE, PUBLISH and ROLLBACK
 (contract v6.2 with EMain's K4 amendment and decisions D1-D5, 10 October 2026). Piece 2's
 `card_version` endpoint calls it through `ServiceCardVersionStore` (`cards/card_version_port.py`).
 
@@ -33,7 +33,7 @@ checked, so Card reads are unchanged.
 Under every member Card's mutation lock (a flock, taken in sorted order), with every write drained
 before the locks go:
 
-1. txn, marker and binding checks; the ACTIVE catalog, read directly, must be PB's catalog
+1. txn, marker and binding checks; the ACTIVE catalog, read directly, must be the project app's catalog
    (`stage_catalog_moved`);
 2. per member: finalize the txn its `current.json` names (below); `base_version` must be current
    (`card_changed`); `base_version: null` is the invitation upsert over whatever exists;
@@ -70,7 +70,7 @@ ROLLBACK never deletes a published version.
 
 ## OUTCOME (contract v6.3, item 5)
 
-A read-only answer to "what became of txn T", by the exact request PB persisted before PUBLISH (STAGE's
+A read-only answer to "what became of txn T", by the exact request the project app persisted before PUBLISH (STAGE's
 links plus `at`): `published` (the marker says so, or the marker is gone and the linked files carry T),
 `staged`, `staging`, or `unknown_txn`. Per member it also says whether `current.json` names exactly T's
 version. It takes the linked Cards' locks, writes nothing and lists nothing; another scope or caller is
@@ -78,7 +78,7 @@ refused `txn_scope_mismatch`.
 
 ## COMPENSATE (contract v6.3, item 7)
 
-After a conclusively uncommitted PB outcome, PB asks the Hub to restore what each Card had before T:
+After a conclusively uncommitted outcome, the project app asks the Hub to restore what each Card had before T:
 
 - every linked Card's `current.json` must name EXACTLY T's version; otherwise (a successor) the answer is
   `compensation_superseded` and nothing is written, nothing rewinds;
@@ -101,7 +101,7 @@ answers `already_published`, with or without links. A partly current group is re
 (`card_version_effects_pending`); a writer never runs another txn's effects. Only that txn's own PUBLISH
 retry or ROLLBACK runs them. Readers treat the version `current.json` names as final.
 
-## Links held by other records (W661 scope B)
+## Links held by other records
 
 A record that has to name a Card version keeps a LINK, never a copy of the body:
 `{card_revision, revision_name, content_hash}`. The record itself names the Card. The helper is
@@ -134,7 +134,7 @@ The OAuth issuance plan holds two links:
   candidate with no marker is accepted only when the bound decision is COMMITTED in the decision log.
   `load_version` with no owner named refuses any marked file. Presence is decided in one read, so a
   concurrent writer is never mistaken for corruption.
-- **One section per request (W704).** Plan, store, begin, record and bind run inside the request's
+- **One section per request.** Plan, store, begin, record and bind run inside the request's
   section: the composed Card mutation lock with resource `oauth-issuance-request:<sha256(request)>`.
   Under R, that is the KDCube Redis cluster lock (`observed_redis_lock_async`, key kind `oauth-request`),
   then the observed file lock on one of 256 fixed stripe files. It holds no PostgreSQL connection. A Card
@@ -145,7 +145,7 @@ The OAuth issuance plan holds two links:
     attempt's file first, and also the file of a retry whose Card base moved.
   - Right before the file write, the planner re-reads the stored plan. If any plan is stored, even one with
     changed inputs, it writes no file.
-- **Candidate cleanup is OFF by default (W704).** One switch, `enable_oauth_candidate_cleanup`, gates every
+- **Candidate cleanup is OFF by default.** One switch, `enable_oauth_candidate_cleanup`, gates every
   planned-candidate deletion: the planner's deletions above and `release_unbegun_oauth_issuance_plans`. Off,
   nothing is deleted anywhere and the residual stands. Nothing in this package turns it on; turning it on in
   a deployment is a separate, approved release decision. Nothing schedules the cleanup.
@@ -215,7 +215,7 @@ services interchangeable. Separate stores can have separate services. An
 explicit intent-source service still takes precedence over the fallback;
 this registration guard adds no private lock, ledger or Card copy.
 
-The W578 participant stages that SAME candidate file. A pre-begin OAuth plan
+The Hub's Card participant stages that same candidate file. A pre-begin OAuth plan
 may supply `candidate_link` and `candidate_staging_tag` on `CardIntent` or on
 each `CardGroupMemberIntent`: recording adopts the sidecar to the transaction
 id (or its derived member id), never rewriting the body. These fields are
@@ -314,7 +314,7 @@ Materialization"): the per-key Redis lock first, THEN the observed file lock. Th
   from `INFO memory` instead, and when neither reports a policy the lock refuses
   `card_lock_redis_policy_unverified`. On ElastiCache, set `maxmemory-policy` to `noeviction` in the cluster's
   parameter group. A key held past the 30 s wait refuses `card_mutation_lock_timeout`.
-- **The bounds stay ordered:** wait 30 s < PB lock_timeout 40 s < statement 45 s < idle-in-transaction 60 s <
+- **The bounds stay ordered:** wait 30 s < the project app's lock_timeout 40 s < statement 45 s < idle-in-transaction 60 s <
   TTL 120 s.
 - **One Redis node per deployment is assumed:** a replica promotion could grant a key twice.
 
@@ -373,8 +373,7 @@ reacquired while old code still acts, so durable effects need a resource-enforce
     whether it did (`fence_token = t AS claimed`). A stale operation's late claim (Ops' review of b1693251: an
     unordered per-operation id let it take the row back) carries the older token. The UPDATE still runs on the
     row, but it keeps the newer fence and leaves the document and revision as they are; the caller gets an
-    unclaimed read. Its later CAS refuses, and the successor's CAS succeeds. Without ordering the live owner was refused instead (witness:
-    `test_w661_p_row_late_claim_ordered_fence.py`, which fails on b1693251).
+    unclaimed read. The stale caller's later CAS refuses, and the successor's CAS succeeds. The row-fence regression test covers this ordering.
   - **Who claims.** A pointer row is claimed only by the holder of that Card's lock. A marker row is claimed
     by an operation inside any Card or txn section (every marker writer is; the txn's member Cards and its
     txn section all protect it). Two holders of different member Cards can both finalize one txn: the
@@ -432,8 +431,8 @@ reacquired while old code still acts, so durable effects need a resource-enforce
   authority), not a cache of Card data: it holds no document, and every read goes to PostgreSQL. The scope's rows are registered per Card storage root at `on_bundle_load`, which every proc
   runs process-locally before admission; an entrypoint instance is not guaranteed to be a singleton, so the
   rows are not held on it. A scope where `card_rows` is not set and was never activated gets no DDL.
-- **Evidence tooling.** `W661_BCORE_PG_MODE=1` re-runs the Hub package suite against the rows;
-  `W661_PG_AUDIT=<file>` records every pointer or marker write made outside a Card row operation with its entry
+- **Evidence tooling.** PostgreSQL mode runs the Hub package suite against real rows.
+  The optional audit file records each pointer or marker write made outside a Card row operation with its entry
   frame (a production writer there would be refused `card_lock_not_held`).
 - **Residual without P.** The Redis lock (R) alone leaves one stall window: a holder paused past the
   lock's TTL can still write once. With P that write is refused by the row; the test

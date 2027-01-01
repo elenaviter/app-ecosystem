@@ -364,7 +364,7 @@ function sameValue(left: unknown, right: unknown): boolean {
   return left === right;
 }
 
-/** W661 save #2 (live 10 Oct 22:49Z): a managed person-Control Save changes only the selection, and the server
+/** Save #2 (seen live): a managed person-Control Save changes only the selection, and the server
  *  refuses any properties that differ from the stored Card. The editor rebuilds the application policy whenever
  *  the application row is routed (a stored V1 marker comes back as V2), so the Save sends properties only when
  *  they differ from what the same editor builds from the stored Card itself: a choice the person changed. */

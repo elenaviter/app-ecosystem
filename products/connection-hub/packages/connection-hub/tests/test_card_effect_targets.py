@@ -1,4 +1,4 @@
-"""W582 composition: the Hub's concrete effect targets behind the validated applier."""
+"""The Hub's concrete effect targets behind the validated applier."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def _applier(saved, targets):
 
 
 class _Grants:
-    """The SQL grant store's two W582 operations, recorded."""
+    """The SQL grant store's two operations, recorded."""
 
     def __init__(self, *, expiry="applied", unbind="revoked"):
         self.expiry, self.unbind = expiry, unbind
@@ -56,7 +56,7 @@ async def test_lifetime_sets_the_absolute_deadline_and_replays_to_the_same_diges
     first = await applier.apply(effect["kind"], effect["key"], effect["payload"], transaction_id=TX)
     again = await applier.apply(effect["kind"], effect["key"], effect["payload"], transaction_id=TX)
     assert first == again and len(first) == 64
-    # Absolute, and written with the committed Card revision (the receipt's after: 2), W585.
+    # Absolute, and written with the committed Card revision (the receipt's after: 2).
     assert grants.expiries == [("card_1", 200, 2), ("card_1", 200, 2)]
 
 
@@ -180,7 +180,7 @@ async def test_composition_binds_all_three_hooks_and_never_mints():
 
 @pytest.mark.asyncio
 async def test_a_coordinated_prolong_applies_its_lifetime_through_the_composed_target(tmp_path):
-    # End to end on the real path: W581 Coordinator, Hub participant, file Card store, gate,
+    # End to end on the real path: Coordinator, Hub participant, file Card store, gate,
     # and the composed applier reading the Card store's own receipt.
     from connection_hub.delegated_credentials.automation_access import ACCESS_SOURCE_OAUTH, record_from_card
     from connection_hub.delegated_credentials.cards.card_participant import PARTICIPANT
@@ -222,7 +222,7 @@ async def test_a_coordinated_prolong_applies_its_lifetime_through_the_composed_t
 
 @pytest.mark.asyncio
 async def test_an_unknown_revoke_outcome_refuses_rather_than_reporting_success():
-    # Ops U2: only revoked, absent and unbound are outcomes; anything else is a binding mismatch.
+    # Only revoked, absent and unbound are outcomes; anything else is a binding mismatch.
     applier = _applier(_unbind_receipt(), {"grant_unbind": GrantUnbindTarget(_Grants(unbind="maybe"))})
     with pytest.raises(ParticipantEffectRefused, match="card_effect_binding_mismatch"):
         await applier.apply("grant_unbind", "old-bearer", _unbind_receipt()["effects"][0]["payload"],
@@ -235,7 +235,7 @@ async def test_an_unknown_revoke_outcome_refuses_rather_than_reporting_success()
 
 @pytest.mark.asyncio
 async def test_the_composed_lifetime_target_caps_the_real_credential_family():
-    # W585 end to end on real PostgreSQL (DSN-gated): the committed Card revision reaches the
+    # End to end on real PostgreSQL (DSN-gated): the committed Card revision reaches the
     # family, and rotation afterwards stays under the cap.
     import os
     import time
@@ -274,7 +274,7 @@ async def test_the_composed_lifetime_target_caps_the_real_credential_family():
 
 @pytest.mark.asyncio
 async def test_w749_a_card_transactions_marker_still_blocks_a_direct_save_and_then_commits(tmp_path):
-    """W749 supersedes only direct saves; a Card transaction's STAGE marker is unchanged (W750)."""
+    """A direct save supersedes only direct saves; a Card transaction's STAGE marker is unchanged."""
     from connection_hub.invocation_policy import InvocationPolicyConflict
     policies = _service(tmp_path)
     prepared, authority = _policy_receipt("prepared")

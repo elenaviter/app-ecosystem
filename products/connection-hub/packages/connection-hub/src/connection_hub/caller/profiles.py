@@ -163,7 +163,7 @@ class ProfileService:
         return ProfileRemoval(profile=removed, dangling_installations=len(installed))
 
     async def retire_revoked(self, name: str, *, access_id: str) -> ProfileRemoval:
-        """W1012: forget an OAuth profile whose Card was revoked in Connection Hub and whose credential is gone.
+        """Forget an OAuth profile whose Card was revoked in Connection Hub and whose credential is gone.
 
         No force: a profile still installed for a client is refused. The
         credential-lock section in the OAuth service decides the rest.

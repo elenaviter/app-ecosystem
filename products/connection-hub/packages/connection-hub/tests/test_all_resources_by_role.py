@@ -1,10 +1,10 @@
-"""'All resources' is offered by the signed-in person's role on every Card screen (W379).
+"""'All resources' is offered by the signed-in person's role on every Card screen.
 
-The operator, 2026-09-28 ~20:20Z: "it should not be only for admin. it must
+The rule: "it should not be only for admin. it must
 show all the resources that are allowed to be shown according to the role of
 logged in user!" The descriptor governs: the "All platform and application
 APIs" row (resource ``*``) is no longer admin_only, and every row is offered
-to a person who may delegate at least one of its grants. It is a W155
+to a person who may delegate at least one of its grants. It is a
 regression: the project routes (a project's Control Card, a person's own Card
 in a project, an agent's Card through its project) read a Card under its
 owner, with no roles, so the row was closed there even to the deployment's
@@ -45,7 +45,7 @@ OUTSIDE = {"user_id": "user-outside", "roles": ["kdcube:role:guest"], "permissio
 
 
 def _connections():
-    """The deployed row as W379 aligns it: no admin_only, the roles decide."""
+    """The deployed row as it is aligned: no admin_only, the roles decide."""
 
     return {
         "delegated_credentials": {
@@ -218,7 +218,7 @@ def test_an_agent_card_through_its_project_uses_the_actors_admin_fact():
     assert platform == [True, False], "never a fixed False"
 
 
-# -- W379 follow-up (operator, 2026-09-28 ~20:27Z) -----------------------------
+# -- roles -----------------------------
 # "the role which the user can pick in the list of roles, for the card holder
 # to derive, start from the role which the logged in user has. i.e. if admin
 # the list contain all possible roles. but if registered then only that".

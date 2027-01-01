@@ -16,7 +16,7 @@ def _fresh_discovery_cache():
 
 @pytest.fixture(autouse=True)
 def _private_credential_lock_dir(tmp_path, monkeypatch):
-    """Credential locks of a test live in its own folder, never the user's cache (W464)."""
+    """Credential locks of a test live in its own folder, never the user's cache."""
 
     from connection_hub.caller.authorization import profile_session
 

@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { UnknownAction } from '@reduxjs/toolkit';
-import { LOST_READ, nextProbeDelay } from './api/lostRead';
-import { probeOperationReachable } from './api/client';
+import { LOST_READ, MISSING_AGAIN_MS } from './api/lostRead';
 import { settings } from './api/settings';
 import { signedInAccount, switchPlatformAccount, type SignedInAccount } from './api/platformAuth';
 import { useAppDispatch, useAppSelector } from './app/hooks';
@@ -19,7 +18,9 @@ import { ConnectionEdgesPanel } from './features/identity/ConnectionEdgesPanel';
 import { clearIdentityError, loadConnectionEdges } from './features/identity/identitySlice';
 import { TelegramClaimPage } from './features/identity/TelegramClaimPage';
 import { ActionConfirmationPage, confirmationIdFromLocation } from './features/confirm/ActionConfirmationPage';
-import { AgentLaunchConsentPage } from './features/delegatedAccess/AgentLaunchConsentPage';
+import { ProjectAccountsPage } from './features/projectAccounts/ProjectAccountsPage';
+import { ProjectServersPage } from './features/projectServers/ProjectServersPage';
+import { questionFromLocation } from './features/projectAccounts/projectAccountWords';
 import { TelegramMiniAppLinkPanel } from './features/identity/TelegramMiniAppLinkPanel';
 import { DelegatedToKdcubePanel } from './features/delegatedToKdcube/DelegatedToKdcubePanel';
 import { clearDelegatedToKdcubeError, loadDelegatedToKdcube } from './features/delegatedToKdcube/delegatedToKdcubeSlice';
@@ -34,7 +35,7 @@ import { ProviderConnectionsPanel, type ProviderSummon } from './features/provid
 import { clearProviderConnectionsError, loadProviderConnections } from './features/providerConnections/providerConnectionsSlice';
 import { RemoteMcpPanel } from './features/remoteMcp/RemoteMcpPanel';
 import { FOCUS_PARAM_KEYS } from './features/delegatedAccess/accessCardFocus';
-import { isProjectRef, projectNameFor, rememberProjectNames } from './features/delegatedAccess/projectNames';
+import { rememberProjectNames } from './features/delegatedAccess/projectNames';
 import { clearRemoteMcpError, loadRemoteMcpConnectors } from './features/remoteMcp/remoteMcpSlice';
 import {
   ackConnectionsHubOpen,
@@ -91,7 +92,7 @@ function tabFromLocation(): ConnectionsTab {
   return tabFromValue(value) ?? 'delegatedToKdcube';
 }
 
-// W1150 part 2: a direct link (a standalone board's new tab) carries the project names in its fragment, never its
+// A direct link (a standalone board's new tab) carries the project names in its fragment, never its
 // query (titles can be private: the address bar, history and logs never see them). Read once, then cleared.
 function rememberProjectNamesFromLocation(): void {
   try {
@@ -112,14 +113,14 @@ export default function App() {
   const dispatch = useAppDispatch();
   useState(rememberProjectNamesFromLocation);
   const [claimChallengeId] = useState(claimChallengeFromLocation);
-  // W1874: ?confirm=<id> is one action a service asks the signed-in person to confirm; the page shows it alone.
+  // ?confirm=<id> is one action a service asks the signed-in person to confirm; the page shows it alone.
   const [confirmationId] = useState(confirmationIdFromLocation);
-  const [launchConsentProject, setLaunchConsentProject] = useState(
-    () => new URLSearchParams(window.location.search).get('agent_launch_project') || '',
-  );
+  // One question of a project's services page: may the team use these accounts of mine? The page shows it alone.
+  const [accountsQuestion] = useState(() => questionFromLocation());
+  const [serversQuestion] = useState(() => questionFromLocation(window.location.search, 'project_servers_question'));
   const [widgetMode] = useState(widgetModeFromLocation);
   const telegramMiniAppMode = widgetMode === 'telegram-miniapp' || widgetMode === 'telegram_miniapp';
-  // W1181: a page that shows the device link in its own frame (Project Board's Add a machine dialog) asks, through
+  // A page that shows the device link in its own frame (the project host's Add a machine dialog) asks, through
   // /oauth/device's surface=card, for the consent card alone: no header, account or tabs around the card being approved.
   const [consentCardOnly] = useState(() => widgetMode === 'card' && Boolean(oauthConsentId()));
   const [runtimeReady, setRuntimeReady] = useState(false);
@@ -135,7 +136,7 @@ export default function App() {
   const [delegatedAccessSummonNonce, setDelegatedAccessSummonNonce] = useState(0);
   const [delegatedAccessOpenParams, setDelegatedAccessOpenParams] =
     useState<Record<string, string> | null>(null);
-  // W1150: the summon listener reads the current request without re-subscribing on every change.
+  // The summon listener reads the current request without re-subscribing on every change.
   const delegatedAccessOpenParamsRef = useRef(delegatedAccessOpenParams);
   delegatedAccessOpenParamsRef.current = delegatedAccessOpenParams;
   const [delegatedAccessSummonState, setDelegatedAccessSummonState] =
@@ -161,7 +162,7 @@ export default function App() {
   const providerConnectionsError = useAppSelector((s) => s.providerConnections.error);
   const remoteMcpError = useAppSelector((s) => s.remoteMcp.error);
   const platformUserId = useAppSelector((s) => s.identity.platformUserId || s.delegatedAccess.platformUserId);
-  // W304 finding 26: who this page acts for, by name, before anything is approved.
+  // Who this page acts for, by name, before anything is approved.
   const [account, setAccount] = useState<SignedInAccount | null>(null);
   useEffect(() => {
     if (!runtimeReady || telegramMiniAppMode || claimChallengeId) return;
@@ -197,7 +198,7 @@ export default function App() {
     remoteMcp: remoteMcpLoading,
   });
   const loadingSeconds = useElapsedSeconds(loading);
-  // W3046: the page gives way to "Loading…" only at its start. A list read again later fills in where it stands, so
+  // The page gives way to "Loading…" only at its start. A list read again later fills in where it stands, so
   // nothing the person is writing is taken from them.
   const [started, setStarted] = useState(false);
   useEffect(() => { if (runtimeReady && !loading) setStarted(true); }, [runtimeReady, loading]);
@@ -218,7 +219,7 @@ export default function App() {
     if (refreshInFlight.current) return;
     refreshInFlight.current = true;
     setRefreshing(true);
-    // W3046: a list that is read again takes back its own line that it could not be read; a refusal stays to be read.
+    // A list that is read again takes back its own line that it could not be read; a refusal stays to be read.
     const again = async (list: 'identity' | 'authenticators' | 'delegatedAccess' | 'delegatedToKdcube' | 'providerConnections' | 'remoteMcp', load: () => { unwrap: () => Promise<unknown> }, clear: () => UnknownAction) => {
       try {
         await load().unwrap();
@@ -246,74 +247,21 @@ export default function App() {
     }
   }, [dispatch]);
 
-  // W599: while a list could not be read, send one small request on a growing, jittered pause to learn whether it can
-  // be read again — not all six lists on a fixed 30 s clock. The probe reads one of the missing lists itself, so it
-  // asks the Hub's own app (which answers 503 while it restarts), never the platform behind it. The pause grows up to
-  // 60 s for as long as any list stays missing, whatever the probe said; only a read that worked, or the person coming
-  // back, sets it to the base pause. When a read works, readMissing turns false and the cleanup stops the loop.
+  // While a list could not be read, ask again: every 30 s while the page is in view, and at once when the
+  // connection is back or the person returns to it.
   const readMissing = errors.includes(LOST_READ);
-  // The operations whose own read is missing right now, so the probe asks one that is actually away (a single list that
-  // keeps failing, or the whole app). Each carries the same query its own read sends, so the probe is the light read
-  // the list uses (delegated_access_list omits the per-operation policies — delegatedAccessSlice.ts). Kept in a ref so
-  // the loop reads the current set without re-subscribing.
-  const missingOps: { operation: string; query?: Record<string, string> }[] = [];
-  if (identityError === LOST_READ) missingOps.push({ operation: 'connection_edges_list' });
-  if (authenticatorsError === LOST_READ) missingOps.push({ operation: 'authenticators_list' });
-  if (delegatedAccessError === LOST_READ) missingOps.push({ operation: 'delegated_access_list', query: { invocation_policies: 'omit' } });
-  if (delegatedToKdcubeError === LOST_READ) missingOps.push({ operation: 'delegated_to_kdcube_catalog' });
-  if (providerConnectionsError === LOST_READ) missingOps.push({ operation: 'connections_catalog' });
-  if (remoteMcpError === LOST_READ) missingOps.push({ operation: 'remote_mcp_connectors_list' });
-  const missingOpsRef = useRef(missingOps);
-  missingOpsRef.current = missingOps;
   useEffect(() => {
     if (!readMissing) return undefined;
-    let stopped = false;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    let attempt = 0;
-    // One probe under way and one timer at any moment, however often the person returns to the tab: `schedule` always
-    // clears the pending timer before it sets one, and `inFlight` stops a second probe from starting beside the first.
-    let inFlight = false;
-    const clearTimer = () => { if (timer !== null) { clearTimeout(timer); timer = null; } };
-    const schedule = (delay: number) => {
-      clearTimer();
-      timer = setTimeout(() => { timer = null; void probe(); }, delay);
-    };
-    async function probe() {
-      if (stopped || inFlight) return;
-      // Out of view: send nothing, but keep lengthening the pause so a page left in the background is never a cost.
-      if (document.visibilityState !== 'visible') { schedule(nextProbeDelay(attempt)); attempt += 1; return; }
-      const op = missingOpsRef.current[0];
-      inFlight = true;
-      let back = false;
-      try { back = op ? await probeOperationReachable(op.operation, op.query) : true; }
-      finally { inFlight = false; }
-      if (stopped) return;
-      if (back) {
-        // A missing list can be read again: read them all once, and drop back to the base pause so recovery is prompt.
-        void refresh();
-        attempt = 0;
-      }
-      // The pause grows whatever the probe said — so a list that keeps failing is asked on a lengthening pause up to
-      // 60 s, never every 2 to 4 seconds. It drops back only above (a read that worked) or in `now` (the person came back).
-      schedule(nextProbeDelay(attempt));
-      attempt += 1;
-    }
-    const now = () => {
-      if (stopped) return;
-      attempt = 0;
-      schedule(0);
-    };
-    schedule(nextProbeDelay(attempt));
-    attempt += 1;
-    window.addEventListener('online', now);
-    window.addEventListener('focus', now);
-    document.addEventListener('visibilitychange', now);
+    const again = () => { if (document.visibilityState === 'visible') void refresh(); };
+    const timer = setInterval(again, MISSING_AGAIN_MS);
+    window.addEventListener('online', again);
+    window.addEventListener('focus', again);
+    document.addEventListener('visibilitychange', again);
     return () => {
-      stopped = true;
-      clearTimer();
-      window.removeEventListener('online', now);
-      window.removeEventListener('focus', now);
-      document.removeEventListener('visibilitychange', now);
+      clearInterval(timer);
+      window.removeEventListener('online', again);
+      window.removeEventListener('focus', again);
+      document.removeEventListener('visibilitychange', again);
     };
   }, [readMissing, refresh]);
 
@@ -329,7 +277,7 @@ export default function App() {
 
   // While an approval is in flight, re-read the accounts on a bounded clock
   // until they change (oauthReturn.ts): embedded in the board, neither the
-  // broadcast nor the focus below may arrive (W371, 2026-09-28).
+  // broadcast nor the focus below may arrive.
   useEffect(() => {
     if (telegramMiniAppMode || claimChallengeId || !runtimeReady) return;
     let timer: ReturnType<typeof setInterval> | null = null;
@@ -437,14 +385,8 @@ export default function App() {
       if (!command) return;
       console.info('[consent-route] hub received', command.tab, JSON.stringify(command.params));
       const params = command.params;
-      // W1150 part 2: the board passes the person's own project names, so project access cards read by name.
+      // The board passes the person's own project names, so project access cards read by name.
       rememberProjectNames(params.project_names);
-      if (isProjectRef(params.agent_launch_project)) {
-        setLaunchConsentProject(params.agent_launch_project);
-        ackConnectionsHubOpen(command, 'applied');
-        return;
-      }
-      setLaunchConsentProject('');
       const tab = tabFromValue(command.tab)
         ?? ((params.pending_agent_grant || params.agent_client_id || params.manual_access_id || params.control_card_id || params.access_id || params.oauth_consent)
           ? 'delegatedAccess'
@@ -519,7 +461,7 @@ export default function App() {
           accountId: params.account_id || '',
         });
       } else if (!tab && !Object.keys(params).some((key) => key !== 'project_names')) {
-        // W1150 (the operator, 5 Dec: "it remembers something and there's no any way to get to the list"): a plain
+        // "it remembers something and there's no any way to get to the list"): a plain
         // open (no parameters but the project names), the host's panel opened by the person rather than by a link, ends a card focus an earlier link left,
         // so Access cards shows every card again. The current tab stays as the person left it.
         let focusInAddress = false;
@@ -549,7 +491,7 @@ export default function App() {
   if (!runtimeReady) {
     return (
       <div className="page">
-        <p className="muted">Loading Connection Hub…</p>
+        <p className="muted">Opening…</p>
       </div>
     );
   }
@@ -561,14 +503,11 @@ export default function App() {
   if (confirmationId) {
     return <ActionConfirmationPage confirmationId={confirmationId} />;
   }
-  if (isProjectRef(launchConsentProject)) {
-    return <AgentLaunchConsentPage key={launchConsentProject} projectRef={launchConsentProject}
-      projectName={projectNameFor(launchConsentProject)} onClose={() => {
-        const url = new URL(window.location.href);
-        url.searchParams.delete('agent_launch_project');
-        window.history.replaceState({}, '', url.toString());
-        setLaunchConsentProject('');
-      }} />;
+  if (accountsQuestion) {
+    return <ProjectAccountsPage question={accountsQuestion} />;
+  }
+  if (serversQuestion) {
+    return <ProjectServersPage question={serversQuestion} />;
   }
   if (claimChallengeId) {
     return <TelegramClaimPage challengeId={claimChallengeId} />;
@@ -632,7 +571,7 @@ export default function App() {
           <DelegatedAccessPanel
             key={delegatedAccessSummonNonce}
             openParams={delegatedAccessOpenParams ?? undefined}
-            // W1150: once the person leaves the card it was opened on, the request is dropped, not replayed.
+            // Once the person leaves the card it was opened on, the request is dropped, not replayed.
             onFocusDone={() => setDelegatedAccessOpenParams(null)}
           />
         )

@@ -845,7 +845,7 @@ async def test_bind_refuses_mismatched_session_or_email(
 
 
 class _Members:
-    """A project with one admin and one ordinary member (W489)."""
+    """A project with one admin and one ordinary member."""
 
     def __init__(self, roles: dict[str, str]) -> None:
         self.roles = roles
@@ -868,7 +868,7 @@ def _policy() -> ResolverBackedProjectAuthorizationPort:
 
 @pytest.mark.asyncio
 async def test_a_project_admin_reads_an_invitation_card_as_editable() -> None:
-    """W489: the read told the widget nothing, so Edit was absent for the admin."""
+    """The read told the widget nothing, so Edit was absent for the admin."""
 
     host = _Host()
     lifecycle = _lifecycle(host, port=_policy())
@@ -929,7 +929,7 @@ async def test_a_non_admin_member_neither_reads_nor_edits_an_invitation_card() -
 
 
 class _ReadOnlyPolicy:
-    """Answers a read, and fails on the edit question (W489)."""
+    """Answers a read, and fails on the edit question."""
 
     def __init__(self, inner) -> None:
         self.inner = inner
@@ -956,7 +956,7 @@ async def test_the_viewer_fails_closed_when_the_edit_question_cannot_be_answered
         request_id="request-read",
     )
     assert read["ok"] is True
-    # W587 follow-up C: still fail closed (can_edit is not true, and the widget
+    # Still fail closed (can_edit is not true, and the widget
     # offers no Save while it is unknown), but an unanswered check is named as
     # unavailable, not shown as an admin's refusal.
     assert read["viewer"] == {
@@ -967,7 +967,7 @@ async def test_the_viewer_fails_closed_when_the_edit_question_cannot_be_answered
 
 
 class _RestartingEditQuestion:
-    """W587 follow-up C, the live path: the edit question's membership call met a
+    """The edit question's membership call met a
     host application still starting, and the real port answered with a DENY."""
 
     def __init__(self, inner, reason: str = "project_membership_provider_not_ready") -> None:

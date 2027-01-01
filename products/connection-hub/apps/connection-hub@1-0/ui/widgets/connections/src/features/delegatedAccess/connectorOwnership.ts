@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Elena Viter
 
-/** A Card's personal MCP servers change only by the Card's owner (W918).
+/** A Card's personal MCP servers change only by the Card's owner.
  *
  *  The same rule the Hub enforces on every Save (owner_only_connectors.py): a
  *  viewer who is not the Card's grantor may keep each connector exactly as it is

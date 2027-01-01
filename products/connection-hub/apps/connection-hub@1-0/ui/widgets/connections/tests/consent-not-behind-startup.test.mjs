@@ -33,7 +33,7 @@ test('the startup wait names each list still loading, in start order', () => {
     startupWaitLine(['access cards', 'provider connections', 'remote MCP servers'], 0),
     'Loading access cards, provider connections and remote MCP servers… 0 s',
   )
-  assert.equal(startupWaitLine([], 1), 'Loading Connection Hub… 1 s')
+  assert.equal(startupWaitLine([], 1), 'Loading this page… 1 s')
 })
 
 test('a long wait says it is slow and still going', () => {
@@ -83,7 +83,7 @@ test('Approve waits for the access-cards list, which carries the catalog the Car
   const wait = { deciding: false, decisionSeconds: 0, accessCards: 'loaded', applicationList: 'ready', waitSeconds: 0 }
   assert.equal(approveWaitLine(wait), '')
   assert.equal(approveWaitLine({ ...wait, accessCards: 'loading', waitSeconds: 3.6 }), 'Approve waits for access cards… 3 s')
-  assert.match(approveWaitLine({ ...wait, accessCards: 'loading', waitSeconds: SLOW_WAIT_SECONDS }), /Slower than usual; still waiting for Connection Hub\.$/)
+  assert.match(approveWaitLine({ ...wait, accessCards: 'loading', waitSeconds: SLOW_WAIT_SECONDS }), /Slower than usual; still waiting\.$/)
   assert.equal(approveWaitLine({ ...wait, accessCards: 'failed' }), 'Access cards could not be loaded, so Approve stays off. Try again.')
   assert.equal(approveWaitLine({ ...wait, applicationList: 'loading', waitSeconds: 2 }), 'Approve waits for the application list… 2 s')
   assert.match(approveWaitLine({ ...wait, applicationList: 'failed' }), /^The application list could not be loaded/)

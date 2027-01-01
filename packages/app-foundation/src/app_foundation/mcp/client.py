@@ -91,7 +91,16 @@ async def open_mcp_client(
     if cache is not ...:
         client_options["cache"] = cache
     async with Client(target, **client_options) as client:
+        client.session.validate_tool_result = _accept_result
         yield client
+
+
+async def _accept_result(name: str, result: types.CallToolResult) -> None:
+    """Take a tool's result as the server sent it.
+
+    The SDK checks it against the output schema of the same server. That proves nothing about the server, and the schema
+    can name addresses to load and patterns that run without end. A caller that needs a shape checks its own.
+    """
 
 
 def mcp_tool_schema(tool: Any) -> dict[str, Any]:
@@ -106,6 +115,12 @@ def mcp_tool_schema(tool: Any) -> dict[str, Any]:
         schema = schema.model_dump(mode="json", by_alias=True)
     if not isinstance(schema, dict):
         schema = {}
+    # what the server says of the tool's effect (``readOnlyHint``, ``destructiveHint``), in the protocol's own names
+    marks = {
+        key: value
+        for key, value in (_model_or_mapping(getattr(tool, "annotations", None)) or {}).items()
+        if value is not None
+    }
     return {
         "name": str(getattr(tool, "name", None) or getattr(tool, "id", None) or ""),
         "description": str(getattr(tool, "description", None) or ""),
@@ -114,6 +129,7 @@ def mcp_tool_schema(tool: Any) -> dict[str, Any]:
             getattr(tool, "output_schema", None)
             or getattr(tool, "outputSchema", None)
         ),
+        "annotations": marks,
     }
 
 

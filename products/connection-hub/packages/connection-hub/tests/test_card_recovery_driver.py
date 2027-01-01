@@ -1,4 +1,4 @@
-"""W502 (EMain 18:42): the Hub's recovery pass pages the in-doubt log with an exclusive cursor.
+"""The Hub's recovery pass pages the in-doubt log with an exclusive cursor.
 
 A fake ``recover_page`` with the kernel's agreed contract pins the driver:
 bounded pages per pass, the cursor kept between passes and wrapped to "",

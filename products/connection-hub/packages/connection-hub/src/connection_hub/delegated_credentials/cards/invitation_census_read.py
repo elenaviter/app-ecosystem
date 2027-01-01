@@ -1,6 +1,6 @@
-"""``card_invitation_census_read``: one managed project's invitation Controls, enumerated by the Hub (W814).
+"""``card_invitation_census_read``: one managed project's invitation Controls, enumerated by the Hub.
 
-A project host (Problem Board) deleting a project must hold every pending invitation Control at its exact
+A project host (the project host) deleting a project must hold every pending invitation Control at its exact
 revision. The invitee-session read (``project_invitation_pending_revision``) cannot serve the deleting admin,
 and the person census derives only named persons' Cards. This read lets the HUB enumerate the set itself:
 
@@ -17,7 +17,7 @@ and the person census derives only named persons' Cards. This read lets the HUB 
 
 This proves the set as of the read. Stability until the deletion decision is the caller's composition: the
 pending entries join its held read set at their exact revisions, a NEW invitation needs the host's own guarded
-invite save (fenced by its deletion lock), and direct Hub writes to managed Cards are refused (W578). The Hub
+invite save (fenced by its deletion lock), and direct Hub writes to managed Cards are refused. The Hub
 has no "new child" fence, so a future invitation id is not claimed held here.
 
 Authentication, single-use nonce, the scope entitlement (``census_scope_prefix``) and signed refusals are the

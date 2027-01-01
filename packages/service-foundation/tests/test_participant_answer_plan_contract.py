@@ -1,4 +1,4 @@
-"""The closed PLAN answer contract (W578 card_lifecycle_plan): exact fields, echo binding, round trip."""
+"""The closed PLAN answer contract: exact fields, echo binding, round trip."""
 
 from __future__ import annotations
 

@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W502: compose the Hub's Card writes into the ONE generalized transaction protocol (W581 v2).
+"""Compose the Hub's Card writes into the ONE generalized transaction protocol.
 
 When enabled, an existing-Card write the Hub initiates runs as one
 transaction through the kernel ``Coordinator`` with the kernel's
 ``PostgresDecisionStore``, the Hub's ``HubCardParticipant`` and
 ``HubLocalReceiptVerifier``; its effects are applied only after COMMIT by
-``compose_card_effects`` (W582). Nothing here is module state: the hosting
+``compose_card_effects``. Nothing here is module state: the hosting
 entrypoint calls ``bind_card_transactions`` for each service it builds, with
 the decision store it owns.
 
@@ -54,8 +54,8 @@ def decision_namespace(*, tenant: str, project: str) -> str:
 async def postgres_decision_store(pg_pool: Any, *, tenant: str, project: str) -> PostgresDecisionStore:
     """The kernel's one production store, in the Hub's own schema and namespace.
 
-    Concurrent ``CREATE ... IF NOT EXISTS`` can fail in PostgreSQL (EMain #599
-    N1), so first creation runs under a session advisory lock: one creator at
+    Concurrent ``CREATE ... IF NOT EXISTS`` can fail in PostgreSQL,
+    so first creation runs under a session advisory lock: one creator at
     a time across processes.
     """
     namespace = decision_namespace(tenant=tenant, project=project)
@@ -64,7 +64,7 @@ async def postgres_decision_store(pg_pool: Any, *, tenant: str, project: str) ->
         try:
             await connection.execute(f"CREATE SCHEMA IF NOT EXISTS {DECISION_SCHEMA}")
             # Schema DDL on the SAME connection that holds the lock, so a pool
-            # of size 1 cannot deadlock waiting for a second one (EMain #599).
+            # of size 1 cannot deadlock waiting for a second one.
             await PostgresDecisionStore(_HeldConnection(connection), schema=DECISION_SCHEMA,
                                         namespace=namespace).ensure_schema()
         finally:
@@ -105,7 +105,7 @@ def card_transaction_coordinator(*, persistence: Any, decisions: Any, grant_stor
     ``catalog_store`` lets a transaction reserve the active catalog version
     (``catalog-active:`` dependency); without it such a transaction is refused.
     ``issuance_store`` (the PostgreSQL OAuth authority) and ``credential_handles``
-    (the Card's handle store) bind W603's ``credential_issue`` target; without
+    (the Card's handle store) bind the ``credential_issue`` target; without
     the store that effect refuses ``card_effect_adapter_unavailable``.
     """
     if persistence is None or decisions is None:
@@ -137,11 +137,11 @@ def bind_card_transactions(service: Any, *, persistence: Any, decisions: Any, gr
                            credential_handles: Any = None, resident_credentials: Any = None) -> Coordinator:
     """Bind one coordinator, participant, verifier and effect applier to this service's Card store.
 
-    ``accounts_for(grantor)`` (W578) is the grantor's connected-account store
+    ``accounts_for(grantor)`` is the grantor's connected-account store
     composed with the shared account lock; without it an account disconnect
     under Card transactions refuses as unavailable. ``managed_control_scopes``
     are the configured callers' plan scopes: a project's Control Card there is
-    written only through that caller's transaction. ``issuance_store`` (W603)
+    written only through that caller's transaction. ``issuance_store``
     also binds the service's original OAuth issuance; without it
     ``begin_oauth_issuance`` refuses ``card_transactions_unavailable``.
     """
@@ -159,7 +159,7 @@ def bind_card_transactions(service: Any, *, persistence: Any, decisions: Any, gr
     if issuance_store is not None and callable(getattr(service, "bind_oauth_issuance_store", None)):
         service.bind_oauth_issuance_store(issuance_store)
     if credential_handles is not None and callable(getattr(service, "bind_card_credential_handles", None)):
-        # W606: the writer pins each edited Card's handle row so its COMMIT moves the binding.
+        # The writer pins each edited Card's handle row so its COMMIT moves the binding.
         service.bind_card_credential_handles(credential_handles)
     if resident_credentials is not None and callable(getattr(service, "bind_resident_credentials", None)):
         service.bind_resident_credentials(resident_credentials)
@@ -174,7 +174,7 @@ async def recover_card_transactions(coordinator: Coordinator, *, limit: int = 10
     for an undecided one past its expiry (the store's own CAS), and leaves an
     unexpired undecided one. A participant failure does not stop the pass: it
     is logged by transaction id and refusal code, the cursor moves past it, and
-    it is retried after the cursor wraps (EMain 18:42). The result's
+    it is retried after the cursor wraps. The result's
     ``next_after`` is where the next pass starts; it is "" once the last page
     has been read, so every row is revisited.
     """

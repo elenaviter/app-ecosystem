@@ -15,6 +15,7 @@ from connection_hub.delegated_credentials.cards.store import BundleStorageDelega
 from connection_hub.delegated_credentials.issuer_update import IssuerUpdateQuery, issuer_managed_card_update
 from test_lifecycle_store import _test_lock
 from test_issuer_update import ACTOR, card, registry, wire
+from test_disconnect_group import _written_as_before
 
 
 async def fixture(tmp_path):
@@ -74,6 +75,22 @@ async def test_commits_once_and_replays_original_even_after_a_later_legitimate_r
     assert again == result and len(calls) == 2 and cache.claim_transition.await_count == 1
     assert (await store.read_current_authority(subject_hash=query.target.subject_hash, access_id=query.target.access_id))[1] == later
     assert handles.mock_calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_issuer_update_keeps_the_legacy_migration_requirement(tmp_path, monkeypatch):
+    with monkeypatch.context() as writer:
+        _written_as_before(writer)
+        original, query, store, _, persistence, cache, _ = await fixture(tmp_path)
+    before = await store.read_current_authority(subject_hash=query.target.subject_hash, access_id=query.target.access_id)
+    assert before[0].content_hash != original.content_hash()
+
+    reg, _ = registry()
+    result = await apply(persistence, reg)
+
+    assert result["state"] == "refused" and result["reason"] == "issuer_update_legacy_payload_requires_migration"
+    assert await store.read_current_authority(subject_hash=query.target.subject_hash, access_id=query.target.access_id) == before
+    cache.claim_transition.assert_not_called()
 
 
 @pytest.mark.asyncio

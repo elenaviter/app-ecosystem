@@ -1,4 +1,4 @@
-"""One lock per native credential; the store-wide lock never spans a keychain call (W464).
+"""One lock per native credential; the store-wide lock never spans a keychain call.
 
 The service is the real OAuthProfileSessionService with the CLI suite's fake
 discovery, authorization and token store. The token store can hold a get on a
@@ -212,7 +212,7 @@ async def test_a_credential_that_keeps_moving_is_named_as_such_not_as_a_timeout(
 
 @pytest.mark.asyncio
 async def test_a_second_cancel_during_the_revoke_still_finishes_the_revoke(tmp_path):
-    """Infra on PR 445: a repeated cancel must not leave the unrecorded grant live."""
+    """A repeated cancel must not leave the unrecorded grant live."""
 
     from test_oauth_profiles import _OAuth
 
@@ -246,7 +246,7 @@ async def test_a_second_cancel_during_the_revoke_still_finishes_the_revoke(tmp_p
     assert profiles.get("agent-a") is None
 
 
-# P2-C2: removal and disconnect serialize with the credential lock (Infra's case on 7b14d6c4).
+# P2-C2: removal and disconnect serialize with the credential lock.
 
 
 @pytest.mark.asyncio
@@ -310,7 +310,7 @@ async def test_disconnect_revokes_and_retires_under_one_credential_lock(tmp_path
     assert profiles.get("agent-a") is None and credentials.get(profile.credential_ref) is None
 
 
-# Infra on PR 446 d9f878c0: the CLI owns a started removal to completion.
+# The CLI owns a started removal to completion.
 
 
 @pytest.mark.asyncio

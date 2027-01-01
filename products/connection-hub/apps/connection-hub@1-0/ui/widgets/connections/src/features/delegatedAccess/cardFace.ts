@@ -1,5 +1,5 @@
 /**
- * W1150 part 2: what a card shows on its face, in plain words (UX lead's spec on W1150, 5 Dec 2026).
+ * What a card shows on its face, in plain words.
  *
  * - A card's title is its name, never a reference: a project's access card reads "<project> — project access"
  *   (the name the board passed; "Project access" when it passed none), and an agent's card "<alias> · <runtime>".

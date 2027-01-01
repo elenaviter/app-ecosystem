@@ -1,10 +1,10 @@
-"""The project path to a project's Control Card (W260).
+"""The project path to a project's Control Card.
 
 Connection Hub stores a project's Control Card under the person who created it,
 and the creator's own ``control_card_get``/``control_card_update`` find it only
 among the caller's Cards, so every other admin was answered
 ``control_card_not_found`` (applications#160 review). The project host
-(Problem Board) answers whether a person may read or change the project's
+(the project host) answers whether a person may read or change the project's
 Control Card and names its creator; this service then acts under the creator's
 storage key, bounded by what the acting person could delegate, and records who
 acted.
@@ -113,7 +113,7 @@ def test_a_project_admin_opens_the_control_card_under_the_creators_key_and_may_e
     assert result["ok"] is True and result["control_card"]["control_id"] == CONTROL
     assert result["access"]["via"] == "project_admin" and result["access"]["can_edit"] is True
     assert result["access"]["project_ref"] == PROJECT
-    # Stored under the creator; offered by the reading person's own role (W379).
+    # Stored under the creator; offered by the reading person's own role.
     assert host.calls == [("control_card_get", {"user": {"user_id": CREATOR, "roles": [], "permissions": []},
                                                 "control_id": CONTROL,
                                                 "_delegable_grants": ["work:coordinate", "work:relay"],
@@ -192,7 +192,7 @@ def test_an_unreachable_host_is_unavailable_never_allowed(port, reason):
 
 
 def test_an_unconfigured_provider_is_unavailable_not_a_denial():
-    # Review on app-ecosystem#187: a deployment gap must not read like "you may not".
+    # A deployment gap must not read like "you may not".
     host = Host()
     port = RefusingProjectControlCardAuthorizationPort("project_control_card_provider_not_configured")
     result = _get(host, port)
@@ -327,7 +327,7 @@ def test_an_editor_asking_for_more_than_they_hold_is_refused_by_name():
     ))
     assert refused["ok"] is False and refused["error"] == "delegated_access_grants_not_delegable"
     assert sorted(refused["grants"]) == ["named_services:use", "slack:post"]
-    # The refusal names what the save adds beyond the editor's bound (W296).
+    # The refusal names what the save adds beyond the editor's bound.
     assert "You cannot add" in refused["message"] and "beyond what you may delegate" in refused["message"]
     assert "named_services:use" in refused["message"] and "slack:post" in refused["message"]
     stored = asyncio.run(service.control_card_get(creator, control_id=control_id))
@@ -336,14 +336,14 @@ def test_an_editor_asking_for_more_than_they_hold_is_refused_by_name():
 
 
 def test_an_editor_with_fewer_grants_than_the_card_saves_an_unrelated_change_but_adds_nothing_beyond():
-    """W296 (2026-09-26): a save keeps what the Card carries and refuses only what it adds.
+    """A save keeps what the Card carries and refuses only what it adds.
 
     This replaces the rule of the review on app-ecosystem#187, where an editor
     bounded below the Card could save no change at all.
     """
 
     service, creator, control_id, resource = _real_card()
-    # W562 F3: the creator widens a project's Control Card through the project too.
+    # The creator widens a project's Control Card through the project too.
     widened = asyncio.run(ProjectControlCardAccess(service, _real_port(control_id, via="owner")).update(
         creator, control_id=control_id, project_ref=PROJECT, request_id="req-widen",
         resource_grants={resource: ["named_services:use", "slack:read"]},
@@ -369,7 +369,7 @@ def test_an_editor_with_fewer_grants_than_the_card_saves_an_unrelated_change_but
 
 def test_a_control_card_not_held_by_a_project_stays_editable_by_its_creator():
     """The operator's scope (2026-09-26): only Control Cards that belong to a
-    Problem Board project are edited through the project. Any other Control
+    the project host project are edited through the project. Any other Control
     Card (for example one governing a hosted agent's capabilities) keeps its
     normal Connection Hub editing by its creator, with no project question."""
 
@@ -392,7 +392,7 @@ def test_a_control_card_not_held_by_a_project_stays_editable_by_its_creator():
 
 @pytest.mark.parametrize("via, can_edit", [("project_admin", True), ("project_member", False)])
 def test_a_non_creator_without_platform_roles_reads_the_project_control_card_only_through_the_project(via, can_edit):
-    # W920 (live 2026-10-21): "Open <project>" on an agent Card asked the creator-only path and an ordinary
+    # "Open <project>" on an agent Card asked the creator-only path and an ordinary
     # project admin got control_card_not_found. Reading must not depend on who created the Card, nor on a
     # platform role: the project's answer alone lets this person in.
     service, creator, control_id, resource = _real_card()

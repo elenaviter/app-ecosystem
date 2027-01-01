@@ -90,7 +90,7 @@ def invitation_seeded_person_control(
     decision: ProjectAuthorizationDecision, actor_subject: str, request_id: str, parent: CardAuthority,
     now: int,
 ) -> tuple[CardAuthority, dict[str, Any]]:
-    """W502: the person's C from one ACTIVE pending invitation Card, as the direct bind builds it.
+    """The person's C from one ACTIVE pending invitation Card, as the direct bind builds it.
 
     The pending Card's own selection, label and link carry over (an admin's edit
     after inviting included). The host's decision for this step must carry the
@@ -141,9 +141,9 @@ def invitation_seeded_person_control(
 
 def fresh_card_over_existing(fresh: CardAuthority, existing: CardAuthority, *, actor_subject: str,
                              request_id: str, now: int) -> CardAuthority:
-    """W502/W661: the freshly built ``fresh`` Card, placed at ``existing``'s next revision.
+    """The freshly built ``fresh`` Card, placed at ``existing``'s next revision.
 
-    Operator, 10 Oct: an invitation "IS new card. even if something existed fine. we simply now
+    an invitation "IS new card. even if something existed fine. we simply now
     UPSERT. overwrite". Whatever is on the stable id (revoked or still active) is overwritten.
     Only the revision moves onto the existing Card's chain, so (access_id, revision) never
     repeats; every other field is the fresh Card's own. A person Control's "created" audit is
@@ -168,7 +168,7 @@ def fresh_card_over_existing(fresh: CardAuthority, existing: CardAuthority, *, a
 def removed_person_card(original: CardAuthority, *, project_ref: str, target_subject: str,
                         decision: ProjectAuthorizationDecision, actor_subject: str, request_id: str,
                         now: int) -> tuple[str, CardAuthority]:
-    """W502: one active person Card of ``target_subject`` in ``project_ref``, revoked; nothing else changes.
+    """One active person Card of ``target_subject`` in ``project_ref``, revoked; nothing else changes.
 
     Returns ``("control" | "my", candidate)``. The person Control keeps its
     identity binding and records the same "revoked" audit the direct removal
@@ -421,8 +421,8 @@ def _parent_binding(parent: CardAuthority) -> ControlCardBinding:
 
 
 def _protected_grants_valid(value: Any) -> bool:
-    """W661 S5 (EMain 18:22Z): a fixed PB policy, never Card data: at most 4 resources x 16 grants."""
-    # Entry types first: a dict or list entry is valid JSON but unhashable (Infra 18:36Z).
+    """A fixed the project host policy, never Card data: at most 4 resources x 16 grants."""
+    # Entry types first: a dict or list entry is valid JSON but unhashable.
     return (isinstance(value, Mapping) and 0 < len(value) <= 4 and all(
         type(resource) is str and resource and type(grants) is list and 0 < len(grants) <= 16
         and all(type(grant) is str and grant and grant == grant.strip() for grant in grants)
@@ -473,7 +473,7 @@ def retired_project_control(
     original: CardAuthority, *, project_ref: str, decision: ProjectAuthorizationDecision,
     actor_subject: str, request_id: str, now: int,
 ) -> CardAuthority | None:
-    """W813: P, the deleted project's own Control, revoked; ``None`` when it already is (a replay).
+    """P, the deleted project's own Control, revoked; ``None`` when it already is (a replay).
 
     Only the project host's ``project.delete`` decision for this exact project retires it, and only the
     exact P its stored link names (the decision's ``project_control`` locator): an arbitrary Control is
@@ -512,7 +512,7 @@ def retired_project_control(
     return dataclasses.replace(candidate, provenance=provenance)
 
 
-# W1165: a machine's Problem Board resident Card, which serves one project's PM Center. It is the OAuth Card the
+# A machine's the project host resident Card, which serves one project's PM Center. It is the OAuth Card the
 # machine's relay got from a project admin's device approval: an automation Card (keyed by grantor and client), from
 # OAuth (automation_access.ACCESS_SOURCE_OAUTH), consented under the resources' declared ``resident`` profile.
 RESIDENT_PROFILE = "resident"
@@ -542,7 +542,7 @@ def retired_resident_card(
     original: CardAuthority, *, project_ref: str, decision: ProjectAuthorizationDecision,
     actor_subject: str, request_id: str, now: int, resources_resident: bool,
 ) -> CardAuthority | None:
-    """W1165: a deleted project's resident Card, revoked; ``None`` when it is already not active.
+    """A deleted project's resident Card, revoked; ``None`` when it is already not active.
 
     Only the project host's ``project.delete`` decision for this exact project retires it. No field the Hub vouches
     for names a resident Card's project (its id is the grantor's and the client's, and the client's metadata is
@@ -571,9 +571,9 @@ def retired_resident_card(
 
 
 def _grantor_edit(raw: Mapping[str, Any]) -> dict[str, Any]:
-    """W918 H1: the edit a saver's authority proof must cover, read from the planned update itself.
+    """The edit a saver's authority proof must cover, read from the planned update itself.
 
-    W941: a project Control's edit covers its whole edit, the access rule and the switches included.
+    A project Control's edit covers its whole edit, the access rule and the switches included.
     """
     from .grantor_authority_proof import AGENT_CARD, PROJECT_CONTROL, edit_of
 
@@ -737,7 +737,7 @@ async def plan_card_lifecycle(
             raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
         planned: dict[str, CardAuthority] = {}
         members: list[dict[str, Any]] = []
-        # W607: each member's exact original (None for a creation), for the public before/after display.
+        # Each member's exact original (None for a creation), for the public before/after display.
         originals: dict[tuple[str, str], Mapping[str, Any] | None] = {}
         settings_members: dict[tuple[str, str], tuple[str, str]] = {}
         whole_settings_members: set[tuple[str, str]] = set()
@@ -836,8 +836,8 @@ async def plan_card_lifecycle(
                         raise CardLifecyclePlanRefused("card_plan_application_identity_invalid", 400)
                     if identity.get("composition_mode", "and") not in ("and", "or"):
                         raise CardLifecyclePlanRefused("control_card_composition_mode_invalid", 400)
-                    # W918: the project's External MCP switch, set by the project at creation ("should be on
-                    # bu default", operator 2026-10-21); only "on" or "off", never inferred.
+                    # The project's External MCP switch, set by the project at creation;
+                    # on by default; only "on" or "off", never inferred.
                     if "external_mcp_family" in identity and identity["external_mcp_family"] not in ("on", "off"):
                         raise CardLifecyclePlanRefused("control_card_external_mcp_family_invalid", 400)
                     issuer_label = str(identity.get("issuer_label") or "")
@@ -877,7 +877,7 @@ async def plan_card_lifecycle(
                             ),
                         )
                 elif kind == "project_person_control" and identity.get("seed_origin") == "invitation":
-                    # W502: an invitation's redemption, through the one decision. The person's C is
+                    # An invitation's redemption, through the one decision. The person's C is
                     # built from the pending invitation Card exactly as the direct bind builds it.
                     if parent is None:
                         raise CardLifecyclePlanRefused("card_plan_project_control_missing")
@@ -1019,9 +1019,9 @@ async def plan_card_lifecycle(
                             ),
                         )
                 elif kind == "project_invitation_control":
-                    # W661 P4: the pending invitation Card, built exactly as the direct create builds it
+                    # The pending invitation Card, built exactly as the direct create builds it
                     # (project_invitation_pending): credentialless, AND, bound to the invitation identity, the
-                    # PB-chosen selection resolved under PB's delegable grants, snapshot "created", audited.
+                    # host-chosen selection resolved under the project host's delegable grants, snapshot "created", audited.
                     if parent is not None:
                         raise CardLifecyclePlanRefused("card_plan_invitation_identity_invalid", 400)
                     try:
@@ -1080,8 +1080,8 @@ async def plan_card_lifecycle(
                 existing = await cards.load_current(base.access_id, subject_hash=key[0])
                 original = None
                 if existing is not None:
-                    # W502 (operator, 7 Oct: a removed person is simply "newly invited" and
-                    # gets fresh Cards) and W661 (operator, 10 Oct: "UPSERT. overwrite"): a
+                    # A removed person is simply "newly invited" and
+                    # gets fresh Cards): a
                     # person's C or My on its stable id is created again, freshly built, at
                     # its next revision, whether revoked or still active. Nothing of the old
                     # Card is carried over. A project Control is never overwritten this way.
@@ -1101,7 +1101,7 @@ async def plan_card_lifecycle(
                 raise CardLifecyclePlanRefused("card_plan_parent_cycle")
 
         removals: dict[str, dict[str, CardAuthority]] = {}
-        # W1060: the scoped agent Cards this plan ends, for a removal's completeness check.
+        # The scoped agent Cards this plan ends, for a removal's completeness check.
         scoped_revoked: set[tuple[str, str]] = set()
         already_applied = 0
         from connection_hub.delegated_credentials.agent_lifecycle_plan import PROFILE_OPTIONS, profile_options_valid
@@ -1115,30 +1115,30 @@ async def plan_card_lifecycle(
                                    "composition_mode", "label", "invocation_modes", "external_mcp_family",
                                    "a2a_family", "grantor_proof", "account_scope_policy", "governed_resources",
                                    *PROFILE_OPTIONS}
-                    # W2955: what a new role leaves alone travels only on the step that applies an agent's profile.
+                    # What a new role leaves alone travels only on the step that applies an agent's profile.
                     or not profile_options_valid(raw)
                     or ("selection" in raw) != (raw.get("kind") in {"reselect", "reselect_project_control",
                                                                     "reselect_agent_card",
                                                                     "reselect_invitation_control", "set_person_properties"})
-                    # W723: an acceptance travels only with a selection edit, and the catalog it was
+                    # An acceptance travels only with a selection edit, and the catalog it was
                     # reviewed under only with an acceptance.
                     or ("accepted_operations" in raw and "selection" not in raw)
                     or ("expected_catalog_version" in raw and "selection" not in raw)
                     or ("invocation_modes" in raw and raw.get("kind") not in {"reselect", "reselect_agent_card"})
-                    # W918 H1: the owner's own authority proof travels only with an agent Card's edit;
-                    # W941: and with the project Control's own edit, as the saver's proof.
+                    # The owner's own authority proof travels only with an agent Card's edit;
+                    # And with the project Control's own edit, as the saver's proof.
                     or ("grantor_proof" in raw and raw.get("kind") not in {"reselect_agent_card",
                                                                            "reselect_project_control"})
-                    # W742: the project access rule travels only on the project Control's own edit.
+                    # The project access rule travels only on the project Control's own edit.
                     or ("composition_mode" in raw and (raw.get("kind") != "reselect_project_control"
                                                        or raw["composition_mode"] not in {"and", "or"}))
-                    # W918: the project's External MCP switch travels only on the project Control's own edit.
+                    # The project's External MCP switch travels only on the project Control's own edit.
                     or ("external_mcp_family" in raw and (raw.get("kind") != "reselect_project_control"
                                                           or raw["external_mcp_family"] not in {"on", "off"}))
-                    # W937: the project's A2A switch, the same rule.
+                    # The project's A2A switch, the same rule.
                     or ("a2a_family" in raw and (raw.get("kind") != "reselect_project_control"
                                                  or raw["a2a_family"] not in {"on", "off"}))
-                    # W941 note 1b: the resources the board's delegable grants bound travel only on the project
+                    # The resources the board's delegable grants bound travel only on the project
                     # Control's or a project agent Card's own edit, as a non-empty list of resource ids, set by
                     # the board alone.
                     or ("governed_resources" in raw and (raw.get("kind") not in {"reselect_project_control",
@@ -1146,11 +1146,11 @@ async def plan_card_lifecycle(
                         or not isinstance(raw["governed_resources"], list) or not raw["governed_resources"]
                         or not all(type(item) is str and item and item == item.strip() and len(item) <= 2048
                                    for item in raw["governed_resources"])))
-                    # W941: a managed Control's account policy travels only on that Control's own edit.
+                    # A managed Control's account policy travels only on that Control's own edit.
                     or ("account_scope_policy" in raw and (raw.get("kind") not in {
                         "reselect", "reselect_project_control", "reselect_invitation_control"}
                         or raw["account_scope_policy"] != "caller"))
-                    # W735: a Card's display name travels only on a selection edit of that Card.
+                    # A Card's display name travels only on a selection edit of that Card.
                     or ("label" in raw and (raw.get("kind") not in {"reselect", "reselect_project_control",
                                                                     "reselect_agent_card",
                                                                     "reselect_invitation_control"}
@@ -1160,14 +1160,14 @@ async def plan_card_lifecycle(
             access_id = _required_text(raw["access_id"], "card_plan_update_invalid")
             subject_hash = _required_text(raw["subject_hash"], "card_plan_update_invalid")
             original_revision = raw["original_revision"]
-            # W639: the project host knows an agent Card's id, not its revision.
+            # The project host knows an agent Card's id, not its revision.
             # For the agent lifecycle kinds, 0 plans against the revision the Hub
             # loads now; the member carries it and PREPARE fences exactly that.
-            # W661: a role_selection likewise applies PB's policy delta to the Card's current version.
-            # W661 P4: a person's removal likewise ends the C and My the Hub reads now (PB reads no Card).
-            # W1055: an agent's replaced Card likewise ends at the revision the Hub reads now.
-            # W1060: a scoped agent Card is linked and ended at the revision the Hub reads now.
-            # W1165: a resident Card too: the project host records its id, never its revision.
+            # A role_selection likewise applies the project host's policy delta to the Card's current version.
+            # A person's removal likewise ends the C and My the Hub reads now (the project host reads no Card).
+            # An agent's replaced Card likewise ends at the revision the Hub reads now.
+            # A scoped agent Card is linked and ended at the revision the Hub reads now.
+            # A resident Card too: the project host records its id, never its revision.
             read_current = (raw.get("kind") in {"attach_agent", "detach_agent", "apply_agent_profile",
                                                 "revoke_replaced_agent", "role_selection", "remove_person",
                                                 "attach_scoped_agent", "revoke_scoped_agent",
@@ -1195,7 +1195,7 @@ async def plan_card_lifecycle(
                 invitation_identity = None
             target = _required_text(raw["target_subject"], "card_plan_target_invalid")
             if raw["kind"] == "retire_project_control":
-                # W813: P is fenced at its exact revision, never read-current, and has no parent.
+                # P is fenced at its exact revision, never read-current, and has no parent.
                 if "parent" in raw or read_current or target != scope:
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
                 candidate = retired_project_control(
@@ -1208,7 +1208,7 @@ async def plan_card_lifecycle(
                 originals[(subject_hash, access_id)] = original.to_dict()
                 continue
             if raw["kind"] == "retire_resident_card":
-                # W1165: no parent, the project itself as the target, and every resource it holds declares the
+                # No parent, the project itself as the target, and every resource it holds declares the
                 # resident profile in the active catalog.
                 if "parent" in raw or target != scope:
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
@@ -1250,7 +1250,7 @@ async def plan_card_lifecycle(
                                               or not _protected_grants_valid(raw["protected_grants"])):
                 raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
             if raw["kind"] == "reselect":
-                # W607: an existing person Control or My Card takes a PB-supplied selection. The helper
+                # An existing person Control or My Card takes a host-supplied selection. The helper
                 # checks its identity, project, person and the step's decision; nothing is written.
                 if "parent" in raw:
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
@@ -1261,7 +1261,7 @@ async def plan_card_lifecycle(
                 # name before catalog resolution can refuse it for another reason; then on the candidate.
                 submitted = raw["selection"].get("resource_grants")
                 if isinstance(submitted, Mapping):
-                    # A supplied dimension replaces the whole map (W607), so compare the map as submitted.
+                    # A supplied dimension replaces the whole map, so compare the map as submitted.
                     _require_protected_grants_kept(raw.get("protected_grants"), original,
                                                    {"resource_grants": dict(submitted)})
                 built = await build_existing_card_selection_update(
@@ -1280,7 +1280,7 @@ async def plan_card_lifecycle(
                     whole_settings_members.add((subject_hash, access_id))
                 continue
             if raw["kind"] in {"reselect_project_control", "reselect_agent_card", "reselect_invitation_control"}:
-                # W638: the project's own Control or a project agent Card takes a host-authorized selection.
+                # The project's own Control or a project agent Card takes a host-authorized selection.
                 if "parent" in raw:
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
                 from connection_hub.delegated_credentials.managed_card_selection_plan import (
@@ -1304,7 +1304,7 @@ async def plan_card_lifecycle(
                 originals[(subject_hash, access_id)] = original.to_dict()
                 continue
             if raw["kind"] == "role_selection":
-                # W661 (EMain 18:16Z): a role change's Card side. PB sends a fixed policy delta, never Card
+                # A role change's Card side. The project host sends a fixed policy delta, never Card
                 # content; the Hub applies it to the Card it just read and builds through the reselect builder.
                 from connection_hub.delegated_credentials.existing_card_selection_plan import (
                     _target_identity, build_existing_card_selection_update,
@@ -1315,7 +1315,7 @@ async def plan_card_lifecycle(
                 if not role_update_shape_valid(raw):
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
                 if target == access_id:
-                    # W850 (operator, 2026-10-14: "A. Only agents that join a project from now on."): a project
+                    # "A. Only agents that join a project from now on."): a project
                     # agent Card that follows its role takes the role's new operations, add-only. Only an active
                     # agent Card bound under this project's Control, and only a resource it already holds.
                     from connection_hub.delegated_credentials.managed_card_selection_plan import (
@@ -1348,7 +1348,7 @@ async def plan_card_lifecycle(
                             **({"allow_unchanged": True, "validation_now": validation_now}
                                if save_observation else {}))
                     except DecisionRefused as exc:
-                        # An added operation the active catalog does not declare resolves away (W810).
+                        # An added operation the active catalog does not declare resolves away.
                         if getattr(exc, "reason", str(exc)) != "card_plan_selection_unchanged":
                             raise
                         already_applied += 1
@@ -1370,7 +1370,7 @@ async def plan_card_lifecycle(
                         project_ref=scope, target_subject=target, actor_subject=actor, request_id=request_id,
                         now=now)
                 except DecisionRefused as exc:
-                    # W810: an added operation the active catalog does not declare is dropped by the
+                    # An added operation the active catalog does not declare is dropped by the
                     # resolution, so a Card that already holds everything grantable of the target resolves
                     # back to itself. For a role change that is already applied, never a refusal.
                     if getattr(exc, "reason", str(exc)) != "card_plan_selection_unchanged":
@@ -1381,8 +1381,8 @@ async def plan_card_lifecycle(
                 originals[(subject_hash, access_id)] = original.to_dict()
                 continue
             if raw["kind"] == "reset_to_control":
-                # W661 (EMain 18:07Z): My Reset as a STAGE-owned step; the Hub reads My and its Control and
-                # recomputes the display the person saw. Only the shape PB may send is accepted.
+                # My Reset as a STAGE-owned step; the Hub reads My and its Control and
+                # recomputes the display the person saw. Only the shape the project host may send is accepted.
                 from connection_hub.delegated_credentials.managed_card_reset_plan import (
                     build_reset_to_control_update, reset_update_shape_valid,
                 )
@@ -1413,24 +1413,24 @@ async def plan_card_lifecycle(
                     project_ref=scope, actor_subject=actor, request_id=request_id, now=now,
                     parent=parent, plan_updates=updates)
                 if built is None:
-                    # W1055: a replacement already applied (its replaced Card ended, its new Card bound).
-                    # W1060: a scoped Card's unlink already applied (the Card ended).
+                    # A replacement already applied (its replaced Card ended, its new Card bound).
+                    # A scoped Card's unlink already applied (the Card ended).
                     already_applied += 1
                     continue
                 members.append(built["member"])
                 originals[(subject_hash, access_id)] = original.to_dict()
                 if raw["kind"] == "revoke_scoped_agent" or raw["kind"] == "remove_agent" and original.scope_ref:
-                    # W2032: remove_agent on a Card scoped here ends it, as revoke_scoped_agent does.
+                    # Remove_agent on a Card scoped here ends it, as revoke_scoped_agent does.
                     scoped_revoked.add((subject_hash, access_id))
                 continue
             if raw["kind"] == "remove_person":
                 if "parent" in raw:
                     raise CardLifecyclePlanRefused("card_plan_update_invalid", 400)
                 if original.state == CARD_STATE_REVOKED:
-                    # W661 v6.3 item 6: the same-request retry of a removal whose PUBLISH already happened. The
+                    # The same-request retry of a removal whose PUBLISH already happened. The
                     # Card is exactly this person's (checked as if active), already revoked: nothing to write.
-                    # W743: the same for a Control revoked outside a removal while the person stayed a member,
-                    # fenced (above) at exactly that revoked revision (the W728 route): the removal
+                    # The same for a Control revoked outside a removal while the person stayed a member,
+                    # fenced (above) at exactly that revoked revision: the removal
                     # still ends the membership and My Card, and nothing revokes the Control twice.
                     removed_person_card(replace_state(original, CARD_STATE_ACTIVE), project_ref=scope,
                                         target_subject=target, decision=decision, actor_subject=actor,
@@ -1486,7 +1486,7 @@ async def plan_card_lifecycle(
             originals[(subject_hash, access_id)] = original.to_dict()
 
         if not members:
-            # W661 v6.3 item 6: every update already holds (a role already applied, a person already removed).
+            # Every update already holds (a role already applied, a person already removed).
             # The card_version handler answers a signed already_applied; nothing is written.
             raise CardLifecyclePlanRefused(
                 "card_plan_already_applied" if already_applied == len(updates) and not creations
@@ -1514,7 +1514,7 @@ async def plan_card_lifecycle(
                     raise CardLifecyclePlanRefused("card_plan_remove_person_incomplete")
             # A revoked member composes no chain, but the decision still holds
             # the Control it was bound under: a group member, or read present.
-            # W1060: the person's agents leave with them. Every live agent Card scoped to this
+            # The person's agents leave with them. Every live agent Card scoped to this
             # project that the person owns ends in this same decision; the Hub reads the owner's
             # current Cards itself and refuses a plan that leaves one out. (Their
             # first project's own Card is unlinked by the host's detach_agent, and stays live.)
@@ -1540,7 +1540,7 @@ async def plan_card_lifecycle(
         await compose_group_chains(members, load_live)
         reads = [reads_by_key[key] for key in sorted(reads_by_key)]
         candidate_value = group_candidate_value(members)
-        # W607: the public before/after of every member, from the exact originals loaded above.
+        # The public before/after of every member, from the exact originals loaded above.
         from connection_hub.delegated_credentials.plan_display import plan_display
         display = (plan_display(candidate_value, originals, person_settings=settings_members,
                                 whole_card_settings=frozenset(whole_settings_members))
@@ -1567,9 +1567,9 @@ async def plan_card_lifecycle(
         return {"ok": False, "error": "card_plan_authorization_invalid", "status": 403}
     except DecisionRefused as exc:
         refused = {"ok": False, "error": getattr(exc, "reason", str(exc)), "status": 409}
-        if getattr(exc, "grants", None):  # W941: the refused permission names, for STAGE's named refusal
+        if getattr(exc, "grants", None):  # The refused permission names, for STAGE's named refusal
             refused["grants"] = list(exc.grants)
-        if getattr(exc, "operations", None):  # W997: each action and the grants it lacks, for STAGE
+        if getattr(exc, "operations", None):  # Each action and the grants it lacks, for STAGE
             refused["operations"] = list(exc.operations)
         return refused
     except CatalogUnavailable as exc:
@@ -1586,7 +1586,7 @@ __all__ = ["build_application_control", "build_project_person_control", "plan_ca
 
 
 def _carries_held_mode(original: Any, raw: Mapping[str, Any]) -> bool:
-    """W872: a reselect that switches the mode of an operation the Card already holds is a save of its own, even
+    """A reselect that switches the mode of an operation the Card already holds is a save of its own, even
     when the Card's content is unchanged (the policy effect is the change)."""
     from .whole_card_save import held_mode_changes
 

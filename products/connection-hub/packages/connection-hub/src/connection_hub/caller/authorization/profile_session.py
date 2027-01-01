@@ -37,7 +37,6 @@ from connection_hub.caller.authorization.discovery import (
 )
 from connection_hub.caller.authorization.flow import BrowserAuthorizationFlow
 from connection_hub.caller.authorization import lock_spans, request_records
-from connection_hub.caller.authorization.sign_in_wait import SignInWait
 from connection_hub.caller.authorization.session import OAUTH_PROFILE_KEYRING_SERVICE
 from connection_hub.caller.authorization.models import (
     OAuthClientRegistration,
@@ -71,7 +70,7 @@ _WHOLE_CARD_KINDS = frozenset({CARD_KIND_AGENT, CARD_KIND_AUTOMATION})
 def _device_continuity_refusal(
     error: AuthorizationError, *, endpoint: str | None
 ) -> bool:
-    """The device endpoint refused an existing-Card login for missing continuity (W414)."""
+    """The device endpoint refused an existing-Card login for missing continuity."""
 
     details = getattr(error, "details", {})
     if not isinstance(details, Mapping) or not endpoint:
@@ -114,15 +113,15 @@ class OAuthProfileAuthorizationResult:
 # replacement is the only copy of the new chain until it is stored. Both maps
 # are process-wide: the relay builds a new service for each channel open, and
 # a channel torn down and reopened must still find what its predecessor
-# received (2026-10-01 17:25Z, W456). Neither is ever logged or persisted
+# received. Neither is ever logged or persisted
 # outside the credential store.
 _PENDING_REPLACEMENTS: dict[
     tuple[str, str], tuple[CallerProfile, OAuthTokenSet, OAuthTokenSet]
 ] = {}
 # One thread for every credential custody call (OS keychain) of this process,
-# off the event loop and outside the default executor (W461).
+# off the event loop and outside the default executor.
 _CUSTODY_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="connection-hub-custody")
-# W558 (host mint, 2026-10-05): a keychain call that blocks for good (a locked
+# A keychain call that blocks for good (a locked
 # Secret Service waiting for an unlock prompt nobody sees) held the one custody
 # thread, and every later call of the process queued behind it until the relay
 # was restarted. A READ still running after this bound is abandoned and the
@@ -144,7 +143,7 @@ _T = TypeVar("_T")
 
 
 async def _abandonable_read(call: Callable[..., _T], /, *args: Any) -> _T:
-    """A custody READ on its own daemon thread, given up after CUSTODY_DEADLINE_SECONDS (W1012).
+    """A custody READ on its own daemon thread, given up after CUSTODY_DEADLINE_SECONDS.
 
     For a one-shot command: a native store that never answers must not keep
     the process alive after the refusal. An executor thread is joined at
@@ -201,7 +200,7 @@ def default_credential_lock_dir() -> Path:
 
     The native credential store is per OS user and every state root shares
     it, so the lock that serializes one credential must be shared by every
-    root holding that credential (W464).
+    root holding that credential.
     """
 
     return Path(user_cache_dir("connection-hub", appauthor=False)) / "credential-locks"
@@ -269,7 +268,7 @@ _UNDECIDED_CLIENT_STATUSES = frozenset({408, 429})
 
 
 def _token_endpoint_refused(error: AuthorizationError) -> bool:
-    """True when the token endpoint itself refused the refresh (W408).
+    """True when the token endpoint itself refused the refresh.
 
     That is a 4xx answer carrying a registered OAuth error code, which the
     transport records as ``details["oauth_error"]``. A 5xx, a 408 or 429, or a
@@ -321,10 +320,8 @@ class OAuthProfileSessionService:
         oauth: OAuthClient,
         probe: Probe,
         credential_lock_dir: Path | None = None,
-        new_sign_in_wait: Callable[..., SignInWait] = SignInWait,
     ) -> None:
         self._profiles = profiles
-        self._new_sign_in_wait = new_sign_in_wait
         self._credential_lock_dir = credential_lock_dir or default_credential_lock_dir()
         self._credentials = credentials
         self._endpoint_discovery = endpoint_discovery
@@ -354,15 +351,13 @@ class OAuthProfileSessionService:
         device_presenter: Presenter | None = None,
         timeout_seconds: float = 300.0,
         browser_opener=None,
-        on_server_away: Callable[[int, float], None] | None = None,
     ) -> OAuthProfileAuthorizationResult:
         profile_name = validate_name(name)
         target = validate_endpoint(endpoint)
         async with self._authorization_slot(profile_name):
             self.verify_credential_store()
-            wait_for_server = self._new_sign_in_wait(told=on_server_away)
-            located = await wait_for_server.ask(
-                lambda: self._endpoint_discovery.discover(target, default_scope=default_scope)
+            located = await self._endpoint_discovery.discover(
+                target, default_scope=default_scope
             )
             # An explicit scope is the caller overriding everything, including
             # the server's challenge. default_scope is the weaker statement
@@ -400,7 +395,6 @@ class OAuthProfileSessionService:
                     client_metadata_url=client_metadata_url,
                     presenter=device_presenter,
                     timeout_seconds=timeout_seconds,
-                    wait_for_server=wait_for_server,
                 )
             else:
                 grant = await self._authorization.authorize_discovered(
@@ -417,7 +411,6 @@ class OAuthProfileSessionService:
                     callback_port=callback_port,
                     timeout_seconds=timeout_seconds,
                     browser_opener=browser_opener,
-                    wait_for_server=wait_for_server,
                 )
             try:
                 access_id = validate_access_id(grant.token.access_id)
@@ -456,7 +449,7 @@ class OAuthProfileSessionService:
                     # The credential and its profile are one commit, run as one
                     # custody call: a caller cancelled while it runs gets the
                     # cancellation only after both are stored or both rolled back,
-                    # never a stored credential without its profile (W461 review).
+                    # never a stored credential without its profile.
                     committing = True
                     await self._in_custody(self._store_new_profile, profile, bound_token)
             except _CancelledAfterFailure:
@@ -468,7 +461,7 @@ class OAuthProfileSessionService:
             except asyncio.CancelledError:
                 # Cancelled before the commit started (during the probe or
                 # while waiting for the credential lock): the grant is
-                # recorded nowhere, so it is revoked (W464, the P7 window). A
+                # recorded nowhere, so it is revoked. A
                 # cancel during the commit means the commit completed.
                 if not committing:
                     await self._revoke_grant_through_cancellation(grant)
@@ -487,7 +480,6 @@ class OAuthProfileSessionService:
         device_presenter: Presenter | None = None,
         timeout_seconds: float = 300.0,
         browser_opener=None,
-        on_server_away: Callable[[int, float], None] | None = None,
     ) -> OAuthProfileAuthorizationResult:
         """Replace OAuth custody while preserving the recorded caller Card."""
 
@@ -503,9 +495,9 @@ class OAuthProfileSessionService:
                     "The OAuth profile needs its recorded client identifier before it can reconnect.",
                 )
 
-            wait_for_server = self._new_sign_in_wait(told=on_server_away)
-            located = await wait_for_server.ask(
-                lambda: self._endpoint_discovery.discover(profile.endpoint, default_scope=metadata.scope)
+            located = await self._endpoint_discovery.discover(
+                profile.endpoint,
+                default_scope=metadata.scope,
             )
             use_whole_card = metadata.card_kind in _WHOLE_CARD_KINDS
             self._verify_reconnect_endpoint(
@@ -526,7 +518,7 @@ class OAuthProfileSessionService:
                         "oauth_device_authorization_unavailable",
                         "Device authorization is unavailable in this process.",
                     )
-                # W414: the Card's last refresh token proves this machine held
+                # The Card's last refresh token proves this machine held
                 # it; the server re-authorizes an existing Card only with it.
                 async with self._credential_lock(
                     profile.name, profile.credential_ref, operation="reconnect_continuity"
@@ -546,7 +538,6 @@ class OAuthProfileSessionService:
                         continuity_refresh_token=continuity,
                         presenter=device_presenter,
                         timeout_seconds=timeout_seconds,
-                        wait_for_server=wait_for_server,
                     )
                 except AuthorizationError as error:
                     if _device_continuity_refusal(
@@ -568,7 +559,7 @@ class OAuthProfileSessionService:
                         "oauth_reconnect_device_client_unauthorized",
                         "The server refused this profile's recorded OAuth client for device "
                         "login: it has not deployed the Connection Hub release that gives "
-                        "existing clients device login (the W414 Card continuity check). After "
+                        "existing clients device login (the Card continuity check). After "
                         "it is deployed, run the same device login again; the client and "
                         "the Card stay the same.",
                     ) from error
@@ -584,7 +575,6 @@ class OAuthProfileSessionService:
                     callback_port=callback_port,
                     timeout_seconds=timeout_seconds,
                     browser_opener=browser_opener,
-                    wait_for_server=wait_for_server,
                 )
             if grant.registration.client_id != client_id:
                 await self._revoke_grant(grant)
@@ -659,7 +649,7 @@ class OAuthProfileSessionService:
         """
 
         # One correlation for this operation's lock spans and HTTP requests,
-        # so they join each other and the proxy's request ids (W461).
+        # so they join each other and the proxy's request ids.
         with request_records.correlate(profile_name):
             profile, token = await self._read_token(profile_name)
             if (
@@ -674,7 +664,7 @@ class OAuthProfileSessionService:
 
         A transport that holds a session admitted with this bearer (the Data
         Bus socket) is refused once it lapses, although the Card is active.
-        Its owner renews the session shortly before (W1140). The time is the
+        Its owner renews the session shortly before. The time is the
         stored token's, and only when the stored token is the one given: one
         another process refreshed meanwhile is a different bearer, whose time
         says nothing about this one. The token itself is never returned.
@@ -846,7 +836,7 @@ class OAuthProfileSessionService:
     ):
         """The store-wide lock, for a read or a write of profile state, never for I/O.
 
-        Its wait and hold are recorded as a redacted span (lock_spans, W461).
+        Its wait and hold are recorded as a redacted span (lock_spans).
         """
 
         async with self._timed_lock(
@@ -881,7 +871,7 @@ class OAuthProfileSessionService:
                 acquired = time.monotonic()
                 # A holder still inside the lock after HOLD_WARN_SECONDS is
                 # recorded while it holds, so a stuck holder is visible before
-                # it completes (W461).
+                # it completes.
                 watch = lock_spans.watch_hold(
                     kind,
                     operation=operation,
@@ -930,7 +920,7 @@ class OAuthProfileSessionService:
 
     @asynccontextmanager
     async def _credential_lock(self, profile_name: str, credential_ref: str, *, operation: str):
-        """One native credential at a time, across every state root and process (W464).
+        """One native credential at a time, across every state root and process.
 
         Each credential has its own lock, so one agent's keychain work never
         holds another agent's. Copies of one credential in two state roots
@@ -954,8 +944,8 @@ class OAuthProfileSessionService:
 
         Yields the current record. The keychain calls the caller makes inside
         run under the credential lock only: the store-wide lock is held just
-        for the record read, never across a custody or network call (W464,
-        the store-wide lock "never for I/O"). A record that moved to another
+        for the record read, never across a custody or network call (the
+        store-wide lock "never for I/O"). A record that moved to another
         credential between the two reads is read once more under that
         credential's lock.
         """
@@ -1005,7 +995,7 @@ class OAuthProfileSessionService:
     async def credential_present_bounded(self, profile: CallerProfile) -> bool:
         """Whether this profile's credential is in custody, as a boolean, within CUSTODY_DEADLINE_SECONDS.
 
-        W1012: a one-shot command's check. The read runs on a daemon thread
+        A one-shot command's check. The read runs on a daemon thread
         and is abandoned at the deadline with oauth_credential_custody_timeout,
         so a store that never answers neither hangs nor keeps the process
         alive. The value read is never returned.
@@ -1071,7 +1061,7 @@ class OAuthProfileSessionService:
 
         It blocks on the credential lock, so it refuses to run on a thread with
         a running event loop: an async caller uses ``revoke_and_retire``, or
-        runs this in a worker thread (W464, P2-C2). Under the lock the record
+        runs this in a worker thread. Under the lock the record
         is read again; when it is gone or names another credential nothing is
         removed (``profile_changed``), and the record read under the lock is
         the one removed.
@@ -1118,7 +1108,7 @@ class OAuthProfileSessionService:
     ) -> CallerProfile:
         """Forget a local record whose Card the person revoked, when this machine holds no credential for it.
 
-        W1012: after a password store reset the credential is gone, so the Card
+        After a password store reset the credential is gone, so the Card
         cannot be revoked from here; the person revokes it in Connection Hub and
         gives its access_id. Under the profile's credential lock, the one a
         refresh or reconnect takes, with the record read again under it: the
@@ -1153,7 +1143,7 @@ class OAuthProfileSessionService:
         """Revoke the Card at its server, then remove it locally, as one credential-lock operation.
 
         No other operation on this credential (a refresh commit, a reconnect)
-        runs between the revoke and the retire (W464, P2-C2). ``profile`` is
+        runs between the revoke and the retire. ``profile`` is
         the record as the caller read it, before the lock: under the lock the
         record is read again, and when it is gone or now names another
         credential (it was forgotten and signed in again under the same name
@@ -1265,8 +1255,8 @@ class OAuthProfileSessionService:
             # so no retry of it can be needed. Anything else keeps the attempt
             # with the token for the next refresh: no answer at all, a 408 or
             # 429, or a 5xx, which a proxy or tunnel in front of the endpoint
-            # also writes when the endpoint did rotate and its answer was lost
-            # (W408 review, 2026-10-01). A kept attempt is harmless: a live
+            # also writes when the endpoint did rotate and its answer was lost.
+            # A kept attempt is harmless: a live
             # token rotates normally and the server records the new fingerprint.
             if _token_endpoint_refused(exc):
                 await self._clear_refresh_attempt(profile, token)
@@ -1298,7 +1288,7 @@ class OAuthProfileSessionService:
     async def _with_refresh_attempt(
         self, profile: CallerProfile, token: OAuthTokenSet
     ) -> OAuthTokenSet:
-        """The token with this refresh's attempt id, stored before the request is sent (W408).
+        """The token with this refresh's attempt id, stored before the request is sent.
 
         A refresh whose response is lost after the server rotated leaves this
         token consumed. Sending the same attempt id with it again lets the
@@ -1307,7 +1297,7 @@ class OAuthProfileSessionService:
         carries one (a refresh whose outcome was never learned) keeps it.
         When the store cannot take the id, the refresh is not sent: the token
         is still live, and a refresh sent without a stored id could not be
-        retried if its response were lost (W408 review).
+        retried if its response were lost.
         """
 
         if valid_refresh_attempt(token.refresh_attempt):
@@ -1580,8 +1570,8 @@ class OAuthProfileSessionService:
         """A credential custody call (the OS keychain) on the custody thread, never the event loop.
 
         On 2026-10-02 a refreshed token's Keychain write blocked a relay's
-        event loop for 3.5 s, and every channel sharing that loop waited
-        (W461). One thread serves every custody call of the process, outside
+        event loop for 3.5 s, and every channel sharing that loop waited.
+        One thread serves every custody call of the process, outside
         the default executor. A started call finishes even when its caller
         is cancelled, so a write is never observed half done; the caller's
         cancellation is raised after it.
@@ -1589,7 +1579,7 @@ class OAuthProfileSessionService:
 
         loop = asyncio.get_running_loop()
         context = contextvars.copy_context()
-        # Where the call's time goes is recorded per call (W464): waiting for
+        # Where the call's time goes is recorded per call: waiting for
         # the one custody thread, running on it, and waiting for this loop to
         # resume the caller. Timing only; the call and its outcome are unchanged.
         seq = request_records.next_custody_call()
@@ -1606,7 +1596,7 @@ class OAuthProfileSessionService:
         future = loop.run_in_executor(_CUSTODY_EXECUTOR, timed)
         # Only plain assignments here: every diagnostic expression runs inside
         # _record_custody_call's fence, so none can replace the call's own
-        # exception or the cancellation's failure signal (W464 review).
+        # exception or the cancellation's failure signal.
         ended: BaseException | None = None
         try:
             return await asyncio.shield(future)
@@ -1621,8 +1611,7 @@ class OAuthProfileSessionService:
             if failure is not None:
                 ended = failure
                 # The caller is cancelled and the call failed: the failure is
-                # not dropped, the caller can still run its failure cleanup
-                # (W461 review: a failed profile commit must revoke its grant).
+                # not dropped, the caller can still run its failure cleanup.
                 raise _CancelledAfterFailure(failure) from failure
             raise
         except BaseException as exc:
@@ -1633,12 +1622,11 @@ class OAuthProfileSessionService:
 
     @staticmethod
     async def _in_custody_read(call: Callable[..., _T], /, *args: Any) -> _T:
-        """A custody READ that gives up after CUSTODY_DEADLINE_SECONDS (W558).
+        """A custody READ that gives up after CUSTODY_DEADLINE_SECONDS.
 
         Only reads: an abandoned read changes nothing, and the next one runs
         on a fresh custody thread. A write is never abandoned, because a late
-        write landing after a newer one would overwrite it with an older value
-        (claude-main, review of #528); writes keep `_in_custody`. Nothing waits
+        write landing after a newer one would overwrite it with an older value; writes keep `_in_custody`. Nothing waits
         on an abandoned read: no task is left behind to block a shutdown.
         """
 
@@ -1815,7 +1803,7 @@ class OAuthProfileSessionService:
         """Revoke an unrecorded grant to completion while the caller is being cancelled.
 
         A second cancellation must not interrupt the revoke and leave a live
-        grant recorded nowhere (W464 review). The revoke runs as its own task,
+        grant recorded nowhere. The revoke runs as its own task,
         and this waits for it however many cancellations arrive. A revoke
         that fails still raises its cleanup error, which names the Card to
         revoke by hand; otherwise the caller's cancellation goes on.

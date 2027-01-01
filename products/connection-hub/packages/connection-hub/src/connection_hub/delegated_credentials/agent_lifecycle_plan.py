@@ -31,14 +31,14 @@ from .project_authorization import (
 ATTACH_AGENT = "attach_agent"
 DETACH_AGENT = "detach_agent"
 APPLY_AGENT_PROFILE = "apply_agent_profile"
-# W1055: an agent moved to a new Card X ends its replaced Card Y in the same plan.
+# An agent moved to a new Card X ends its replaced Card Y in the same plan.
 REVOKE_REPLACED_AGENT = "revoke_replaced_agent"
-# W1060: an agent that attends several projects keeps its own Card for the first and gets a new
+# An agent that attends several projects keeps its own Card for the first and gets a new
 # Card, by its owner's consent, for each further one. The owner's link binds that new Card under
 # the project's Control and stamps the project as its scope; leaving that project ends the Card.
 ATTACH_SCOPED_AGENT = "attach_scoped_agent"
 REVOKE_SCOPED_AGENT = "revoke_scoped_agent"
-# W2032: the agent leaves this project; the Hub picks revoke (a Card scoped here) or detach (its own Card).
+# The agent leaves this project; the Hub picks revoke (a Card scoped here) or detach (its own Card).
 REMOVE_AGENT = "remove_agent"
 AGENT_ATTACH_OPERATION = PROJECT_AGENT_CARD_ATTACH
 AGENT_DETACH_OPERATION = PROJECT_AGENT_CARD_DETACH
@@ -69,7 +69,7 @@ _FIELDS = {
     REVOKE_SCOPED_AGENT: _COMMON,
     REMOVE_AGENT: _COMMON,
 }
-# W2955: what a host may add to APPLY_AGENT_PROFILE, so that a new role neither gives back what was taken off the Card
+# What a host may add to APPLY_AGENT_PROFILE, so that a new role neither gives back what was taken off the Card
 # nor takes away what it has. Without them the Card's selection becomes the profile, as before.
 #   given_operations: what this Card was given so far. One of them that it no longer holds was taken off, and stays off.
 #   keep_current: true keeps every operation and grant the Card holds now.
@@ -126,7 +126,7 @@ def _existing_binding(original: CardAuthority, *, project_ref: str,
 
 def _replacement_attach(plan_updates: Sequence[Mapping[str, Any]], *, replaced: CardAuthority,
                         decision: ProjectAuthorizationDecision) -> Mapping[str, Any]:
-    """W1055: the same plan's ``attach_agent`` of the Card that replaces ``replaced``, or refuse.
+    """The same plan's ``attach_agent`` of the Card that replaces ``replaced``, or refuse.
 
     It must name a different Card of the same owner under this project's Control P (the
     decision's locator) as a live parent. Read from the plan's own updates, never a caller id.
@@ -251,10 +251,10 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
             or decision.target_subject != update["target_subject"]
             or decision.request_id != request_id):
         raise _refuse("agent_plan_authorization_invalid")
-    # W776: Problem Board names an agent by its Card, card:<access id> (its worker
+    # the project host names an agent by its Card, card:<access id> (its worker
     # registry principal); the Card's own delegate subject stays accepted.
-    # W1055: a replaced Card that already ended is checked as this agent's own, then replayed below.
-    # W1060: so is a scoped Card that already ended (an earlier commit of the same unlink).
+    # A replaced Card that already ended is checked as this agent's own, then replayed below.
+    # So is a scoped Card that already ended (an earlier commit of the same unlink).
     if (original.state != CARD_STATE_ACTIVE and kind not in {REVOKE_REPLACED_AGENT, REVOKE_SCOPED_AGENT, REMOVE_AGENT}
             or original.card_kind not in {CARD_KIND_AGENT, CARD_KIND_AUTOMATION}
             or not original.delegate_subject.startswith("integration:")
@@ -267,7 +267,7 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
             or update["original_revision"] != original.card_revision or original.card_revision < 1):
         raise _refuse("agent_plan_target_invalid")
     if kind == REMOVE_AGENT:
-        # W2032: the Hub reads the Card it holds; the host names only the agent and the project.
+        # The Hub reads the Card it holds; the host names only the agent and the project.
         if original.scope_ref and original.scope_ref != project_ref:
             raise _refuse("agent_plan_scoped_card_scope_mismatch")
         if not original.scope_ref and original.state != CARD_STATE_ACTIVE:
@@ -314,7 +314,7 @@ async def build_agent_lifecycle_update(host: Any, *, original: CardAuthority,
                                         control_card=None)
         action = "detach"
     elif kind == REVOKE_REPLACED_AGENT:
-        # W1055 (operator: the move itself ends Y): Y leaves P and ends in one candidate, and only in
+        # The move itself ends Y): Y leaves P and ends in one candidate, and only in
         # the plan that attaches its replacement X, a different Card of the same owner, under the same P.
         _replacement_attach(plan_updates, replaced=original, decision=decision)
         if original.state != CARD_STATE_ACTIVE:

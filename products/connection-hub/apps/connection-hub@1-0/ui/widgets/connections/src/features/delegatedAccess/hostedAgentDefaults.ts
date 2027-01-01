@@ -10,7 +10,7 @@
 // plain Save keeps a connector granted whether it is ticked or not. So the
 // editor seeds connector rows from the Card's grants. Seeding them from the
 // defaults showed a granted connector unticked, and "Save and revoke unticked"
-// would then drop it (W240).
+// would then drop it.
 
 import { isConnectorResource } from './connectorOwnership.ts';
 

@@ -1,4 +1,4 @@
-"""The per-credential lock's remaining proofs for the W464 eight-point gate (Infra, 2026-10-02).
+"""The per-credential lock's remaining proofs for the eight-point gate.
 
 1. Two operating-system processes holding one native credential take turns.
 2. Same-credential races, each order forced by a held fake rather than
@@ -87,7 +87,7 @@ class _HeldRefreshOAuth(_OAuth):
 async def test_refresh_reads_then_disconnect_retires_then_the_refresh_commit_re_puts_nothing(tmp_path):
     """The interleave that left an orphan credential: refresh read the token, a
     disconnect retired the profile while the refresh was at the token endpoint,
-    then the refresh tried to commit (Ops, PR 446)."""
+    then the refresh tried to commit."""
 
     oauth = _HeldRefreshOAuth()
     service, profiles, credentials = await _authorized(tmp_path, ["agent-a"], oauth=oauth)
@@ -106,7 +106,7 @@ async def test_refresh_reads_then_disconnect_retires_then_the_refresh_commit_re_
 @pytest.mark.asyncio
 @pytest.mark.parametrize("path", ["cli_remove", "disconnect"])
 async def test_a_retire_inside_the_refresh_commit_window_waits_and_leaves_no_credential(tmp_path, path):
-    """The orphan Ops found: the refresh commit has read the record and is
+    """An orphan: the refresh commit has read the record and is
     writing the rotated token when a retire runs. Without the credential lock
     the retire removes both, then the commit's put re-creates the credential
     for a profile that no longer exists. The commit's put is held here, so the
@@ -220,7 +220,7 @@ async def test_sixteen_profiles_refreshing_together_finish_without_a_lock_timeou
     # 24 s of keychain work on the one custody thread: well past the 10 s a
     # waiter gives the store-wide lock, which is what timed out at startup
     # when that lock was held across the keychain. 0.12 s sat at the boundary
-    # and passed on the old code on one host (Ops, 2026-10-02).
+    # and passed on the old code on one host.
     service._credentials = SlowKeychain(credentials, 0.25)
     started = time.monotonic()
     results = await asyncio.gather(

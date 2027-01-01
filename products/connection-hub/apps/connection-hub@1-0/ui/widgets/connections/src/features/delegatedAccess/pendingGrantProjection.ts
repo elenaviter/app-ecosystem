@@ -78,7 +78,7 @@ function unique(items: string[]): string[] {
 /** Describe one control in the focused consent projection. Persisted
  *  authority wins, every other checked value is a pending proposal, and an
  *  unmet prerequisite remains visibly required. A held operation whose Once
- *  is used up asks again (W929, operator 2026-10-23: "Used once, approve again"). */
+ *  is used up asks again (the rule: "Used once, approve again"). */
 export function pendingSelectionStatus(
   alreadyGranted: boolean,
   selected: boolean,
@@ -134,7 +134,7 @@ function selectorMatches(selector: string, value: string): boolean {
  *  only through its `kdcube_secret` selector row
  *  (`urn:kdcube:management:secret:*:*:*:*:*`), so a consent for one secret
  *  found no row by string equality and the page stayed "Loading this
- *  capability" (W929). The selector row's operations apply to the concrete
+ *  capability". The selector row's operations apply to the concrete
  *  secret, which keeps its own resource and label, as the card editor builds
  *  it. Other resources still match exactly. */
 export function pendingCatalogResource(

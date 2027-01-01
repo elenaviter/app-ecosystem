@@ -1,6 +1,6 @@
 /**
  * Where an info mark's bubble opens so that all of it stays inside the
- * viewport (W360, operator's review 2026-09-26: `review.assign`'s bubble opened
+ * viewport (`review.assign`'s bubble opened
  * past the right edge of the Card screen).
  *
  * The bubble opens under its mark, starting at the mark's left edge. When

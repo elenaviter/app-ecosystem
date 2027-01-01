@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""Connection Hub's proof on its question to the project host (W371).
+"""Connection Hub's proof on its question to the project host.
 
 Before Connection Hub gives an agent its owner's GitHub token, it asks the
-project host (Problem Board) whether that agent attends the project, may use
+project host (the project host) whether that agent attends the project, may use
 GitHub there, and names a repository on the project card. The call reaches a
 public board operation, and a platform peer call does not say which app made
 it, so Connection Hub signs the question.

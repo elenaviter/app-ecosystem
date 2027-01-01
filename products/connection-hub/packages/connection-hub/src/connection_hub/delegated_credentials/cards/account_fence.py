@@ -1,4 +1,4 @@
-"""W578: an account disconnect's fence against a concurrent new binding of that account.
+"""An account disconnect's fence against a concurrent new binding of that account.
 
 A disconnect inside one Card transaction stages every Card that binds a
 connected account (``account_scope[provider][account_id]``) and deletes the
@@ -225,7 +225,7 @@ async def reserve_accounts(store: Any, accounts: Iterable[tuple[str, str]], *, t
 
     The check, the write and the recheck run inside each account's own section
     (taken in one sorted order), so two disconnects of one account can never
-    both hold it: the second sees the first's fence (claude-main, #643 P1).
+    both hold it: the second sees the first's fence.
     """
     from contextlib import AsyncExitStack
 

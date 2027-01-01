@@ -104,7 +104,8 @@ class _CatalogView:
         return configured or None
 
     def outer_operations(self, resource: str) -> set[str] | None:
-        """What the resource publishes; ``None`` only for the all-resource row.
+        """What the resource publishes; ``None`` for the all-resource row and for a
+        row whose server says its tools and whose answer isn't at hand.
 
         The all-resource row takes its operations from endpoint policy, not from
         the catalog, so it carries no ceiling and nothing about it drifts. Every
@@ -114,7 +115,7 @@ class _CatalogView:
         cfg = self.resource(resource)
         if cfg is None:
             return set()
-        if _clean(getattr(cfg, "resource", "")).rstrip("/") == "*":
+        if _clean(getattr(cfg, "resource", "")).rstrip("/") == "*" or getattr(cfg, "tools_from_server", False):
             return None
         return {
             _clean(getattr(tool, "name", "")) for tool in (cfg.tools or ())

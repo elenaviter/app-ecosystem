@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W661 lock (b), b-core: the Card's mutable objects as PostgreSQL rows fenced by compare-and-swap.
+"""The Card's mutable objects as PostgreSQL rows fenced by compare-and-swap.
 
-Design (Ops 19:28Z + 20:29Z, Spark OK 20:30Z with C1 and C2):
+Design:
 
 - The ONE mutable object per Card, its current pointer, is a row in ``connection_hub_card_pointers``. It holds
-  the whole links-only pointer document (any of the four ``current.json`` schemas: plain, W578 transaction,
+the whole links-only pointer document (any of the four ``current.json`` schemas: plain, transaction,
   issuer update, lifecycle), bounded, plus ``row_revision``. Every change is
   ``UPDATE ... WHERE key AND row_revision = <the revision this operation read>``. Zero rows is a stale writer,
   refused ``card_pointer_moved`` whatever its lock state: the advisory lock only serializes the normal case.
@@ -19,7 +19,7 @@ Design (Ops 19:28Z + 20:29Z, Spark OK 20:30Z with C1 and C2):
   operation, opened by row_fenced_lock around whatever mutation lock serializes the normal case: the local flock,
   or the per-Card KDCube Redis cluster lock of option R), so a write can only fence against what this operation
   actually decided on. A write with nothing observed is refused. The lock is the performance layer; the CAS is
-  the storage-level optimistic check the KDCube data-bus doc requires (operator 21:50Z: "R now, with P").
+  the storage-level optimistic check the KDCube data-bus doc requires.
 
 Rows hold links and ids only (revision names, checksums, versions, txn ids), never a Card body.
 """
@@ -62,6 +62,10 @@ CREATE TABLE IF NOT EXISTS {schema}.{TABLE_CARD_POINTERS} (
     PRIMARY KEY (tenant, project, subject_hash, access_id)
 );
 ALTER TABLE {schema}.{TABLE_CARD_POINTERS} ADD COLUMN IF NOT EXISTS fence_token BIGINT NULL;
+-- Of the stored versions the document names, those that carry no credential, written in one statement with the
+-- document. NULL: nobody looked. It counts only for a version it names, so a writer that does not know the column
+-- leaves a name behind that no pointer uses any more, never a wrong answer.
+ALTER TABLE {schema}.{TABLE_CARD_POINTERS} ADD COLUMN IF NOT EXISTS credentialless_revisions TEXT[] NULL;
 
 CREATE TABLE IF NOT EXISTS {schema}.{TABLE_CARD_VERSION_TXNS} (
     tenant        TEXT NOT NULL,
@@ -73,16 +77,16 @@ CREATE TABLE IF NOT EXISTS {schema}.{TABLE_CARD_VERSION_TXNS} (
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
     PRIMARY KEY (tenant, project, txn)
 );
--- Infra's ABA HOLD (9cd86893): a deleted and re-created marker row restarts at row_revision 1, so the CAS
+-- A deleted and re-created marker row restarts at row_revision 1, so the CAS
 -- also names the row's incarnation (random, set at creation): a stale observation never matches a new row.
 ALTER TABLE {schema}.{TABLE_CARD_VERSION_TXNS}
     ADD COLUMN IF NOT EXISTS incarnation TEXT NOT NULL DEFAULT gen_random_uuid()::text;
--- Infra's post-owner-guard HOLD (6e0320df) and Ops' late-claim review (b1693251): a locked read claims the row
+-- A locked read claims the row
 -- with its operation's fence token unless a newer token holds it, and every CAS requires the claiming token.
 ALTER TABLE {schema}.{TABLE_CARD_VERSION_TXNS} ADD COLUMN IF NOT EXISTS fence_token BIGINT NULL;
 -- One sequence per schema orders the tokens (no per-Card or per-operation key; it lives with the rows it fences,
 -- so a database restore moves both together).
--- CACHE 1 (Ops): the fence order needs nextval order to equal real-time order across connections; a cached
+-- CACHE 1: the fence order needs nextval order to equal real-time order across connections; a cached
 -- sequence hands each session its own block, so never raise it.
 CREATE SEQUENCE IF NOT EXISTS {schema}.{SEQUENCE_CARD_ROW_FENCE} CACHE 1;
 
@@ -173,7 +177,7 @@ class PostgresCardRows:
 
     async def activation_recorded(self) -> bool:
         """Whether this scope was ever activated, WITHOUT creating anything: no authority table means never
-        activated (a scope where P is off gets no DDL; Ops' N3)."""
+        activated (a scope where P is off gets no DDL)."""
         row = await self._fetchrow("SELECT to_regclass($1) IS NOT NULL AS present",
                                    f"{self.schema}.{TABLE_CARD_POINTER_AUTHORITY}")
         return bool(row and row["present"]) and await self.is_activated()
@@ -240,6 +244,41 @@ class PostgresCardRows:
                 self.tenant, self.project, subject_hash)
         return {row["access_id"]: parse_canonical_json_bytes(bytes(row["document"])) for row in rows}
 
+    async def read_owner_credentialless(self, *, subject_hash: str) -> tuple[dict[str, frozenset[str]], bool]:
+        """By access id, the stored versions of one owner's Cards that are known to carry no credential; and whether
+        there are rows nobody has looked at yet."""
+        async with self.pool.acquire() as connection:
+            rows = await connection.fetch(
+                f"""SELECT access_id, credentialless_revisions FROM {self.schema}.{TABLE_CARD_POINTERS}
+                    WHERE tenant=$1 AND project=$2 AND subject_hash=$3
+                      AND (credentialless_revisions IS NULL OR cardinality(credentialless_revisions) > 0)""",
+                self.tenant, self.project, subject_hash)
+        known = {row["access_id"]: frozenset(row["credentialless_revisions"]) for row in rows
+                 if row["credentialless_revisions"] is not None}
+        return known, len(known) < len(rows)
+
+    async def owner_pointers_not_looked_at(self, *, subject_hash: str) -> dict[str, dict]:
+        """The pointers of one owner's Cards whose versions nobody has looked at yet (rows from before the column)."""
+        async with self.pool.acquire() as connection:
+            rows = await connection.fetch(
+                f"""SELECT access_id, document FROM {self.schema}.{TABLE_CARD_POINTERS}
+                    WHERE tenant=$1 AND project=$2 AND subject_hash=$3 AND credentialless_revisions IS NULL""",
+                self.tenant, self.project, subject_hash)
+        return {row["access_id"]: parse_canonical_json_bytes(bytes(row["document"])) for row in rows}
+
+    async def fill_credentialless(self, *, subject_hash: str, access_id: str, document: dict,
+                                  credentialless: list[str]) -> bool:
+        """Fill the column of a row from before it. It touches no pointer, revision or fence, and only a row that
+        still holds exactly this document, so it needs no Card lock."""
+        row = await self._fetchrow(
+            f"""UPDATE {self.schema}.{TABLE_CARD_POINTERS} SET credentialless_revisions=$6
+                WHERE tenant=$1 AND project=$2 AND subject_hash=$3 AND access_id=$4 AND document=$5
+                  AND credentialless_revisions IS NULL
+                RETURNING row_revision""",
+            self.tenant, self.project, subject_hash, access_id,
+            _encode(document, limit=POINTER_DOCUMENT_MAX_BYTES), list(credentialless))
+        return row is not None
+
     async def adopt_pointer(self, *, subject_hash: str, access_id: str, document: dict) -> tuple[dict, int]:
         """First touch under the Card lock: create the row from the file's document unless one exists."""
         self._observed("pointer", (subject_hash, access_id), required=True)  # only a lock holder adopts
@@ -255,18 +294,21 @@ class PostgresCardRows:
             raise CardStorageError("card_pointer_adoption_failed")
         return found, revision
 
-    async def write_pointer(self, *, subject_hash: str, access_id: str, document: dict) -> int:
-        """CAS from the revision this operation read (0: no row yet). Zero rows: card_pointer_moved."""
+    async def write_pointer(self, *, subject_hash: str, access_id: str, document: dict,
+                            credentialless: list[str] | None = None) -> int:
+        """CAS from the revision this operation read (0: no row yet). Zero rows: card_pointer_moved.
+        ``credentialless``: of the versions the document names, those that carry no credential."""
         key = (subject_hash, access_id)
         expected = self._observed("pointer", key, required=True)
         encoded = _encode(document, limit=POINTER_DOCUMENT_MAX_BYTES)
         if expected == 0:
             row = await self._fetchrow(
                 f"""INSERT INTO {self.schema}.{TABLE_CARD_POINTERS}
-                    (tenant, project, subject_hash, access_id, document, digest, row_revision, fence_token)
-                    VALUES ($1, $2, $3, $4, $5, $6, 1, $7) ON CONFLICT DO NOTHING RETURNING row_revision""",
+                    (tenant, project, subject_hash, access_id, document, digest, row_revision, fence_token,
+                     credentialless_revisions)
+                    VALUES ($1, $2, $3, $4, $5, $6, 1, $7, $8) ON CONFLICT DO NOTHING RETURNING row_revision""",
                 self.tenant, self.project, subject_hash, access_id, encoded, sha256_hex(encoded),
-                await self._claim_token())
+                await self._claim_token(), credentialless)
             if row is not None:
                 self._claimed("pointer", key, await self._claim_token())
         else:
@@ -274,12 +316,13 @@ class PostgresCardRows:
             # locked reader's claim (the successor) refuses this write even if no new revision was written yet.
             row = await self._fetchrow(
                 f"""UPDATE {self.schema}.{TABLE_CARD_POINTERS}
-                    SET document=$5, digest=$6, row_revision=row_revision+1, updated_at=clock_timestamp()
+                    SET document=$5, digest=$6, row_revision=row_revision+1, updated_at=clock_timestamp(),
+                        credentialless_revisions=$9
                     WHERE tenant=$1 AND project=$2 AND subject_hash=$3 AND access_id=$4 AND row_revision=$7
                       AND fence_token=$8
                     RETURNING row_revision""",
                 self.tenant, self.project, subject_hash, access_id, encoded, sha256_hex(encoded), expected,
-                self._write_fence("pointer", key))
+                self._write_fence("pointer", key), credentialless)
         if row is None:
             raise CardStorageError("card_pointer_moved")
         self._observe("pointer", key, int(row["row_revision"]))
@@ -338,9 +381,9 @@ class PostgresCardRows:
             if row is not None and session is not None:
                 self._claimed("marker", (txn,), token)
         else:
-            # The CAS names the exact row this operation read (revision AND incarnation, Infra's ABA) and this
-            # token this operation claimed it with (a successor's newer claim refuses it, Infra's post-owner-guard
-            # HOLD; a stale operation's older claim never displaces the successor's, Ops' late-claim review).
+            # The CAS names the exact row this operation read (revision AND incarnation) and this
+            # token this operation claimed it with (a successor's newer claim refuses it
+            # a stale operation's older claim never displaces the successor's).
             row = await self._fetchrow(
                 f"""UPDATE {self.schema}.{TABLE_CARD_VERSION_TXNS}
                     SET document=$4, row_revision=row_revision+1, updated_at=clock_timestamp()

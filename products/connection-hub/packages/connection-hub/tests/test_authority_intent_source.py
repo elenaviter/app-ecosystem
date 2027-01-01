@@ -1,4 +1,4 @@
-"""W502 v2: a transaction Problem Board initiated reaches the Hub only through the verified authority."""
+"""A transaction the project host initiated reaches the Hub only through the verified authority."""
 
 from __future__ import annotations
 
@@ -45,7 +45,7 @@ def _apps():
 
 
 class _ProblemBoard:
-    """PB's side: its persisted record and its real signer, behind the fetch port."""
+    """The project host's side: its persisted record and its real signer, behind the fetch port."""
 
     def __init__(self, apps, before, after, *, effects=EFFECTS):
         hub_input = hub_participant_input(original=before, candidate=after, subject_hash=SUBJECT_HASH,
@@ -158,7 +158,7 @@ async def test_the_verified_intent_is_recorded_once_and_reused_after_the_stage_w
     hub, pb, store, before, after, applier = await _hub(tmp_path)
     await hub.prepare(TX)
     stage_calls = [phase for phase, _ in pb.calls].count("stage")
-    pb.decide("committed")  # PB's stage window is closed from here on
+    pb.decide("committed")  # the project host's stage window is closed from here on
     await hub.finish(TX, "committed")
     assert [phase for phase, _ in pb.calls].count("stage") == stage_calls  # finish read the recorded intent
 

@@ -12,7 +12,7 @@ import {
   projectControlCardUpdateTarget,
 } from '../src/features/delegatedAccess/projectControlCard.ts'
 
-// W260 live check: a second project admin, who did not create the project's
+// A second project admin, who did not create the project's
 // Control Card, pressed "Manage project access" on the board and read
 // "control_card_not_found": the widget asked the creator-only
 // `control_card_get`. A Control Card link that names the project now reads and
@@ -91,7 +91,7 @@ test('a Card from the creator path carries no project route', () => {
   assert.equal(projectControlCardReadOnly({ access_id: 'control-own', source: 'control' }), false)
 })
 
-test("an agent Card's Open <project> reads and saves the project Control Card whoever created it (W920)", async () => {
+test("an agent Card's Open <project> reads and saves the project Control Card whoever created it", async () => {
   // Live 2026-10-21: an admin who did not create KDCube Maintenance's Control Card pressed
   // "Open KDCube Maintenance" on an agent Card; the creator-only control_card_get answered
   // control_card_not_found. The whole path must never depend on who created the Card.

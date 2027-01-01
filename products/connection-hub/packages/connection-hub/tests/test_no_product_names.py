@@ -22,18 +22,22 @@ APP = "apps/connection-hub@1-0"
 UI = f"{APP}/ui/widgets/connections/src/features/delegatedAccess"
 
 # An app's name in any spelling, and in texts also the role names of its agents and its reference and scope form
-# (``work:...``). The coordinator of a transaction (``_card_coordinator``) is not a role.
+# (``work:...``) and the short name of its client. The coordinator of a transaction (``_card_coordinator``) is not a role.
 APP_NAMES = re.compile(r"problem[ _.-]?board|project[ _.-]?board", re.I)
-PRODUCT_WORDS = re.compile(APP_NAMES.pattern + r"|(?<![a-z_])coordinator(?![a-z])|\bwork:[a-z]", re.I)
+PRODUCT_WORDS = re.compile(APP_NAMES.pattern + r"|(?<![a-z_])coordinator(?![a-z])|\bwork:[a-z]|(?<![a-z])pb(?![a-z])", re.I)
 
 KNOWN: dict[str, int] = {
     f"{APP}/services/agent_launch_consent.py": 2,
-    f"{UI}/AgentLaunchConsentPage.tsx": 15,
     f"{UI}/DelegatedAccessPanel.tsx": 2,
-    f"{UI}/cardLabels.ts": 3,
+    f"{UI}/cardLabels.ts": 1,
     f"{UI}/projectNames.ts": 1,
     f"{UI}/projectPersonControl.ts": 1,
     f"{CARDS}/cards/save_preview.py": 3,
+    f"{CARDS}/cards/candidate_custody.py": 1,
+    f"{APP}/services/project_server_tools.py": 1,
+    f"{APP}/services/project_server_use.py": 1,
+    "packages/connection-hub-go/conformance/signin_fixtures.py": 1,
+    "packages/connection-hub-go/caller/native.go": 2,
 }
 
 
@@ -68,16 +72,28 @@ def typescript_occurrences(source: str) -> list[tuple[int, str]]:
     return [(number, line.strip()) for number, line in enumerate(lines, 1) if PRODUCT_WORDS.search(line)]
 
 
+GO_TEXT_OR_COMMENT = re.compile(r"""`[^`]*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|//[^\n]*|/\*.*?\*/""", re.S)
+
+
+def go_occurrences(source: str) -> list[tuple[int, str]]:
+    """The same for Go. What looks like a comment inside a text is part of the text, in backticks over several lines too."""
+    kept = GO_TEXT_OR_COMMENT.sub(
+        lambda found: re.sub(r"[^\n]", " ", found[0]) if found[0].startswith(("//", "/*")) else found[0], source)
+    return [(number, line.strip()) for number, line in enumerate(kept.split("\n"), 1) if PRODUCT_WORDS.search(line)]
+
+
+READERS = {".py": python_occurrences, ".ts": typescript_occurrences, ".tsx": typescript_occurrences, ".go": go_occurrences}
+
+
 def occurrences() -> dict[str, list[tuple[int, str]]]:
     found = {}
     for path in sorted(PRODUCT.rglob("*")):
         relative = path.relative_to(PRODUCT)
-        if path.suffix not in {".py", ".ts", ".tsx"} or {"tests", "node_modules", "dist", "docs", "build"} & set(relative.parts):
+        if path.suffix not in READERS or {"tests", "node_modules", "dist", "docs", "build"} & set(relative.parts):
             continue
-        if path.name.startswith("test_") or ".test." in path.name:
+        if path.name.startswith("test_") or ".test." in path.name or path.name.endswith("_test.go"):
             continue
-        read = python_occurrences if path.suffix == ".py" else typescript_occurrences
-        if places := read(path.read_text(encoding="utf-8")):
+        if places := READERS[path.suffix](path.read_text(encoding="utf-8")):
             found[relative.as_posix()] = places
     return found
 
@@ -98,9 +114,15 @@ def test_no_new_product_name_comes_into_the_code() -> None:
     assert not too_few, "Fewer names than KNOWN says, good. Lower these numbers in KNOWN:\n" + "\n".join(too_few)
 
 
+def test_the_example_settings_name_no_app() -> None:
+    settings = (PRODUCT / APP / "config" / "bundles.template.yaml").read_text(encoding="utf-8").split("\n")
+    assert [(number, line.strip()) for number, line in enumerate(settings, 1) if APP_NAMES.search(line)] == []
+
+
 @pytest.mark.parametrize("source, count", [
     ('CALLER = "problem-board@1-0"', 1),
     ('message = f"Open it in Project Board, {name}."', 1),
+    ('participant(intent, "pb")', 1),
     ("def _board_drift(): ...\ndef approve_problem_board(): ...", 1),
     ('scope = "work:profile:worker"', 1),
     ('"""Project Board is the example."""\n# Problem Board\nx = "network:off"', 0),
@@ -118,3 +140,17 @@ def test_python_is_read_without_its_comments(source: str, count: int) -> None:
 ])
 def test_typescript_is_read_without_its_comments(source: str, count: int) -> None:
     assert len(typescript_occurrences(source)) == count
+
+
+@pytest.mark.parametrize(("source", "count"), [
+    ("const a = `x // problem-board`", 1),
+    ("const a = `one\n // problem-board\n/* problem-board */`", 2),
+    ('const a = "x // problem-board"', 1),
+    ('const a = "say \\" // problem-board"', 1),
+    ("a := '\"' // problem-board", 0),
+    ("a := 1 // problem-board `not a text`", 0),
+    ("/* problem-board\nproblem-board */ a := 1", 0),
+    ("// it's a comment\nconst a = `problem-board`", 1),
+])
+def test_go_is_read_without_its_comments(source: str, count: int) -> None:
+    assert len(go_occurrences(source)) == count

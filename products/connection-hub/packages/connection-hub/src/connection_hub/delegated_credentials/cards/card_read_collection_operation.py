@@ -1,6 +1,6 @@
-"""W502 lane D: ``card_read_collection_register``: seal a project-wide Card read collection on the Hub.
+"""``card_read_collection_register``: seal a project-wide Card read collection on the Hub.
 
-The initiator (Problem Board) names the scope and the persons from its own
+The initiator (the project host) names the scope and the persons from its own
 fenced membership, exactly as for ``card_census_read``, plus the actor, its
 request id and the request's absolute deadline. The Hub derives each person's
 dependencies through the SAME qualified identity path as the census (My Card,
@@ -48,7 +48,7 @@ REQUEST_SCHEMA = "card-read-collection-register.v1"
 ANSWER_SCHEMA = "card-read-collection-answer.v1"
 DIRECTION = "hub-to-authority"
 REQUEST_FIELDS = ("schema", "request_echo", "scope", "persons", "exclude", "actor_subject", "request_id", "deadline")
-# A write group's own targets, which are its writes and never its read dependencies (W651, claude-ops@spark1 23:23Z).
+# A write group's own targets, which are its writes and never its read dependencies.
 MAX_EXCLUDE = 8
 _ECHO = re.compile(r"[0-9a-f]{32,128}\Z")
 

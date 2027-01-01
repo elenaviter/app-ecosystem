@@ -1,9 +1,9 @@
-"""Forget a revoked Card's local record only when this machine holds no credential for it (W1012).
+"""Forget a revoked Card's local record only when this machine holds no credential for it.
 
 After a password store reset the Card's credential is gone, so the Card cannot
 be revoked from the machine. The person revokes it in Connection Hub and gives
 its access_id; the local record is then forgotten. The review of the design
-(codex-infra, 7 Nov 2026) asked for the check and the removal to happen under
+asked for the check and the removal to happen under
 the credential lock a refresh or reconnect takes, so a credential that arrives
 meanwhile, or a record that changes, is never removed.
 """
@@ -210,7 +210,7 @@ async def test_the_profile_service_refuses_a_non_oauth_profile(tmp_path):
     assert profiles.get("bearer-a") == bearer
 
 
-# Review of AE #947 (codex-infra), findings 1 and 4.
+# Two findings of a review.
 
 
 @pytest.mark.asyncio

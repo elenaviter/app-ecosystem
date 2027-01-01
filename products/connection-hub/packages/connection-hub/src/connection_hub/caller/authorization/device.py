@@ -14,7 +14,6 @@ from connection_hub.caller.authorization.models import (
     OAuthTokenSet,
     validate_web_url,
 )
-from connection_hub.caller.authorization.sign_in_wait import SignInWait, patiently
 from connection_hub.caller.errors import AuthorizationError
 
 
@@ -158,7 +157,6 @@ class DeviceAuthorizationFlow:
         continuity_refresh_token: str = "",
         presenter: Presenter,
         timeout_seconds: float | None = None,
-        wait_for_server: SignInWait | None = None,
     ) -> DeviceAuthorizationGrant:
         server = discovered.authorization_server
         if (
@@ -169,14 +167,14 @@ class DeviceAuthorizationFlow:
                 "oauth_device_authorization_unsupported",
                 "The authorization server does not support device login.",
             )
-        registration = await patiently(wait_for_server, lambda: self._client.register_device_client(
+        registration = await self._client.register_device_client(
             metadata=server,
             client_name=client_name,
             client_metadata=client_metadata,
             provisioned_client_id=provisioned_client_id,
             client_metadata_url=client_metadata_url,
-        ))
-        prompt = await patiently(wait_for_server, lambda: self._client.request_device_authorization(
+        )
+        prompt = await self._client.request_device_authorization(
             metadata=server,
             client=registration,
             resource=resource,
@@ -184,7 +182,7 @@ class DeviceAuthorizationFlow:
             requested_access_id=requested_access_id,
             expected_card_revision=expected_card_revision,
             continuity_refresh_token=continuity_refresh_token,
-        ))
+        )
         presenter(prompt)
         interval = prompt.interval
         started = self._monotonic()

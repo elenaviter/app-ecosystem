@@ -95,7 +95,7 @@ async def assert_replaceable(store, *, subject_hash, access_id, card_version_txn
         return
     from .card_version_reservation import assert_base_available
     await assert_base_available(store, subject_hash=subject_hash, access_id=access_id, own_txn=card_version_txn)
-    # W661 (EMain 16:57Z; operator: "never nothing is being scanned"): the Card's own in-flight file, one
+    # Nothing is scanned: the Card's own in-flight file, one
     # direct read, replaces the listing of issuer-updates/active.
     from .inflight import assert_no_inflight
     await assert_no_inflight(store, subject_hash=subject_hash, access_id=access_id)
@@ -153,7 +153,7 @@ async def atomic_update(store, *, query, actor_subject, original, candidate, now
         "serving_state": "pending"}
     validate_receipt(receipt, transaction_id)
     from .inflight import ISSUER_UPDATE, claim_inflight
-    # The Card names this update BEFORE its queue entry exists (W661: the guard reads only the Card).
+    # The Card names this update BEFORE its queue entry exists.
     await claim_inflight(store, subject_hash=query.target.subject_hash, access_id=query.target.access_id,
                          kind=ISSUER_UPDATE, txn=transaction_id)
     await write_json_atomic(active_path(store, transaction_id), receipt)

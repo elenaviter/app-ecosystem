@@ -1,4 +1,4 @@
-"""Every OAuth HTTP request leaves one redacted record, joinable to its spans and the proxy (W461)."""
+"""Every OAuth HTTP request leaves one redacted record, joinable to its spans and the proxy."""
 
 from __future__ import annotations
 

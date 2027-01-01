@@ -1,4 +1,4 @@
-// The standalone site's Sign out (W446): the real shell (main/index.html and
+// The standalone site's Sign out: the real shell (main/index.html and
 // site.js) in a browser, with the platform answered by fixtures. Signing out
 // ends the platform session and then the identity provider's own sign-in, the
 // same order as the platform chat, the board and "Switch account". Leaving the

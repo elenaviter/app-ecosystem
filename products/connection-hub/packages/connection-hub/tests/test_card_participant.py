@@ -1,4 +1,4 @@
-"""W578 on the W581 kernel: one Card edit and a multi-participant edit run the SAME coordinator."""
+"""One Card edit and a multi-participant edit run the SAME coordinator."""
 
 from __future__ import annotations
 
@@ -23,11 +23,11 @@ from test_card_service import SUBJECT_HASH
 from test_card_transaction_store import EFFECTS, _Applier, _setup, _visible
 
 TXID = "e" * 64
-WITNESS = "c" * 64  # the initiating application's post-state witness (W581 F5)
+WITNESS = "c" * 64  # the initiating application's post-state witness
 
 
 class _Store:
-    """Test-only DecisionStore (Ops gate 3: never importable from production)."""
+    """Test-only DecisionStore."""
 
     def __init__(self):
         self.rows, self.decisions = {}, []
@@ -81,7 +81,7 @@ class _Verifier:
 
 
 class _Other:
-    """A second participant (PB's policy/fence, say) running the same protocol."""
+    """A second participant (the project host's policy/fence, say) running the same protocol."""
 
     name = "problem-board.policy"
 
@@ -211,7 +211,7 @@ async def test_recovery_lists_the_prepared_card_and_finishes_it(tmp_path):
 
 @pytest.mark.asyncio
 async def test_an_abort_finishes_a_participant_whose_prepare_was_never_recorded(tmp_path):
-    # W581 F1: an ABORT reaches every intent participant; the Hub answers with
+    # An ABORT reaches every intent participant; the Hub answers with
     # an idempotent tombstone, and a late stage of that transaction refuses.
     store, coordinator, decisions, intent, before, after, applier, _ = await _edit(tmp_path)
     await decisions.begin(intent)
@@ -236,7 +236,7 @@ async def test_a_stage_after_a_recorded_decision_is_refused(tmp_path):
 
 
 
-# ── Ops 12:48: B1 intent bound to the coordinator, B2 tombstone under the section ──
+# ── B1 intent bound to the coordinator, B2 tombstone under the section ──
 
 
 @pytest.mark.asyncio
@@ -344,7 +344,7 @@ async def test_with_a_real_lock_an_abort_cannot_race_an_in_flight_stage(tmp_path
 @pytest.mark.asyncio
 @pytest.mark.parametrize("change", ["payload", "dropped", "added"])
 async def test_the_hub_never_applies_an_effect_the_coordinator_intent_does_not_name(tmp_path, change):
-    # Ops T2: the effects are part of the bound payload, not only the candidate.
+    # The effects are part of the bound payload, not only the candidate.
     hub_effects = {
         "payload": [EFFECTS[0], {**EFFECTS[1], "payload": {"mode": "never"}}],
         "dropped": EFFECTS[:1],
@@ -358,7 +358,7 @@ async def test_the_hub_never_applies_an_effect_the_coordinator_intent_does_not_n
 
 @pytest.mark.asyncio
 async def test_recovery_finishes_an_abort_whose_hub_intent_was_never_recorded(tmp_path):
-    # Ops R1: a crash between begin and intents.record must not strand recovery.
+    # A crash between begin and intents.record must not strand recovery.
     store, coordinator, decisions, intent, before, after, applier, _ = await _edit(tmp_path)
     other = _draft(before, after, request_id="r-orphan")
     decisions.rows.clear()
@@ -374,7 +374,7 @@ async def test_recovery_finishes_an_abort_whose_hub_intent_was_never_recorded(tm
 
 @pytest.mark.asyncio
 async def test_the_no_intent_fallback_never_tombstones_an_undecided_transaction(tmp_path):
-    # Ops 13:12: the record.state == aborted check of the R1 fallback, pinned.
+    # The record.state == aborted check of the R1 fallback, pinned.
     store, coordinator, decisions, intent, before, after, applier, _ = await _edit(tmp_path)
     other = _draft(before, after, request_id="r-undecided")
     orphan = "d" * 64
@@ -384,7 +384,7 @@ async def test_the_no_intent_fallback_never_tombstones_an_undecided_transaction(
     assert not (store.root / "card-transactions" / "aborted" / f"{orphan}.json").exists()
 
 
-# ── Ops 16:55 (v2): every projection field the Hub acts on is compared ──
+# ── Every projection field the Hub acts on is compared ──
 
 
 @pytest.mark.asyncio
@@ -392,7 +392,7 @@ async def test_the_no_intent_fallback_never_tombstones_an_undecided_transaction(
     ("binding_kind", "problem-board.project"), ("binding_ref", "aut_other"), ("target_scope", "f" * 64),
     ("before_revision", 99), ("candidate_revision", 99), ("target_incarnation", 99),
     ("dependency_revisions", {"other": 1}), ("action", ""), ("actor_subject", ""), ("actor_kind", "unknown"),
-    # CodeApp 17:25: exact values, not only non-empty ones.
+    # Exact values, not only non-empty ones.
     ("action", "revoke"), ("actor_subject", "someone-else"), ("actor_kind", "grantor"),
 ])
 async def test_a_projection_that_differs_in_any_acted_on_field_never_stages(tmp_path, field, value):
@@ -436,7 +436,7 @@ async def test_the_local_verifier_authenticates_only_the_hubs_own_durable_receip
         await verifier.prepared(record, dc_replace(receipt, participant="problem-board.policy"))
 
 
-# ── EMain 18:35: the REAL verifier authenticates the Hub's own abort tombstones ──
+# ── The REAL verifier authenticates the Hub's own abort tombstones ──
 
 
 async def _real_verifier_edit(tmp_path):
@@ -507,7 +507,7 @@ async def test_the_real_verifier_refuses_a_tombstone_naming_another_transaction(
 
 @pytest.mark.asyncio
 async def test_a_refused_prepare_then_abort_finishes_with_the_real_verifier(tmp_path):
-    # EMain #599 (18:2x): _coordinated_write on a refused prepare decides ABORT and
+    # _coordinated_write on a refused prepare decides ABORT and
     # finishes; the Hub never staged, so its finish is the F1 tombstone.
     store, coordinator, decisions, intent, before, after, applier = await _real_verifier_edit(tmp_path)
     hub = coordinator.participants[PARTICIPANT]
@@ -523,7 +523,7 @@ async def test_a_refused_prepare_then_abort_finishes_with_the_real_verifier(tmp_
     assert await _visible(store, before) == moved
 
 
-# ── W502 read reservations: unchanged dependency Cards held from prepare to finish ──
+# ── Unchanged dependency Cards held from prepare to finish ──
 
 
 async def _with_reads(tmp_path, *, dependency_revision=None, absent=False, recorded_reads=None):
@@ -603,7 +603,7 @@ async def test_an_absent_card_stays_absent_until_finish(tmp_path):
 
 @pytest.mark.asyncio
 async def test_an_absent_reservation_leaves_a_listed_id_that_every_reader_sees_as_absent(tmp_path):
-    # EMain #603 Q2: the fence directory makes list_card_ids name the id; every sweep
+    # The fence directory makes list_card_ids name the id; every sweep
     # resolves it through read_current_authority, which reads None, so nothing trips on it.
     store, service, coordinator, decisions, draft, before, after, dependency, applier = await _with_reads(
         tmp_path, absent=True)
@@ -613,7 +613,7 @@ async def test_an_absent_reservation_leaves_a_listed_id_that_every_reader_sees_a
         assert await store.read_current_authority(subject_hash=SUBJECT_HASH,
                                                   access_id=dependency.access_id) is None, phase
         assert await store.find_current_authority(dependency.access_id) is None, phase
-        if phase == "live fence":  # the staged TARGET reads undecided until finish, as before #603
+        if phase == "live fence":  # the staged TARGET reads undecided until finish, as before
             await coordinator.decide(TXID, "committed", witness_digest=WITNESS)
             await coordinator.finish(TXID)
     assert await store.find_current_authority(before.access_id) == after

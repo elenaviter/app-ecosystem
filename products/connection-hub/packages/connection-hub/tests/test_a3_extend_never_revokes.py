@@ -1,10 +1,10 @@
 """Audit A3: an edit of an OAuth client's Card that leaves nothing selected is REFUSED, never a revoke.
 
-The operator: "changing what this token points into should not invalidate the
+The rule: "changing what this token points into should not invalidate the
 actual token the parties possess". ``update_access`` already refuses such a
 save (the 2026-09-12 incident); ``extend_client_access`` revoked the Card and
 with it the client's delivered tokens. Real PostgreSQL authority, decision
-store and Redis handles (the W603 world); the client's tokens are issued
+store and Redis handles (the same world); the client's tokens are issued
 through the original-issuance path.
 """
 
@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from test_w603_original_issuance import GRANTOR, RESOURCE, _begin, _card, _reserve, _usable, _world
+from test_original_issuance import GRANTOR, RESOURCE, _begin, _card, _reserve, _usable, _world
 
 USER = {"user_id": GRANTOR, "roles": ["kdcube:role:registered"], "permissions": []}
 

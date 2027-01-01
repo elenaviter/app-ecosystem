@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W603: the types and identities of an original OAuth issuance under ONE Card decision.
+"""The types and identities of an original OAuth issuance under ONE Card decision.
 
 An authorization-code exchange grants a Card (or changes one) and issues that
 Card's first credentials. Both belong to one Card decision on the existing
@@ -35,7 +35,7 @@ ISSUANCE_SLOTS = ("access", "refresh")
 # authorization code lives AUTH_CODE_TTL_SECONDS (60 s) and is validated live
 # on the first exchange. A lost response is retried within seconds; 600 s
 # bounds that recovery and is capped by the Card's own expiry. An agreed
-# engineering choice (App, Infra, Main, 7 October 2026), not a measured value.
+# engineering choice and not a measured value.
 ISSUANCE_DELIVERY_SECONDS = 600
 
 

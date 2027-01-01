@@ -259,7 +259,8 @@ class A2AClient:
                 async with client.stream(
                     method,
                     url,
-                    headers=dict(headers),
+                    # The limit counts what arrives; a packed answer could unfold to more, so none is asked for or taken.
+                    headers={**dict(headers), "Accept-Encoding": "identity"},
                     content=None if body is None else json.dumps(body).encode("utf-8"),
                 ) as response:
                     status = response.status_code
@@ -269,6 +270,8 @@ class A2AClient:
                         raise A2AClientError(REMOTE_RESPONSE_INVALID)
                     if status < 200 or status >= 300:
                         raise A2AClientError(REMOTE_UNAVAILABLE)
+                    if response.headers.get("content-encoding", "").strip().lower() not in {"", "identity"}:
+                        raise A2AClientError(REMOTE_RESPONSE_INVALID)
                     chunks: list[bytes] = []
                     total = 0
                     async for chunk in response.aiter_bytes():

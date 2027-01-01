@@ -247,7 +247,7 @@ class OAuthClient:
                 )
             payload["expected_card_revision"] = str(revision)
         if continuity_refresh_token:
-            # W414: re-authorizing an existing Card proves the requester held
+            # Re-authorizing an existing Card proves the requester held
             # it, with the Card's last refresh token (sent only to its issuer).
             payload["continuity_refresh_token"] = str(continuity_refresh_token)
         response = await self._transport.post_form(
@@ -381,7 +381,7 @@ class OAuthClient:
         if normalized_scope:
             payload["scope"] = _oauth_value(normalized_scope)
         if valid_refresh_attempt(refresh_attempt):
-            # W408: a server that knows it recognises a retry of this same
+            # A server that knows it recognises a retry of this same
             # refresh; one that does not ignores it.
             payload["refresh_attempt"] = refresh_attempt
         response = await self._transport.post_form(metadata.token_endpoint, payload)

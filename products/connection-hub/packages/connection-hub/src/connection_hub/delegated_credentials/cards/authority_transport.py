@@ -1,4 +1,4 @@
-"""W502 phase 3: the Hub's transport to a Card binding's configured transaction authority.
+"""The Hub's transport to a Card binding's configured transaction authority.
 
 ``AuthorityCardIntentSource`` and ``AuthorityDecisionReader`` read a
 transaction another application initiated only through a ``fetch`` port; this
@@ -7,7 +7,7 @@ code names no provider, operation or provider error code (Root, 18:11):
 
 - ``operation`` and ``bundle_id``: the provider's authority operation;
 - ``request_fields``: extra fixed request fields the provider needs (for
-  Problem Board, its ``project_ref``), merged under the generic ones;
+the project host, its ``project_ref``), merged under the generic ones;
 - ``refusals``: the exact map from the provider's refusal codes to the Hub's
   generic reasons; any other code is ``authority_refused``;
 - ``response_key``: where the signed response sits in a successful body

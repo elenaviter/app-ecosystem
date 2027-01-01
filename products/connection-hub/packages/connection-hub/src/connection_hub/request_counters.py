@@ -1,6 +1,6 @@
-"""Per-operation counters and phase timings for the board's measurement harness (W819, for W812).
+"""Per-operation counters and phase timings for the board's measurement harness.
 
-W812 Option S (team vote 6/6, 2026-10-13): the D-lite counters cover the member-poll path on Connection Hub's
+The D-lite counters cover the member-poll path on Connection Hub's
 side too: the person control read and the secret resolves of the card-transaction participant callers. Counters
 only. Nothing here caches, skips or changes what is read or decided.
 
@@ -12,8 +12,8 @@ each Hub operation scope then hands it one snapshot when it ends::
 
 ``process_cpu_ms`` is the WHOLE PROCESS's CPU time while this operation's scope was open, including every
 concurrent operation's work. Never attribute it to this operation and never sum it across snapshots; the
-harness's CPU metric is process CPU-seconds over the workload divided by completed operations (Mint, W819
-review: a sleeping operation reported another operation's CPU, and summing double-counted it).
+harness's CPU metric is process CPU-seconds over the workload divided by completed operations (a
+sleeping operation reported another operation's CPU, and summing double-counted it).
 
 A snapshot names the operation and counts only: never a principal, Card, key, secret or request id.
 """

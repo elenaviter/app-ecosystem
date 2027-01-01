@@ -4,7 +4,7 @@ import test from 'node:test'
 
 import { personControlCardHolder, personControlCardTitle } from '../src/features/delegatedAccess/cardLabels.ts'
 
-// Operator, 2026-09-26 (W360): the Card list showed a person's Control Card as
+// The Card list showed a person's Control Card as
 // "42d5a4e4-…", the account id Connection Hub stored when the board created
 // the Card without a name. A person's Card is named by the person.
 

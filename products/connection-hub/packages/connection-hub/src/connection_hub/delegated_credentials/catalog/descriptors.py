@@ -23,10 +23,10 @@ What a changed selected operation means depends on who enforces it
 (``changed_operation_effect``). A remote MCP connector's call is checked
 against the accepted per-tool digest, so a changed tool is suspended until the
 owner accepts exactly that change. A catalog row (the deployment's own apps,
-such as Problem Board's MCP and named services) is not: its calls are decided
+such as the project host's MCP and named services) is not: its calls are decided
 by the Card's selected operations and grants alone, so a changed operation
 stays in effect and is only shown for review. Accepting records the review in
-both cases (operator, 2026-09-27: the Card screen said "suspended" for catalog
+both cases (the Card screen once said "suspended" for catalog
 operations that agents were still running).
 
 Rows arriving through an owner overlay (remote MCP connectors) carry their own
@@ -42,6 +42,7 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping
 
+from connection_hub.delegated_credentials.named_service_policy import without_project_marks
 from connection_hub.operation_groups import without_grouping
 
 RESOURCE_KIND_CATALOG = "catalog"
@@ -69,6 +70,135 @@ ROW_ATTR_PROVIDER = "descriptor_provider"
 ROW_ATTR_REVISION = "descriptor_revision"
 ROW_ATTR_DIGEST = "descriptor_digest"
 ROW_ATTR_OPERATION_DIGESTS = "operation_digests"
+
+# A catalog row whose server says its tools itself (``catalog.server_tools``) is accepted with what
+# the server said, under a revision of this form. Its calls check the accepted digest of the tool, so
+# a tool whose access changed is suspended. An acceptance from the time the catalog listed the tools
+# has the catalog's version there, and its digests say nothing about a server's own answer.
+SERVER_TOOLS_REVISION = "server-tools:"
+
+
+def accepted_from_server(revision: Any) -> bool:
+    return _clean(revision).startswith(SERVER_TOOLS_REVISION)
+
+
+ONLY_STRICTER = ("publishes", "others_text")   # what a server says of a tool that gives it nothing
+ASKED = "asked_only"   # it works only where its account's owner is asked first
+WITH_FILES = "shown_files"   # it takes files that a person is shown: a yes from before stays good for everything else
+
+
+def server_tool_digest(
+    *, name: str, service_id: str, grants: Iterable[str], read_only: bool, stricter_way: bool,
+    accounts: Iterable[Mapping[str, Any]] | None, marks: Mapping[str, Any] | None = None,
+) -> str:
+    """What a yes to a server's own tool is bound to: what it may do, never its wording.
+
+    Two halves of 32 characters: the tool with its rights, whether it only reads and what else it says of
+    its calls (``marks``: to whom it writes, for one), then the connected accounts it runs on. An endpoint that can't name the accounts (``None``) gets the first half alone.
+
+    ``publishes`` and ``others_text`` only let a host be stricter. So each is sealed over the rest (``_sealed``): a yes from
+    before the server said it stays good, and one given while it said it ends when the server stops saying it.
+
+    ``shown_files`` is sealed over all of it, as the last one: a yes from before stays good too, and ``yes_to_files`` tells it
+    from one that was given with them.
+
+    ``asked_only`` is sealed over that: every yes from before stays good, and one given while the server said it ends when it stops.
+    """
+    said = marks or {}
+    stricter = [word for word in ONLY_STRICTER if said.get(word) is True]
+    marks = {name: value for name, value in said.items() if name not in (*ONLY_STRICTER, WITH_FILES, ASKED)}
+    files = _files_word(said.get(WITH_FILES) or ())
+    does = canonical_digest({
+        "name": name, "service": service_id, "grants": list(_strings(grants)),
+        "read_only": bool(read_only), "stricter_way": bool(stricter_way),
+        **({"marks": dict(marks)} if marks else {})})[:32]
+    does = _sealed(does, [*stricter, *files, *([ASKED] if said.get(ASKED) is True else [])])
+    return does if accounts is None else does + canonical_digest({"name": name, "accounts": list(accounts)})[:32]
+
+
+def _files_word(names: Iterable[str]) -> tuple[str, ...]:
+    """The last word of a tool that takes files, with the arguments that hold them: another argument is another yes."""
+    return (f"{WITH_FILES}:{','.join(sorted(names))}",) if names else ()
+
+
+def _sealed(does: str, words: Iterable[str]) -> str:
+    """The first half of a tool that says these words, made from the half it has without them. It goes one way only: from the
+    sealed half nobody gets back to the open one."""
+    for word in words:
+        does = canonical_digest([word, does])[:32]
+    return does
+
+
+def same_server_access(accepted: str, declared: str, files: Iterable[str] = ()) -> bool:
+    """Whether the access a yes was given for is the one the endpoint declares, or that one with words
+    added since that only let a host be stricter, or with files, which this yes then doesn't open
+    (``yes_to_files``). ``files``: which arguments of the declared tool hold them. Without either there is no yes."""
+    return yes_to_files(accepted, declared) or _fits(accepted, declared, _files_word(tuple(files)))
+
+
+def yes_to_files(accepted: str, declared: str) -> bool:
+    """The same, but a yes from before the tool took files is none. Asked only of a tool that says which arguments hold them."""
+    return _fits(accepted, declared, ())
+
+
+def _fits(accepted: str, declared: str, last: tuple[str, ...]) -> bool:
+    if len(accepted) != 64 or len(declared) not in (32, 64):
+        return False
+    later = ((), *((word,) for word in ONLY_STRICTER), ONLY_STRICTER)
+    return any((_sealed(accepted[:32], (*words, *last, *asked)) + accepted[32:]).startswith(declared)
+               for words in later for asked in ((), (ASKED,)))
+
+
+def server_row_digest(*, resource: str, grants: Iterable[str], identity_scope: str, operations: Mapping[str, str]) -> str:
+    """The digest of an entry whose server says its tools: what they may do, never their wording."""
+    return canonical_digest({
+        "resource": resource, "grants": sorted(grants), "identity_scope": identity_scope, "operations": dict(operations)})
+
+
+def _same_access(accepted: "ResourceAcceptance", current: "ResourceAcceptance", name: str) -> bool:
+    """Whether the yes to this tool still holds, asked as a call asks it."""
+    given, now = accepted.operations.get(name, ""), current.operations.get(name, "")
+    return given == now or (
+        accepted_from_server(accepted.revision) and accepted_from_server(current.revision)
+        and same_server_access(given, now))
+
+
+def _same_row(accepted: "ResourceAcceptance", current: "ResourceAcceptance", row: Any) -> bool:
+    """Whether nothing but words that only let a host be stricter came to the row since it was accepted."""
+    if accepted.digest == current.digest:
+        return True
+    if not (accepted_from_server(accepted.revision) and accepted_from_server(current.revision)):
+        return False
+    then = {name: accepted.operations[name] if name in accepted.operations and _same_access(accepted, current, name) else now
+            for name, now in current.operations.items()}
+    return accepted.digest == _digest_with(row, then)
+
+
+def _digest_with(row: Any, operations: Mapping[str, str]) -> str:
+    return server_row_digest(
+        resource=getattr(row, "resource", ""), grants=getattr(row, "grants", ()) or (),
+        identity_scope=getattr(row, "identity_scope", ""), operations=operations)
+
+
+def accepted_server_access(
+    acceptance: Mapping[str, "ResourceAcceptance"], selected: Mapping[str, Iterable[str]],
+) -> dict[str, dict[str, str]]:
+    """``resource -> tool -> digest``: what an access check needs of an acceptance, for the ticked tools only.
+
+    A tool that isn't in it was accepted while the catalog listed the tools and goes on. An empty digest says that
+    nobody accepted its access: it was ticked where neither the catalog nor the server's answer showed it.
+    """
+    out: dict[str, dict[str, str]] = {}
+    for resource, names in selected.items():
+        accepted = acceptance.get(resource)
+        if accepted is None or accepted.kind != RESOURCE_KIND_CATALOG or resource.rstrip("/") == "*":
+            continue
+        by_server = accepted_from_server(accepted.revision)
+        tools = {name: accepted.operations.get(name, "") for name in sorted(names)
+                 if by_server or name not in accepted.operations}
+        if tools:
+            out[resource] = tools
+    return out
 
 
 class ResourceAcceptanceError(ValueError):
@@ -152,7 +282,7 @@ def resource_row_digest(row: Any) -> str:
         "grants": list(_strings(getattr(row, "grants", ()))),
         "tools": tools,
         # Grouping is presentation: regrouping must not change the digest.
-        "named_services": without_grouping(copy.deepcopy(dict(named_services)))
+        "named_services": without_grouping(copy.deepcopy(without_project_marks(named_services)))
         if isinstance(named_services, Mapping)
         else {},
     }
@@ -160,6 +290,8 @@ def resource_row_digest(row: Any) -> str:
     if managed:
         # Only when declared: a row without managed grants keeps its existing digest.
         projection["managed_grants"] = managed
+    if getattr(row, "tools_from_server", False):
+        projection["tools_from_server"] = True
     return canonical_digest(projection)
 
 
@@ -218,6 +350,30 @@ class ResourceAcceptance:
         if self.provider:
             payload["provider"] = self.provider
         return payload
+
+
+def joined_server_access(
+    own: Mapping[str, str], other: Mapping[str, str]
+) -> dict[str, str]:
+    """Two yeses to the tools of one resource, both needed: where they were given for different access, neither holds."""
+    out: dict[str, str] = {}
+    for name in sorted({*own, *other}):
+        given = {tools[name] for tools in (own, other) if name in tools}
+        out[name] = given.pop() if len(given) == 1 else ""
+    return out
+
+
+def with_server_access(acceptance: "ResourceAcceptance | None", tools: Mapping[str, str]) -> "ResourceAcceptance":
+    """``acceptance`` as it reads once ``tools`` decides, for the view of a joined Card. It is never stored."""
+    return ResourceAcceptance(
+        kind=RESOURCE_KIND_CATALOG,
+        revision=acceptance.revision if acceptance is not None and accepted_from_server(acceptance.revision)
+        else f"{SERVER_TOOLS_REVISION}joined",
+        digest=acceptance.digest if acceptance is not None else canonical_digest(dict(tools)),
+        grants=acceptance.grants if acceptance is not None else (),
+        operations={**(acceptance.operations if acceptance is not None else {}), **tools},
+        provider=acceptance.provider if acceptance is not None else "",
+    )
 
 
 def row_acceptance(row: Any, *, catalog_version: str) -> ResourceAcceptance:
@@ -291,6 +447,10 @@ def next_resource_acceptance(
             continue
         row = row_for(resource)
         prior = previous.get(resource)
+        if prior is not None and getattr(row, "tools_from_server", False):
+            # The server's answer isn't at hand, so nothing about its tools is accepted here.
+            out[resource] = prior
+            continue
         if row is None:
             # Withdrawn from the catalog: the reconciliation that runs before
             # this prunes it; keep the prior evidence if it is still keyed.
@@ -298,7 +458,11 @@ def next_resource_acceptance(
                 out[resource] = prior
             continue
         current = row_acceptance(row, catalog_version=catalog_version)
-        if prior is None or prior.kind != current.kind:
+        if (
+            prior is None
+            or prior.kind != current.kind
+            or accepted_from_server(prior.revision) != accepted_from_server(current.revision)
+        ):
             out[resource] = current
             continue
         selected = {_clean(op) for op in (selected_operations.get(resource) or ()) if _clean(op)}
@@ -314,16 +478,17 @@ def next_resource_acceptance(
                 operations[name] = old_digest
             else:
                 operations[name] = current_digest
-        suspended = any(
-            operations[name] != current.operations[name] for name in operations
-        )
+        kept = ResourceAcceptance(kind=current.kind, revision=prior.revision, digest=prior.digest, operations=operations)
+        suspended = any(not _same_access(kept, current, name) for name in operations)
+        # A yes that holds although its tool says more now stays the yes it was; the row is recorded with it.
+        digest = current.digest if operations == dict(current.operations) or suspended else _digest_with(row, operations)
         out[resource] = ResourceAcceptance(
             kind=current.kind,
             # The row-level evidence advances only when nothing selected is
             # left suspended, so the resource keeps reading as changed until
             # the owner has reviewed every changed selected operation.
             revision=current.revision if not suspended else prior.revision,
-            digest=current.digest if not suspended else prior.digest,
+            digest=digest if not suspended else prior.digest,
             grants=current.grants,
             operations=operations,
             provider=current.provider,
@@ -373,8 +538,11 @@ def resource_descriptor_state(
         }
     current = row_acceptance(row, catalog_version=catalog_version)
     if accepted is None:
+        # Without any record nobody can tell what a tool did when it was ticked: named like the ones below.
+        unbound = sorted(op for op in selected if op in current.operations) if accepted_from_server(
+            current.revision) else []
         return {
-            "status": "unknown",
+            "status": "changed" if unbound else "unknown",
             "kind": current.kind,
         "changed_effect": changed_operation_effect(current.kind),
             "changed_effect": changed_operation_effect(current.kind),
@@ -382,8 +550,8 @@ def resource_descriptor_state(
             "accepted_digest": "",
             "current_revision": current.revision,
             "current_digest": current.digest,
-            "changed_operations": [],
-            "removed_operations": sorted(
+            "changed_operations": unbound,
+            "removed_operations": [] if getattr(row, "tools_from_server", False) else sorted(
                 op for op in selected if op not in current.operations
             ),
             "added_operations": [],
@@ -392,14 +560,26 @@ def resource_descriptor_state(
             else [],
             "added_claims": [],
         }
+    unread = bool(getattr(row, "tools_from_server", False))
+    by_server = accepted_from_server(accepted.revision)
+    comparable = not unread and by_server == accepted_from_server(current.revision)
+    # A Card from the time the catalog listed the tools: nobody can tell whether a tool still does what it did
+    # then, so each ticked one is named until a save binds it to what the server says.
+    unbound = not by_server and accepted_from_server(current.revision)
     changed = sorted(
         op
         for op in selected
-        if op in current.operations
+        if (comparable or unbound)
+        and op in current.operations
         and accepted.operations.get(op)
-        and accepted.operations[op] != current.operations[op]
+        and (unbound or not _same_access(accepted, current, op))
     )
-    removed_ops = sorted(op for op in selected if op not in current.operations)
+    # still allowed, only without files: a page says that apart from a tool that needs a new yes to go on
+    says = getattr(row, "access", None) or {}
+    files = [] if unbound else [
+        op for op in changed if op in says and not yes_to_files(accepted.operations[op], current.operations[op])
+        and same_server_access(accepted.operations[op], current.operations[op], says[op].shown_files)]
+    removed_ops = [] if unread else sorted(op for op in selected if op not in current.operations)
     added_ops = sorted(op for op in current.operations if op not in accepted.operations)
     removed_claims = (
         sorted(set(held_claims) - set(current.grants)) if current.grants else []
@@ -408,18 +588,19 @@ def resource_descriptor_state(
     status = (
         "changed"
         if changed or removed_ops or added_ops or removed_claims or added_claims
-        or accepted.digest != current.digest
+        or (comparable and not _same_row(accepted, current, row))
         else "current"
     )
     return {
         "status": status,
         "kind": current.kind,
-        "changed_effect": changed_operation_effect(current.kind),
+        "changed_effect": CHANGE_EFFECT_SUSPENDED if by_server else changed_operation_effect(current.kind),
         "accepted_revision": accepted.revision,
         "accepted_digest": accepted.digest,
         "current_revision": current.revision,
         "current_digest": current.digest,
         "changed_operations": changed,
+        **({"files_need_yes": files} if files else {}),
         "removed_operations": removed_ops,
         "added_operations": added_ops,
         "removed_claims": removed_claims,
@@ -433,6 +614,15 @@ __all__ = [
     "RESOURCE_KIND_CATALOG",
     "RESOURCE_KIND_REMOTE_MCP",
     "ROW_ATTR_DIGEST",
+    "SERVER_TOOLS_REVISION",
+    "accepted_from_server",
+    "accepted_server_access",
+    "joined_server_access",
+    "with_server_access",
+    "same_server_access",
+    "server_row_digest",
+    "yes_to_files",
+    "server_tool_digest",
     "changed_operation_effect",
     "ROW_ATTR_KIND",
     "ROW_ATTR_OPERATION_DIGESTS",

@@ -164,7 +164,7 @@ export function ResourceDriftReview({
   onToggleOperation: (operation: string, grants: string[], on: boolean) => void;
   onToggleClaim: (claim: string, on: boolean) => void;
   onChooseInvocation: (operation: string, mode: InvocationMode) => void;
-  /** Operations this Card is not offered (a person's Control Card, W360): never listed as changed or newly advertised. */
+  /** Operations this Card is not offered (a person's Control Card): never listed as changed or newly advertised. */
   notOffered?: string[];
 }) {
   state = driftForPersonCard(state, notOffered);

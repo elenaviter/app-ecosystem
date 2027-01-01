@@ -1,4 +1,4 @@
-"""W2478: a launch consent survives a catalog change that leaves the worker profile's operations and grants as they were."""
+"""A launch consent survives a catalog change that leaves the worker profile's operations and grants as they were."""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def _with_row(connections: dict, **fields) -> dict:
 
 
 def test_an_authority_field_flipped_with_a_reworded_description_asks_her():
-    """claude-ui's HOLD: entry_bound true to false, operations and grants equal, must not keep her consent."""
+    """entry_bound true to false, operations and grants equal, must not keep the consent."""
     saved = _with_row(_connections(), entry_bound=True)
     active = _with_row(_connections(description="Reworded"), entry_bound=False)
     change = launch_profile_change(saved=saved, active=active, resource=BOARD, permissions=[GRANT])

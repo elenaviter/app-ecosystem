@@ -112,8 +112,8 @@ def added_invocation_modes(*, original: Any, candidate: Any, config: Any, modes:
 
     Controls, the all-application API resource, and catalog application-owned
     operations carry no invocation modes. Removed and unknown operation keys
-    refuse. A held operation's key refuses too, unless ``held_modes``: W872
-    (operator, 2026-10-15: "when i click through the card during edit THIS MUST
+    refuse. A held operation's key refuses too, unless ``held_modes`` (the
+    rule: "when i click through the card during edit THIS MUST
     NOT CAUSE NO ANY CALLS! ... only when i press save someting can be asked"),
     the Card editor sends the mode the person switched on a held operation with
     the Save, and it is written as that save's own policy effect. The editor
@@ -152,7 +152,7 @@ def added_invocation_modes(*, original: Any, candidate: Any, config: Any, modes:
 
 
 def held_mode_changes(original: Any, modes: Mapping[str, Any]) -> bool:
-    """W872: a submitted mode for an operation the Card already holds is a change of its own (a mode-only Save is
+    """A submitted mode for an operation the Card already holds is a change of its own (a mode-only Save is
     not "Nothing to save"). Pass modes through ``without_same_held_modes`` first."""
     return any(name in set(original.resource_operations.get(resource, ()))
                for resource, names in (modes or {}).items() for name in names)
@@ -160,7 +160,7 @@ def held_mode_changes(original: Any, modes: Mapping[str, Any]) -> bool:
 
 def without_same_held_modes(original: Any, modes: Mapping[str, Any],
                             current: Mapping[tuple[str, str], tuple[str, str]]) -> dict[str, dict[str, str]]:
-    """W872 (Mint's review): drop a held operation's submitted mode that equals its stored policy, so the server never
+    """Drop a held operation's submitted mode that equals its stored policy, so the server never
     builds a revision or re-arms Once from an entry that changes nothing. ``current`` maps (resource, operation) to
     the stored (mode, state); no stored policy means Every time. Once on a consumed Once is a re-arm, kept."""
     kept: dict[str, dict[str, str]] = {}

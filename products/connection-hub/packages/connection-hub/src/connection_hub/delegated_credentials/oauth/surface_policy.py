@@ -27,8 +27,20 @@ from connection_hub.delegated_credentials.catalog.authorization import (
     authorize_current_capability,
     card_boundary_denial,
 )
+from connection_hub.delegated_credentials.catalog.descriptors import (
+    same_server_access,
+    server_tool_digest,
+)
 from connection_hub.delegated_credentials.controls.attribution import (
     ResolvedCardComposition,
+)
+from connection_hub.delegated_credentials.named_service_policy import (
+    WORKS_ONLY_IN_A_PROJECT, only_for_the_host, only_through_the_project, only_where_asked, project_tool_needs,
+)
+from connection_hub.delegated_credentials.project_decision import (
+    ASKED_ONLY,
+    PROJECT_DOOR_ONLY,
+    project_refusal,
 )
 from connection_hub.delegated_credentials.entry_binding import (
     RESOURCE_OUTSIDE_ENTRY,
@@ -38,9 +50,11 @@ from connection_hub.delegated_credentials.credential_view import (
     DelegatedCredentialView,
     resource_matches,
 )
+from connection_hub.mcp_tool_access import TOOL_ACCESS_META_KEY, read_tool_access
 
 MANAGED_AUTH_MODE = "managed"
 DELEGATED_PROXY_AUTH_MODE = "delegated_proxy"
+TOOL_ACCESS_CHANGED = "operation_descriptor_changed"  # the gateway's word for the same
 
 
 def as_list(value: Any) -> tuple[str, ...]:
@@ -68,6 +82,18 @@ class ManagedMcpToolPolicy:
     grants: tuple[str, ...] = ()
     roles: tuple[str, ...] = ()
     permissions: tuple[str, ...] = ()
+    # What a project allows with this tool, where the catalog leaves the tools to the server. None: no project can.
+    project_needs: tuple[tuple[str, ...], Mapping[str, tuple[str, ...]]] | None = None
+    # Under a project only its own door may call it (``only_through_the_project``).
+    project_door_only: bool = False
+    # Outside a project too, only a door that asks the account's owner may call it (``only_where_asked``).
+    asked_only: bool = False
+    # Only the Card of a loan may call it (``for_host``).
+    for_host: bool = False
+    # The access the endpoint declares, as a yes on a Card is bound to it (``server_tool_digest``).
+    access_digest: str = ""
+    # Its arguments that hold files: a yes from before it took them goes on without (``yes_to_files``).
+    shown_files: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -109,6 +135,33 @@ class ManagedRestAuthPolicy:
     selected_operation_grants: bool = False
 
 
+def _declared_access_digest(name: str, data: Mapping[str, Any]) -> str:
+    """The access the endpoint declares for a tool, as a yes on a Card is bound to it; "" when it doesn't say it.
+
+    The declaration has the fields of the tool's own ``_meta`` and ``read_only``. ``accounts: None`` says that the
+    endpoint can't name them.
+    """
+    said = {key: data[key] for key in data if key not in ("read_only", "roles", "permissions")}
+    named = said.get("accounts") is not None
+    if "accounts" not in said or not isinstance(data.get("read_only"), bool):
+        return ""
+    # what is for the host alone, or takes files, always needs an account, so one stands in here for those the endpoint can't
+    # name; the digest has none
+    unnamed = [{"provider_id": "any", "claims": ["any"]}] if said.get("for_host") is True or said.get("shown_files") else []
+    access = read_tool_access({"_meta": {TOOL_ACCESS_META_KEY: {**said, "accounts": said["accounts"] if named else unnamed}}})
+    if access is None:
+        return ""
+    return server_tool_digest(
+        name=name, service_id=access.service_id, grants=access.grants, read_only=data["read_only"],
+        stricter_way=access.stricter_way,
+        accounts=[item.to_dict() for item in access.accounts] if named else None, marks=access.marks())
+
+
+def _on_whatever_account(data: Mapping[str, Any]) -> bool:
+    """The endpoint says that it can't name the accounts here: then only the project's own door knows whose it is."""
+    return "accounts" in data and data["accounts"] is None and data.get("stricter_way") in (None, False)
+
+
 def _parse_tool_policies(value: Any) -> dict[str, ManagedMcpToolPolicy]:
     if not isinstance(value, Mapping):
         return {}
@@ -122,6 +175,12 @@ def _parse_tool_policies(value: Any) -> dict[str, ManagedMcpToolPolicy]:
             grants=as_list(data.get("grants") or data.get("scopes")),
             roles=as_list(data.get("roles")),
             permissions=as_list(data.get("permissions")),
+            project_needs=project_tool_needs(data),
+            project_door_only=only_through_the_project(data) or _on_whatever_account(data),
+            asked_only=only_where_asked(data),
+            for_host=only_for_the_host(data),
+            access_digest=_declared_access_digest(name, data),
+            shown_files=as_list(data.get("shown_files")),
         )
     return out
 
@@ -354,7 +413,7 @@ def authorize_credential_boundary(
 ) -> SurfacePolicyDecision:
     """Check the caller and resource dimensions before catalog evaluation.
 
-    ``catalog`` and ``public_base`` have no default on purpose (W937): the
+    ``catalog`` and ``public_base`` have no default on purpose: the
     matched row's ``entry_bound`` flag is read here, from the active catalog,
     so no door can skip the entry binding by not passing it. Without a catalog
     the boundary refuses, because it cannot tell whether the row is bound.
@@ -444,7 +503,7 @@ def authorize_credential_identity_boundary(
     Used only by governed proxies whose own URL is not the protected resource.
     The inner proxy must subsequently select one of these exact card resources
     and enforce its grants and operations before dispatch. A proxy compares no
-    URL, so a Card holding an ``entry_bound`` row is refused here (W937): its
+    URL, so a Card holding an ``entry_bound`` row is refused here: its
     binding can only be checked at the entry itself.
     """
 
@@ -565,7 +624,13 @@ def _catalog_tool_policies(
     resource: str,
     request_resource: str,
     declared: Mapping[str, ManagedMcpToolPolicy] | None,
-) -> dict[str, ManagedMcpToolPolicy]:
+) -> tuple[dict[str, ManagedMcpToolPolicy], bool]:
+    """The rights of each tool, and whether they are the server's own word.
+
+    Where the entry leaves its tools to the server, the endpoint's declaration is the list: it
+    comes from the table the server answers ``tools/list`` from. Roles and permissions are the
+    endpoint's in both cases.
+    """
     row = catalog.resource_config(
         CapabilityRequest(
             kind=CAPABILITY_RESOURCE,
@@ -585,16 +650,19 @@ def _catalog_tool_policies(
             roles=getattr(surface, "roles", ()) or (),
             permissions=getattr(surface, "permissions", ()) or (),
         )
-    if str(getattr(row, "resource", "") or "").strip().rstrip("/") == "*":
+    by_server = bool(getattr(row, "tools_from_server", False))
+    if by_server or str(getattr(row, "resource", "") or "").strip().rstrip("/") == "*":
         for name, surface in declared.items():
             clean_name = str(name or "").strip()
             if not clean_name or clean_name in out:
                 continue
             out[clean_name] = ManagedMcpToolPolicy(
+                grants=surface.grants if by_server else (),
                 roles=getattr(surface, "roles", ()) or (),
                 permissions=getattr(surface, "permissions", ()) or (),
+                access_digest=surface.access_digest if by_server else "",
             )
-    return out
+    return out, by_server
 
 
 def _decision_with_state(
@@ -673,6 +741,65 @@ def _operation_not_consented_denial(
     )
 
 
+def _refused_by_project(reason: str, *, operation: str, rpc_id: Any = None) -> SurfacePolicyDenial:
+    door_only = reason in (PROJECT_DOOR_ONLY, ASKED_ONLY)
+    where = (WORKS_ONLY_IN_A_PROJECT if reason == ASKED_ONLY
+             else f"In a project {operation} works only through the project's own services. Use it from there.")
+    return SurfacePolicyDenial(
+        reason=reason,
+        rpc_id=rpc_id,
+        payload={
+            "ok": False,
+            "error": {
+                "code": reason,
+                "message": (where if door_only else f"This project doesn't allow {operation}. Its owner or an admin can allow it."),
+                "where": "connection_hub.project",
+                "retryable": False,
+            },
+            "ret": {
+                "reason": reason,
+                "requested_operation": operation,
+                "recovery": {"action": "use_project_services" if door_only else "ask_project_admin", "retry_same_request": False,
+                             "request_user_consent": False},
+            },
+        },
+    )
+
+
+def _yes_still_holds(
+    composition: ResolvedCardComposition | None, *, resource: str, operation: str, declared: str,
+    files: tuple[str, ...] = (),
+) -> bool:
+    """Whether a tool the server names itself still has the access that was accepted on the Card."""
+    if composition is None:  # an old sign-in without a Card: it has ticks from then, and nothing to compare
+        return True
+    accepted = composition.effective_card.accepted_access.get(resource, {}).get(operation)
+    return accepted is None or same_server_access(accepted, declared, files)
+
+
+def _tool_access_changed(*, operation: str, rpc_id: Any = None) -> SurfacePolicyDenial:
+    return SurfacePolicyDenial(
+        reason=TOOL_ACCESS_CHANGED,
+        rpc_id=rpc_id,
+        payload={
+            "ok": False,
+            "error": {
+                "code": TOOL_ACCESS_CHANGED,
+                "message": (f"What {operation} may do isn't what was allowed for this connection. "
+                            "It works again once its new access is allowed."),
+                "where": "connection_hub.delegated_access",
+                "retryable": False,
+            },
+            "ret": {
+                "reason": TOOL_ACCESS_CHANGED,
+                "requested_operation": operation,
+                "recovery": {"action": "review_changed_operation", "retry_same_request": False,
+                             "request_user_consent": True},
+            },
+        },
+    )
+
+
 def authorize_mcp_capabilities(
     *,
     boundary: SurfacePolicyDecision,
@@ -705,13 +832,14 @@ def authorize_mcp_capabilities(
             ),
         )
 
-    available_grants = set(boundary.stored_grants) & set(
-        catalog.resource_claims(
+    available_grants = set(
+        catalog.offered_claims(
             CapabilityRequest(
                 kind=CAPABILITY_RESOURCE_CLAIM,
                 resource=resource,
                 request_resource=request_resource,
-            )
+            ),
+            boundary.stored_grants,
         )
     )
     calls = list(tool_calls)
@@ -722,13 +850,19 @@ def authorize_mcp_capabilities(
 
     roles = set(user_roles or ())
     permissions = set(user_permissions or ())
-    tool_policies = _catalog_tool_policies(
+    tool_policies, by_server = _catalog_tool_policies(
         catalog=catalog,
         resource=resource,
         request_resource=request_resource,
         declared=policy.tool_policies,
     )
     for rpc_id, tool_name in calls:
+        if refusal := project_refusal(catalog, card_composition, request_resource=request_resource, operation=tool_name,
+                                      declared=policy.tool_policies):
+            return _decision_with_state(
+                boundary, allowed=False, available_grants=available_grants,
+                denial=_refused_by_project(refusal, operation=tool_name, rpc_id=rpc_id),
+            )
         removed = _capability_denial(
             kind=CAPABILITY_OUTER_OPERATION,
             outer_operation=tool_name,
@@ -747,7 +881,7 @@ def authorize_mcp_capabilities(
             )
 
         tool_policy = tool_policies.get(tool_name)
-        if tool_policies and tool_policy is None:
+        if (tool_policies or by_server) and tool_policy is None:
             return _decision_with_state(
                 boundary,
                 allowed=False,
@@ -805,7 +939,7 @@ def authorize_mcp_capabilities(
                         rpc_id=rpc_id,
                     ),
                 )
-        if policy.selected_tool_grants and tool_name not in boundary.granted_operations:
+        if (policy.selected_tool_grants or by_server) and tool_name not in boundary.granted_operations:
             return _decision_with_state(
                 boundary,
                 allowed=False,
@@ -850,6 +984,15 @@ def authorize_mcp_capabilities(
                         rpc_id=rpc_id,
                     ),
                 )
+
+        if by_server and not _yes_still_holds(
+            card_composition, resource=resource, operation=tool_name, declared=tool_policy.access_digest,
+            files=tool_policy.shown_files,
+        ):
+            return _decision_with_state(
+                boundary, allowed=False, available_grants=available_grants,
+                denial=_tool_access_changed(operation=tool_name, rpc_id=rpc_id),
+            )
 
     return _decision_with_state(
         boundary, allowed=True, available_grants=available_grants
@@ -896,15 +1039,22 @@ def authorize_rest_capabilities(
             ),
         )
 
-    available_grants = set(boundary.stored_grants) & set(
-        catalog.resource_claims(
+    available_grants = set(
+        catalog.offered_claims(
             CapabilityRequest(
                 kind=CAPABILITY_RESOURCE_CLAIM,
                 resource=resource,
                 request_resource=request_resource,
-            )
+            ),
+            boundary.stored_grants,
         )
     )
+
+    if refusal := project_refusal(catalog, card_composition, request_resource=request_resource, operation=operation_name):
+        return _decision_with_state(
+            boundary, allowed=False, available_grants=available_grants,
+            denial=_refused_by_project(refusal, operation=operation_name),
+        )
 
     def removed_claim(required: Iterable[str]) -> dict[str, Any] | None:
         claims = sorted(

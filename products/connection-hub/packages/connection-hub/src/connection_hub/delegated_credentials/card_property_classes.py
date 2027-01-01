@@ -1,4 +1,4 @@
-"""W502: every known Card property key, classified as authorization or personal.
+"""Every known Card property key, classified as authorization or personal.
 
 A Card's ``properties`` mixes authorization metadata (identity markers,
 snapshot and composition rules, application-operation and agent-capability
@@ -6,7 +6,7 @@ policy) with person-owned settings (a GitHub link, a commit email). Code that
 hands Card content to another application (``card_census_read``) sends only
 ``AUTHORIZATION`` keys: a key in neither set is withheld, so a new setting
 fails closed, and the classification test forces every new key in source
-through this decision (EMain #618).
+through this decision.
 """
 
 from __future__ import annotations

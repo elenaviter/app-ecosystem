@@ -164,7 +164,7 @@ def test_linked_control_card_explains_composed_authority() -> None:
 
     # A person's Control Card is named, never by raw id (2026-09-26): the
     # issuer label goes through controlIssuerLabel.
-    # W424: a My Card's project-held link is named "Control Card"; other
+    # A My Card's project-held link is named "Control Card"; other
     # links keep the issuer label from controlIssuerLabel.
     assert "const label = linkedControlOpenTarget(item, binding)?.targetSubject" in source
     assert ": controlIssuerLabel(binding, issuerViewer);" in source
@@ -172,9 +172,9 @@ def test_linked_control_card_explains_composed_authority() -> None:
     assert "`Card composed with ${label} (${mode})`" in source
     assert "`${label}${/Control Card$/.test(label) ? '' : ' Control Card'} unavailable`" in source
     assert "Operations governed by this link are closed." in source
-    # W424: the linked Card is read through whoever holds it, and opened only
+    # The linked Card is read through whoever holds it, and opened only
     # when it is the Card the binding names.
-    # The decision is accessCardFocus.linkedControlOpenOutcome (#871): it opens only a verified
+    # The decision is accessCardFocus.linkedControlOpenOutcome: it opens only a verified
     # read of that Card and otherwise puts the open Card back.
     assert "dispatch(loadControlCard(target)).unwrap()" in source
     assert "const outcome = linkedControlOpenOutcome(item.access_id, target, answer);" in source

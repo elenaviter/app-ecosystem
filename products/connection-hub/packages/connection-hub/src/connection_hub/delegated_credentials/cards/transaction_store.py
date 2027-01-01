@@ -1,4 +1,4 @@
-"""Generic staged Card participant: stage invisibly, publish only on the recorded decision (W578).
+"""Generic staged Card participant: stage invisibly, publish only on the recorded decision.
 
 A business transaction that spans realms (a membership change in an
 application's SQL and a Card change here) needs each realm to stage its part
@@ -45,13 +45,13 @@ from .store import VERSION_RECORD_KEY, CardStorageError, predecessor_record
 
 TRANSACTION_POINTER_SCHEMA = "connection_hub.card-current-transaction.v1"
 TRANSACTION_RECEIPT_SCHEMA = "connection_hub.card-transaction-receipt.v1"
-# W578 card groups: one aggregate receipt per transaction over its member receipts.
+# One aggregate receipt per transaction over its member receipts.
 GROUP_RECEIPT_SCHEMA = "connection_hub.card-transaction-group.v1"
-# W578 read sets: a transaction that writes no Card, only holds Cards, absences and the catalog.
+# A transaction that writes no Card, only holds Cards, absences and the catalog.
 READ_SET_RECEIPT_SCHEMA = "connection_hub.card-transaction-read-set.v1"
-# W502 lane D: a read set held by reference to a Hub-sealed collection; the receipt holds no reads.
+# A read set held by reference to a Hub-sealed collection; the receipt holds no reads.
 READ_COLLECTION_RECEIPT_SCHEMA = "connection_hub.card-transaction-read-collection.v1"
-# W578: a transaction that changes no Card but applies bounded effects (card_effects.py).
+# A transaction that changes no Card but applies bounded effects (card_effects.py).
 EFFECTS_RECEIPT_SCHEMA = "connection_hub.card-transaction-effects.v1"
 MAX_GROUP_MEMBERS = 8
 DECISIONS = ("committed", "aborted")
@@ -138,7 +138,7 @@ async def apply_effects(store: Any, receipt: Mapping[str, Any], apply: Any) -> N
 
     Effects are the writer's non-Card changes (a grant binding, an invocation
     policy, a credential lifetime): recorded in the prepared receipt, never
-    applied before the decision (W580 F1/F3/F4). ``apply(kind, key, payload,
+    applied before the decision. ``apply(kind, key, payload,
     transaction_id=...)`` must be idempotent by (transaction_id, kind, key):
     a crash after it and before the applied record re-applies it once more.
     Until every effect is applied the Card stays fenced and readers refuse
@@ -175,7 +175,7 @@ async def abort_unstaged(store: Any, transaction_id: str, *, intent_digest: str 
     """FINISH(aborted) of a transaction with no prepared receipt: an idempotent abort tombstone.
 
     The coordinator finishes an ABORT on every intent participant, including
-    one whose prepare reply was lost (W581 F1); a stage that crashed before
+    one whose prepare reply was lost; a stage that crashed before
     its receipt also leaves only an index entry. The tombstone makes any late
     stage of this transaction refuse, and the index entry is released.
     """
@@ -199,7 +199,7 @@ async def abort_unstaged(store: Any, transaction_id: str, *, intent_digest: str 
     else:
         await write_json_atomic(tombstone_path(store, transaction_id), tombstone)
     # A stage that crashed after its catalog fence: the ABORT is the authenticated
-    # terminal decision, so this exact intent's fence is released (CodeApp 19:29).
+    # terminal decision, so this exact intent's fence is released.
     await _release_catalog(store, transaction_id, intent_digest)
     try:
         await unlink_guarded_async(active_path(store, transaction_id))
@@ -277,7 +277,7 @@ async def protected_collections(store: Any) -> set[str] | None:
 
 
 def _reads_valid(reads: Any, subject_hash: Any, access_id: Any) -> bool:
-    """W502 read reservations: unchanged Cards (revision >= 1) or absent ones (0), never the candidate."""
+    """Unchanged Cards (revision >= 1) or absent ones (0), never the candidate."""
     if not isinstance(reads, list) or not reads:
         return False
     seen = set()
@@ -294,7 +294,7 @@ def _reads_valid(reads: Any, subject_hash: Any, access_id: Any) -> bool:
 
 
 def read_fence_path(store: Any, *, subject_hash: str, access_id: str):
-    """A dependency Card's read fence: no write lands on it while its transaction is prepared (W502)."""
+    """A dependency Card's read fence: no write lands on it while its transaction is prepared."""
     return store.current_path(subject_hash=subject_hash, access_id=access_id).with_name("card-read-fence.json")
 
 
@@ -399,7 +399,7 @@ def _validate(raw: Any, transaction_id: str) -> dict[str, Any]:
                 # A group's reads (or collection), catalog and effects ride on its lead member only.
                 or ("group" in raw and raw["group"]["index"] != 0
                     and any(name in raw for name in ("effects", "reads", "catalog", "collection")))
-                # W502 lane D: a write group's dependencies by reference, never with enumerated reads.
+                # A write group's dependencies by reference, never with enumerated reads.
                 or ("collection" in raw and ("reads" in raw or not _collection_ref_valid(raw["collection"])))
                 or ("catalog" in raw and not _HEX64.fullmatch(str(raw["catalog"])))
                 or ("effects" in raw and not _effects_valid(raw["effects"]))
@@ -414,7 +414,7 @@ def _validate(raw: Any, transaction_id: str) -> dict[str, Any]:
         if after.access_id != raw["access_id"] or after.to_dict() != raw["after"]:
             raise ValueError()
         if raw["before"] is None:
-            # W578: an absent original, only for a group member creating a newly minted id.
+            # An absent original, only for a group member creating a newly minted id.
             if "group" not in raw or after.card_revision != 1:
                 raise ValueError()
         else:
@@ -428,7 +428,7 @@ def _validate(raw: Any, transaction_id: str) -> dict[str, Any]:
 
 
 def _validate_group(raw: Any, transaction_id: str) -> dict[str, Any]:
-    """The aggregate receipt: proves the complete member set once ``staged`` (W578 card groups)."""
+    """The aggregate receipt: proves the complete member set once ``staged``."""
     try:
         if (set(raw) != {"schema", "transaction_id", "intent_digest", "participant", "state", "reason", "staged",
                          "members"}
@@ -566,7 +566,7 @@ async def read_receipt(store: Any, transaction_id: str) -> dict[str, Any] | None
 
 
 class TransactionDecisionPort(Protocol):
-    """The coordinator's authoritative decision for one staged transaction (CodeApp, 11:14).
+    """The coordinator's authoritative decision for one staged transaction.
 
     Bound on the store INSTANCE by the hosting composition, never a module
     global. Returns "committed", "aborted" or "undecided" for the exact
@@ -582,7 +582,7 @@ def bind_transaction_decisions(store: Any, port: TransactionDecisionPort | None)
 
 
 def bind_catalog_reservations(store: Any, reservations: Any) -> None:
-    """W502: the catalog's ``CatalogReservations``; a transaction naming a catalog version reserves it."""
+    """The catalog's ``CatalogReservations``; a transaction naming a catalog version reserves it."""
     store._catalog_reservations = reservations
 
 
@@ -708,7 +708,7 @@ async def _retire_pointer(store: Any, receipt: Mapping[str, Any]) -> None:
 
     The decided receipt stays as the audit and idempotency record, but a
     settled Card is then read like any other: one pointer read, no receipt
-    read and no coordinator call (Root and Ops hot-path rule, 11:57).
+    read and no coordinator call.
     """
 
     raw = await store.read_pointer_document(subject_hash=receipt["subject_hash"], access_id=receipt["access_id"])
@@ -724,7 +724,7 @@ async def _retire_pointer(store: Any, receipt: Mapping[str, Any]) -> None:
             raise CardStorageError("card_transaction_retire_failed") from exc
     if receipt["state"] == "committed":
         # A committed AFTER is an ordinary revision now: drop its marker so a
-        # settled read never touches the receipt (Ops N1/N4). An aborted
+        # settled read never touches the receipt. An aborted
         # revision keeps its marker and stays out of history for good.
         marker = revision_marker_path(store, subject_hash=receipt["subject_hash"], access_id=receipt["access_id"],
                                       revision_name=receipt["after"]["revision_name"])
@@ -790,7 +790,7 @@ async def list_in_doubt(store: Any) -> list[dict[str, Any]]:
             in_doubt.append(entry)
         else:
             # A decided receipt whose entry survived (a crash before cleanup)
-            # still needs FINISH re-driven to retire its pointer (Ops N3).
+            # still needs FINISH re-driven to retire its pointer.
             entry = {key: receipt[key] for key in (
                 "transaction_id", "intent_digest", "participant", "subject_hash", "access_id", "state")}
             if receipt["state"] in DECISIONS:
@@ -803,8 +803,7 @@ async def assert_replaceable(store: Any, *, subject_hash: str, access_id: str) -
     """Refuse an ordinary write of a Card with a prepared (undecided) transaction.
 
     The per-Card marker is written right after the prepared receipt, so the
-    fence holds from the first durable step, before the pointer exists
-    (Ops F1, 11:13).
+    fence holds from the first durable step, before the pointer exists.
     """
 
     if await _prepared_marker(store, subject_hash=subject_hash, access_id=access_id) is not None:
@@ -840,7 +839,7 @@ async def revision_is_committed(store: Any, marker: Any, *, subject_hash: str, a
     if not isinstance(marker, Mapping) or set(marker) != {"transaction_id"}:
         raise CardStorageError("card_transaction_revision_binding_invalid")
     if str(marker["transaction_id"]).startswith("stg-"):
-        return False  # W661 scope B: a planned version (version_link.staging_tag) no transaction adopted yet
+        return False  # A planned version (version_link.staging_tag) no transaction adopted yet
     receipt = await read_receipt(store, marker["transaction_id"])
     if receipt is None:
         return False  # a stage that crashed before its receipt: never committed
@@ -908,7 +907,7 @@ async def _write_staged(store: Any, receipt: Mapping[str, Any], candidate: CardA
                                     link=candidate_link, marker=receipt["transaction_id"])
         if frozen.to_dict() != candidate.to_dict():
             raise CardTransactionRefused("card_transaction_replay_changed")
-        # W661 P: through the pointer authority (the row when on), as every other pointer writer.
+        # Through the pointer authority (the row when on), as every other pointer writer.
         await store.write_pointer_document(subject_hash=receipt["subject_hash"], access_id=receipt["access_id"],
                                            document={"schema": TRANSACTION_POINTER_SCHEMA,
                                                      "transaction_id": receipt["transaction_id"],
@@ -941,16 +940,16 @@ async def stage(store: Any, *, transaction_id: str, intent_digest: str, particip
                 collection_reads: Any = (), candidate_link: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Stage ``candidate`` behind a transaction pointer; nothing becomes visible. Caller holds the fence.
 
-    W502 lane D: ``collection`` ({collection_id, root, count}) holds this
+    ``collection`` ({collection_id, root, count}) holds this
     member's dependencies by reference instead of ``reads``; the caller passes
     the resolved ``collection_reads`` (``resolve_collection``), which are fenced
     with this transaction AND collection; the receipt records only the ref.
 
     A replay of a prepared transaction RESUMES its missing steps, but only
     while the Card is still exactly the receipt's BEFORE; otherwise it is
-    refused and the coordinator must abort (Ops F1).
+    refused and the coordinator must abort.
 
-    W578: ``group`` stages one member of a card group under its group's
+    ``group`` stages one member of a card group under its group's
     decision (``{transaction_id, index, lead}``, ``transaction_id`` here being
     the member's derived id). Only a group member may have an absent
     ``original`` (a newly minted id): it stages candidate revision 1 into a
@@ -1014,7 +1013,7 @@ async def stage(store: Any, *, transaction_id: str, intent_digest: str, particip
                 or len(held) != recorded_collection["count"] or not _reads_valid(held, subject_hash, access_id)):
             raise CardTransactionRefused("card_transaction_reads_invalid")
     if existing is not None and existing["state"] in DECISIONS:
-        # A decided transaction is never staged again (Ops N2).
+        # A decided transaction is never staged again.
         raise CardTransactionRefused("card_transaction_aborted" if existing["state"] == "aborted"
                                      else "card_transaction_late_stage")
     if existing is not None:
@@ -1046,13 +1045,13 @@ async def stage(store: Any, *, transaction_id: str, intent_digest: str, particip
         await _write_staged(store, existing, candidate, now, candidate_link)
         return existing
     # A fresh stage passes the FULL shared fence: an unresolved issuer UPDATE
-    # or lifecycle intent awaiting recovery is never overwritten (Ops F2).
+    # or lifecycle intent awaiting recovery is never overwritten.
     from .lifecycle_store import assert_pointer_replaceable
     await assert_pointer_replaceable(store, subject_hash=subject_hash, access_id=access_id)
     current = await store.read_current_authority(subject_hash=subject_hash, access_id=access_id)
     if original is None:
-        # An absent original: no current Card. W661 (operator, 10 Oct: "never nothing is being scanned";
-        # an invitation "IS new card ... UPSERT. overwrite"): no history scan and no "slot used" refusal.
+        # An absent original: no current Card. An invitation makes a
+        # new Card: no history scan and no "slot used" refusal.
         if current is not None:
             raise CardTransactionRefused("card_transaction_base_moved")
         if candidate.card_revision != 1:
@@ -1099,12 +1098,11 @@ async def stage(store: Any, *, transaction_id: str, intent_digest: str, particip
     #    A crash between 1 and 2 leaves the Card unfenced, so an ordinary
     #    write can still land. That stays safe: the moved Card makes a
     #    replay refuse (card_transaction_revision_moved) and a commit refuse
-    #    (card_transaction_not_staged), so the coordinator can only abort
-    #    (Ops 11:20, non-blocking a). The same crash also lets a lifecycle
+    #    (card_transaction_not_staged), so the coordinator can only abort.
+    # The same crash also lets a lifecycle
     #    intent prepare before a replay: a replay then passes only while the
     #    pointer is still BEFORE, and the lifecycle can only stay blocked
-    #    until this transaction is decided and then abort its own pointer
-    #    (Ops 11:36, non-blocking N2).
+    #    until this transaction is decided and then abort its own pointer.
     # 0. The in-flight index entry first, so recovery can always find it. A
     #    group member has none: recovery finds it through its group's entry,
     #    and a coordinator is only ever asked about the group's id.
@@ -1130,11 +1128,11 @@ async def decide(store: Any, *, transaction_id: str, intent_digest: str, decisio
     """Materialize the coordinator's recorded decision, exactly once.
 
     COMMITTED requires this transaction's pointer to be in place, so a
-    commit never reports AFTER published when it is not (Ops F1). The receipt
+    commit never reports AFTER published when it is not. The receipt
     carries no expiry of its own: a presumed abort after the original expiry
     is the coordinator's decision, materialized here like any other.
     Production callers go through DelegatedCardService.decide_transaction,
-    which also keeps the serving projection consistent (Ops F3).
+    which also keeps the serving projection consistent.
     """
 
     if decision not in DECISIONS:
@@ -1158,12 +1156,12 @@ async def decide(store: Any, *, transaction_id: str, intent_digest: str, decisio
     if decision == "committed" and not await _is_staged(store, receipt):
         raise CardTransactionRefused("card_transaction_not_staged")
     if decision == "committed" and isinstance(receipt.get("group"), Mapping):
-        # EMain F1, the store's own line: a member commits only as part of a group staged as a whole.
+        # A member commits only as part of a group staged as a whole.
         aggregate = await read_receipt(store, receipt["group"]["transaction_id"])
         if not is_group_receipt(aggregate) or not aggregate["staged"]:
             raise CardTransactionRefused("card_transaction_not_staged")
     # Local decide only MATERIALIZES the coordinator's recorded decision; it is
-    # never a second, independent business decision (CodeApp, 11:14).
+    # never a second, independent business decision.
     port = getattr(store, "_card_transaction_decisions", None)
     if port is None:
         raise CardTransactionRefused("card_transaction_decision_unverified")
@@ -1185,7 +1183,7 @@ async def decide(store: Any, *, transaction_id: str, intent_digest: str, decisio
     return decided
 
 
-# ── W578 card groups: several Cards under ONE transaction decision ──────────
+# ── Several Cards under ONE transaction decision ──────────
 #
 # A group's aggregate receipt lives at the group's own receipt path and is
 # written BEFORE any member, with ``staged`` false; each member is then staged
@@ -1321,7 +1319,7 @@ async def _clear_group(store: Any, receipt: Mapping[str, Any]) -> None:
             pass  # a stale entry lists a decided group, which recovery re-finishes idempotently
 
 
-# ── W578 read sets: hold Cards, absences and the catalog under one decision, write nothing ──
+# ── Hold Cards, absences and the catalog under one decision, write nothing ──
 
 
 async def prepare_read_set(store: Any, *, transaction_id: str, intent_digest: str, participant: str,
@@ -1475,7 +1473,7 @@ async def _release_read_set(store: Any, receipt: Mapping[str, Any]) -> None:
 
 async def prepare_effects(store: Any, *, transaction_id: str, intent_digest: str, participant: str,
                           subject_hash: str, effects: Any) -> dict[str, Any]:
-    """W578: the receipt of an effects-only transaction; idempotent replay; writes no Card.
+    """The receipt of an effects-only transaction; idempotent replay; writes no Card.
 
     The caller holds the section of every account the effects delete and has
     checked this transaction holds each account's fence. The receipt is the
@@ -1573,14 +1571,14 @@ __all__ = ["card_version_compensation_plan", "card_version_outcome", "compensati
 
 
 # ---------------------------------------------------------------------------------------------------
-# W661 contract v6: STAGE / PUBLISH / ROLLBACK of Card versions, PB to Hub (the reduced core).
+# STAGE / PUBLISH / ROLLBACK of Card versions, the project host to Hub (the reduced core).
 #
-# Operator, 10 Oct: "each card has it data ONCE. others LINK"; "no any memeory. we are distributed
+# The rule: "each card has it data ONCE. others LINK"; "no any memeory. we are distributed
 # system"; "never nothing is being scanned"; "that error must call callbacl also which will rollback the
 # garbage"; D2: "not yet final version does not work until theres final arrives. before that olf
 # version works and is active."
 #
-# Contract v6.2 (EMain, 16:3xZ): ROLLBACK deletes the not-yet-final versions AND the txn marker, so nothing
+# Contract v6.2: ROLLBACK deletes the not-yet-final versions AND the txn marker, so nothing
 # of a failed save remains; an absent marker is answered unknown_txn and nothing is written.
 #
 # Every function below runs while the caller (DelegatedCardService) holds the mutation lock of EVERY
@@ -1593,8 +1591,8 @@ __all__ = ["card_version_compensation_plan", "card_version_outcome", "compensati
 
 CARD_VERSION_MARKER_SCHEMA = "connection_hub.card-version-txn.v1"
 CARD_VERSION_STATES = ("staging", "staged", "published", "rolled_back")
-# EMain 16:35Z: v6.2 leaves NO marker after ROLLBACK; this one-line switch keeps a terminal `rolled_back`
-# marker instead, until Infra's K4 probe decides whether a late call can exist.
+# V6.2 leaves NO marker after ROLLBACK; this one-line switch keeps a terminal `rolled_back`
+# marker instead, until it is decided whether a late call can exist.
 KEEP_ROLLBACK_MARKER = False
 _TXN = re.compile(r"[a-z0-9][a-z0-9-]{30,126}[a-z0-9]")
 
@@ -1645,13 +1643,13 @@ async def card_version_revision_committed(store: Any, marker: Any, *, subject_ha
         raise CardStorageError("card_version_revision_binding_invalid")
     txn = await read_card_version_marker(store, marker["txn"])
     if txn is None:
-        # D2 (EMain 17:1xZ): PUBLISH deletes the marker once done, and ROLLBACK deletes a txn's files BEFORE its
+        # D2: PUBLISH deletes the marker once done, and ROLLBACK deletes a txn's files BEFORE its
         # marker, so a version file whose txn marker is gone is published history.
         return True
     if not card_version_effects_complete(txn):
-        return False  # W756: a moved pointer alone never exposes partially applied policy effects.
+        return False  # A moved pointer alone never exposes partially applied policy effects.
     if txn["state"] == "staged":
-        # Infra 17:2xZ red 3: current.json naming this version is the truth (D3): a PUBLISH stopped between its
+        # current.json naming this version is the truth (D3): a PUBLISH stopped between its
         # pointer write and its marker write has published it, so readers must not see a missing revision.
         current = await store.read_current(subject_hash=subject_hash, access_id=access_id)
         return current is not None and current.revision_name == revision_name and any(
@@ -1742,7 +1740,7 @@ def _may_write_markers(store: Any) -> bool:
 
 
 async def finalize_current_version(store: Any, *, subject_hash: str, access_id: str, own_txn: str = "") -> str:
-    """D3 (EMain, Infra's K2 cut): before building on a Card, finalize the txn its current.json names.
+    """Before building on a Card, finalize the txn its current.json names.
 
     current.json naming a version means that txn IS published, even if its PUBLISH stopped before the
     `published` marker. Every writer (STAGE, PUBLISH, any pointer writer) records that here, so that txn's
@@ -1769,15 +1767,15 @@ async def finalize_current_version(store: Any, *, subject_hash: str, access_id: 
         if _may_write_markers(store):
             await _mark_published(store, marker)
         # Otherwise a lock-free precondition read (service.current_revision): the check above is the same, and
-        # the writer's own commit, under the Card lock, runs this again and marks it (W661 option P: a row is
+        # the writer's own commit, under the Card lock, runs this again and marks it (a row is
         # never written outside a Card operation).
     if any(str(index) not in marker["effect_outcomes"] for index in range(len(marker["effects"]))):
-        # Infra 17:37Z, EMain 17:43Z: never run another txn's effects, always refuse before admitting the next
+        # Never run another txn's effects, always refuse before admitting the next
         # base. Only that txn's own PUBLISH retry or ROLLBACK runs them (a later operation finishing earlier work
-        # is open with the operator, W693 Q4).
+        # is still open).
         raise CardStorageError("card_version_effects_pending")
-    # The marker stays `published`: only the txn's own PUBLISH retry or ROLLBACK (which PB's error path always
-    # sends) deletes it, so that ROLLBACK answers already_published even without its links (Infra red 2).
+    # The marker stays `published`: only the txn's own PUBLISH retry or ROLLBACK (which the project host's error path always
+    # sends) deletes it, so that ROLLBACK answers already_published even without its links.
     return txn
 
 
@@ -1812,7 +1810,7 @@ def _answer(marker: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def _card_version_binding(binding: Any) -> dict[str, str] | None:
-    """The authenticated scope and caller that staged a txn (Infra W691 finding 2); None for internal callers."""
+    """The authenticated scope and caller that staged a txn; None for internal callers."""
     if binding is None:
         return None
     if (not isinstance(binding, Mapping) or set(binding) != {"scope", "caller"}
@@ -1864,16 +1862,16 @@ async def card_version_stage(store: Any, *, txn: str, request_digest: str, catal
     """STAGE: write each member's next version (not yet final) and the txn marker `staged`.
 
     ``members`` are ``(subject_hash, access_id, base_version, candidate)``: ``base_version`` is the
-    version PB authorized against, ``None`` for an invitation upsert ("UPSERT. overwrite"), which takes
+    version the project host authorized against, ``None`` for an invitation upsert ("UPSERT. overwrite"), which takes
     whatever exists on the stable id. ``candidate`` is the new Card value (piece 2 builds it). ``now`` is
     the request's time: the revision name derives from it, so a retry after a crash between the version
-    write and the marker write rewrites the SAME file instead of leaving a stray second version (EMain,
-    16:35Z: "the old resume path that writes again goes"). Order (Infra K4, 16:45Z): base checks, the
+    write and the marker write rewrites the SAME file instead of leaving a stray second version.
+    Order: base checks, the
     marker `staging` naming every file, ``prepare()`` (piece 2's effect preparation), the files, the marker
     `staged`. A refusal of ``prepare()`` writes no Card file; ROLLBACK clears the `staging` marker.
-    ``catalog`` is PB's catalog link and ``actor`` = {subject, kind}: who and when, links only.
+    ``catalog`` is the project host's catalog link and ``actor`` = {subject, kind}: who and when, links only.
     ``reads`` are ``(subject_hash, access_id, version)``: Cards this save reads but never writes (My Reset's
-    Control C, EMain 18:10Z). They are locked with the members, must still be at ``version`` (card_changed),
+    Control C). They are locked with the members, must still be at ``version`` (card_changed),
     and are re-checked by PUBLISH; the marker records their links only.
     """
     card_version_txn_id(txn)
@@ -1917,7 +1915,7 @@ async def card_version_stage(store: Any, *, txn: str, request_digest: str, catal
         if set(by_card) != {(m["subject_hash"], m["access_id"]) for m in existing["members"]}:
             raise CardTransactionRefused("stage_txn_conflict")
         if prepare is not None:
-            # Infra 17:2xZ red 1: a `staging` marker is no evidence that preparation succeeded; the retry
+            # a `staging` marker is no evidence that preparation succeeded; the retry
             # completes it (piece 2's preparation is idempotent per txn) before any file or `staged`.
             await cancellation_safe_await(prepare())
         await _write_staged_versions(store, existing, by_card, now)
@@ -1926,7 +1924,7 @@ async def card_version_stage(store: Any, *, txn: str, request_digest: str, catal
         return _answer(existing)
     await _check_reads(store, read_links)
     if active_catalog is not None:
-        # D1 (EMain): the ACTIVE catalog, read directly under the Card locks, must be PB's catalog.
+        # D1: the ACTIVE catalog, read directly under the Card locks, must be the project host's catalog.
         active = await active_catalog()
         if not isinstance(catalog, Mapping) or active is None or dict(active) != {
                 "version": catalog.get("version"), "content_hash": catalog.get("content_hash")}:
@@ -1954,7 +1952,7 @@ async def card_version_stage(store: Any, *, txn: str, request_digest: str, catal
                 raise CardTransactionRefused("card_changed")
             expected = base_version + 1
         if candidate.card_revision != expected:
-            # An upsert built on a revision that has since moved: the Card changed (Spark App, 17:1xZ).
+            # An upsert built on a revision that has since moved: the Card changed.
             raise CardTransactionRefused("card_changed" if base_version is None else "card_version_candidate_invalid")
         content_hash = candidate.content_hash()
         pointer = CardCurrentPointer.for_revision(candidate, content_hash=content_hash, updated_at=now,
@@ -1962,7 +1960,7 @@ async def card_version_stage(store: Any, *, txn: str, request_digest: str, catal
                                                                                    content_hash=content_hash, updated_at=now,
                                                                                    txn=txn))
         checked.append(_member_link(subject_hash, access_id, base_version, pointer, current))
-    # Infra K4 (16:45Z): the marker FIRST, as `staging`, naming every file this STAGE may write, so a
+    # The marker FIRST, as `staging`, naming every file this STAGE may write, so a
     # cancellation or failure at ANY later point leaves files that ROLLBACK can locate ("that error must call
     # callbacl also which will rollback the garbage").
     marker = {"schema": CARD_VERSION_MARKER_SCHEMA, "txn": txn, "state": "staging", "request_digest": request_digest,
@@ -1978,7 +1976,7 @@ async def card_version_stage(store: Any, *, txn: str, request_digest: str, catal
     await _write_card_version_marker(store, marker)
     await _reserve_card_version_bases(store, marker)
     if prepare is not None:
-        # A refusal here leaves only the `staging` marker: PB's error path calls ROLLBACK (contract K2), which
+        # A refusal here leaves only the `staging` marker: the project host's error path calls ROLLBACK (contract K2), which
         # releases every effect (also a partly prepared one) and removes the marker. No Card file is written.
         await cancellation_safe_await(prepare())  # a started preparation finishes before the locks go (K4)
     await _write_staged_versions(store, marker, {(m[0], m[1]): m[3] for m in members}, now)
@@ -2048,7 +2046,7 @@ async def _release_and_forget(store: Any, marker: Mapping[str, Any], *, release:
 async def _run_effects(store: Any, marker: dict[str, Any], run_effect: Any) -> None:
     """Each recorded effect once, in order; its named outcome recorded in the marker before the next.
 
-    ``run_effect(effect, marker)`` is piece 2's executor (idempotent by (txn, kind, key), W580); it returns
+    ``run_effect(effect, marker)`` is piece 2's executor (idempotent by (txn, kind, key)); it returns
     the effect's named outcome. A raise leaves the marker `published` with that effect unrecorded.
     """
     for index, effect in enumerate(marker["effects"]):
@@ -2088,7 +2086,7 @@ async def card_version_publish(store: Any, *, txn: str, run_effect: Any = None,
                 continue  # this txn's own earlier write (a PUBLISH that stopped before its marker)
             if observed != m["observed_revision_name"]:
                 raise CardTransactionRefused("card_changed")  # the lost-update fence
-            # Re-drive a pre-W756 marker (or an interrupted first claim) only
+            # Re-drive an older marker (or an interrupted first claim) only
             # while its exact observed base still stands. Current locks and P
             # row fencing govern the same slot as the new STAGE path.
             await claim_base(store, subject_hash=m["subject_hash"], access_id=m["access_id"], txn=txn,
@@ -2158,7 +2156,7 @@ def _link_cards(links: Any) -> list[dict[str, Any]]:
 
 async def card_version_outcome(store: Any, *, txn: str, binding: Any = None, links: Any = (), at: Any = None
                                ) -> dict[str, Any]:
-    """v6.3 item 5, READ-ONLY: what became of ``txn``, by the exact request PB persisted (links + at).
+    """v6.3 item 5, READ-ONLY: what became of ``txn``, by the exact request the project host persisted (links + at).
 
     state: published | staged | staging | unknown_txn; per member, whether current.json names exactly this
     txn's version. A rolled-back txn leaves no marker (KEEP_ROLLBACK_MARKER is off), so it answers unknown_txn.
@@ -2174,7 +2172,7 @@ async def card_version_outcome(store: Any, *, txn: str, binding: Any = None, lin
             # its established no-transaction receipt and never exposes deleted version links.
             return {"state": "unknown_txn", "members": []}
         if state == "published" and not card_version_effects_complete(marker):
-            # W756: PB must never infer Saved from moved pointers alone.
+            # the project host must never infer Saved from moved pointers alone.
             # The existing signed refusal needs no new wire field or SDK schema.
             raise CardTransactionRefused("effects_pending")
         if state == "published":
@@ -2241,9 +2239,12 @@ async def card_version_compensation_plan(store: Any, *, txn: str, binding: Any =
             raise CardTransactionRefused("card_version_link_mismatch")
         if record.get("binding") != _card_version_binding(binding):
             raise CardTransactionRefused("txn_scope_mismatch")
-        published = await store.read_revision(subject_hash=c["subject_hash"], access_id=c["access_id"],
-                                              revision_name=current.revision_name)
-        if published is None or published.content_hash() != c["checksum"]:
+        revision = await store.read_revision_as_written(subject_hash=c["subject_hash"], access_id=c["access_id"],
+                                                         revision_name=current.revision_name)
+        if revision is None:
+            raise CardTransactionRefused("card_version_link_mismatch")
+        published, written_checksum = revision
+        if written_checksum != c["checksum"]:
             raise CardTransactionRefused("card_version_link_mismatch")
         base_name = record.get("base")
         base = await store.read_revision(subject_hash=c["subject_hash"], access_id=c["access_id"],
@@ -2278,7 +2279,7 @@ async def _published_by_links(store: Any, *, txn: str, links: Any, at: Any, bind
             continue
         if record.get("binding") != _card_version_binding(binding):
             raise CardTransactionRefused("txn_scope_mismatch")
-        # Infra 17:52Z: the name carries only checksum[:12]; the link is exact only if the Card in that same file
+        # The name carries only checksum[:12]; the link is exact only if the Card in that same file
         # has the full checksum and version. A different link is never confirmed: fail closed.
         card = {key: value for key, value in payload.items() if key != VERSION_RECORD_KEY}
         if card_authority_payload_hash(card) != checksum or card.get("card_revision") != version:

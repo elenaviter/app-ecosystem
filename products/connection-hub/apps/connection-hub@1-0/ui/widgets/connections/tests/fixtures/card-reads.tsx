@@ -1,4 +1,4 @@
-// W587 release gate: the real DelegatedAccessPanel and store, with the Hub
+// The real DelegatedAccessPanel and store, with the Hub
 // answered by a counting host bridge. The test reads window.__cardReads to see
 // how many times each Card-read operation ran per step.
 import { createRoot } from 'react-dom/client'

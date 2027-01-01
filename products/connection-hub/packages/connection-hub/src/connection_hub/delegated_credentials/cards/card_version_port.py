@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W661 piece 1: the Card version store as piece 2's ``CardVersionStore`` port sees it.
+"""The Card version store as piece 2's ``CardVersionStore`` port sees it.
 
 Piece 2 (``participant_card_version.CardVersionOperation``) binds this as ``persistence.card_versions``.
 Every call goes through ``DelegatedCardService``, which holds every member Card's mutation lock (sorted
@@ -11,7 +11,7 @@ checksum}``, where ``version`` is the Card's ``card_revision`` and ``checksum`` 
 ``refused`` is piece 2's refusal class: a store refusal is raised as ``refused(code)`` with the contract
 code, so neither package imports the other's module. ``scope`` and ``caller`` (the authenticated request
 scope and service id) are recorded at STAGE and required on every replay, PUBLISH and ROLLBACK
-(``txn_scope_mismatch``; Infra's W691 finding 2).
+(``txn_scope_mismatch``).
 """
 
 from __future__ import annotations
@@ -33,14 +33,14 @@ _CONTRACT_CODES = {
     "card_version_txn_invalid": "edit_invalid",
     "card_mutation_lock_timeout": "storage_unavailable",
     "card_version_members_moved": "storage_unavailable",
-    # A ROLLBACK link that does not match the exact version its file holds: outcome unknown, PB keeps its rows.
+    # A ROLLBACK link that does not match the exact version its file holds: outcome unknown, the project host keeps its rows.
     "card_version_link_mismatch": "storage_unavailable",
 }
 
 
 # Store-state refusals raised as CardStorageError (shared with the Hub-local writers) and their contract code.
 _STORE_REFUSALS = {
-    "card_version_base_reserved": "card_changed",  # W756: refused before PB can decide a competing Save
+    "card_version_base_reserved": "card_changed",  # Refused before the project host can decide a competing Save
     "card_version_effects_pending": "effects_pending",  # a predecessor's effects are not recorded yet (D3)
     "card_version_unresolved": "storage_unavailable",  # a partly published group (phase 2): fail closed
 }
@@ -68,7 +68,7 @@ class ServiceCardVersionStore:
         except CardConflict as exc:
             raise self._refused(_CONTRACT_CODES.get(exc.reason, "storage_unavailable")) from exc
         except CardStorageError as exc:
-            # Spark App M1: the D3 refusals of finalize_current_version reach PB with their contract code.
+            # Spark App M1: the D3 refusals of finalize_current_version reach the project host with their contract code.
             if exc.reason in _STORE_REFUSALS:
                 raise self._refused(_STORE_REFUSALS[exc.reason]) from exc
             raise
@@ -78,7 +78,7 @@ class ServiceCardVersionStore:
                     effects: Sequence[Mapping[str, Any]], prepare: Any, at: datetime, scope: str,
                     caller: str, reads: Sequence[Mapping[str, Any]] = ()) -> Mapping[str, Any]:
         """``at`` is the request's own time (a request field), never this host's clock: a retry then names
-        the same version file (EMain 16:41Z: "STAGE takes 'at' from the request")."""
+        the same version file."""
         try:
             rows = [(m["subject_hash"], m["access_id"], m["base_version"], CardAuthority.from_mapping(m["value"]))
                     for m in members]

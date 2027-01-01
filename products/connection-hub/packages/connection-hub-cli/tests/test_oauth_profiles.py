@@ -608,7 +608,7 @@ async def test_device_reconnect_reuses_client_and_preserves_profile_card(
 async def test_existing_browser_client_refused_for_device_recovers_with_the_same_device_login(
     tmp_path,
 ) -> None:
-    """W414: a browser-only client refused for device login names the server
+    """A browser-only client refused for device login names the server
     release that migrates it; once deployed, the same device login keeps the
     same client and Card. No callback, port or tunnel is part of the path."""
 
@@ -679,7 +679,7 @@ async def test_existing_browser_client_refused_for_device_recovers_with_the_same
 async def test_device_login_without_card_continuity_is_refused_and_keeps_the_profile(
     tmp_path,
 ) -> None:
-    """W414: the server re-authorizes an existing Card by device login only
+    """The server re-authorizes an existing Card by device login only
     with the Card's last refresh token as proof. Its refusal is named, and the
     profile and stored credential stay as they were."""
 
@@ -947,7 +947,7 @@ async def test_refresh_access_token_refused_by_the_server_keeps_the_stored_token
         "The OAuth server rejected refresh.",
     )
     refused.status = 400
-    # The token endpoint's own refusal carries its OAuth error code (W408).
+    # The token endpoint's own refusal carries its OAuth error code.
     refused.details = {"status": 400, "oauth_error": "invalid_grant"}
     oauth.refresh_error = refused
     service, profiles, credentials = _service(tmp_path, oauth=oauth)
@@ -983,7 +983,7 @@ async def test_refresh_failure_preserves_profile_and_complete_token(tmp_path) ->
     assert raised.value.code == "oauth_token_request_failed"
     assert profiles.require(profile.name).access_id == "access-agent"
     stored = credentials.values[profile.credential_ref]
-    # W408: a failure with no server answer may hide a committed rotation, so
+    # A failure with no server answer may hide a committed rotation, so
     # the credential is kept whole together with the attempt id of this refresh.
     assert dataclasses.replace(stored, refresh_attempt="") == original
     assert stored.refresh_attempt
@@ -1262,7 +1262,7 @@ async def test_a_second_caller_of_the_hung_profile_waits_and_refreshes_once(tmp_
 
 @pytest.mark.asyncio
 async def test_a_reconnect_that_completes_during_a_refresh_is_not_overwritten_by_it(tmp_path) -> None:
-    # claude-main's review of #33: the reconnect commit writes under the same
+    # The reconnect commit writes under the same
     # credential_ref and access_id, so the commit must compare the stored
     # token with the one that was refreshed, not only the profile identity.
     oauth = _HangingOAuth(hang_for="refresh-secret")
@@ -1293,10 +1293,10 @@ async def test_a_reconnect_that_completes_during_a_refresh_is_not_overwritten_by
 
 @pytest.mark.asyncio
 async def test_a_caller_cancelled_during_a_refresh_still_commits_the_rotation(tmp_path) -> None:
-    """2026-10-01 17:25:31Z: the token endpoint answered a relay channel's
+    """Seen live: the token endpoint answered a relay channel's
     refresh with a rotated chain and the channel was torn down 66 ms later.
     The replacement never reached the store, the spent refresh token was
-    presented at 19:05:40, and the server revoked the chain as reuse (W456)."""
+    presented at 19:05:40, and the server revoked the chain as reuse."""
 
     oauth = _HangingOAuth(hang_for="refresh-secret")
     service, profiles, credentials = _service(tmp_path, oauth=oauth)
@@ -1449,7 +1449,7 @@ async def test_a_stopping_process_drains_a_refresh_in_flight(tmp_path) -> None:
 
 @pytest.mark.asyncio
 async def test_cancelling_authorize_while_the_credential_is_written_leaves_it_with_its_profile(tmp_path) -> None:
-    """W461 review: the credential and its profile are one commit, a cancellation never splits them."""
+    """The credential and its profile are one commit, a cancellation never splits them."""
 
     import threading
 

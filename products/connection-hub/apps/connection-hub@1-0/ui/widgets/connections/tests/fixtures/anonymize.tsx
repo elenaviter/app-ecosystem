@@ -1,4 +1,4 @@
-// W1347 fixture: a panel shaped like the operator's screenshots (people, GitHub access, repositories, a typed field),
+// A panel shaped like the operator's screenshots (people, GitHub access, repositories, a typed field),
 // rendered by React, with window hooks to re-render, toggle Anonymize and feed values the way the app meets them.
 import React, { useState } from 'react'
 import { createRoot } from 'react-dom/client'

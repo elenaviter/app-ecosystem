@@ -35,7 +35,7 @@ def _required(value: Any, reason: str) -> str:
 
 
 def normalized_email(value: Any) -> str:
-    """The Problem Board invitation email identity, without preserving casing."""
+    """The project host invitation email identity, without preserving casing."""
 
     return _required(value, "project_invitation_binding_email_missing").lower()
 
@@ -93,7 +93,7 @@ class ProjectInvitationBindingEvidence:
     control_id: str
     person_subject: str
     email: str
-    # W502: the project's Control Card P the redeemed person's C binds under,
+    # The project's Control Card P the redeemed person's C binds under,
     # from the host's own record; None when the project has none yet.
     project_control: ProjectControlLocator | None = None
 

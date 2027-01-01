@@ -1,9 +1,9 @@
-"""W502: a transaction's reservation of the ACTIVE catalog version, and the publisher's check of it.
+"""A transaction's reservation of the ACTIVE catalog version, and the publisher's check of it.
 
 A Card transaction whose business check evaluated the active catalog (for
-example Problem Board's last-usable-administrator check) reserves exactly
+example the project host's last-usable-administrator check) reserves exactly
 that version until it is decided, so no publication can land between its
-prepare and its commit (EMain/CodeApp 19:18). Both publication routes, the
+prepare and its commit. Both publication routes, the
 Hub's deploy and KDCube's proc deployment, publish through
 ``ensure_delegated_catalog``, which calls ``assert_publishable`` here; the
 reservations live under the catalog store root, so neither route needs the
@@ -44,7 +44,7 @@ PUBLICATION_MARKER = "publication-pending.json"
 # the catalog publication is fresh: run_once_for_shared_bundle_storage holds
 # <root>/.kdcube.once/<operation>.lock and heartbeats it every <= 10 s for as
 # long as the action runs, so a live publisher has NO maximum hold and a
-# marker's age proves nothing (EMain #611). Same rule as its _remove_stale_lock:
+# marker's age proves nothing. Same rule as its _remove_stale_lock:
 # the heartbeat's mtime (else the lock's) within the lock TTL.
 PUBLISHER_OPERATION = "delegated-catalog-publish"  # publisher.CATALOG_OPERATION
 RUNNER_LOCK_TTL_SECONDS = 900.0  # run_once_for_shared_bundle_storage's lock_ttl_seconds default
@@ -63,7 +63,7 @@ def catalog_version_digest(version: str, content_hash: str) -> str:
     """The digest a ``catalog-active:<digest>`` dependency key names.
 
     sha256 of the kernel canonical JSON of ``{"content_hash", "version"}``: the
-    version AND its immutable content (CodeApp 19:29), so a same-named version
+    version AND its immutable content, so a same-named version
     with other content can never satisfy a reservation.
     """
     return sha256_hex(canonical_json_bytes({"content_hash": str(content_hash), "version": str(version)}))
@@ -109,7 +109,7 @@ class CatalogReservations:
             raise CatalogReservationRefused("catalog_version_moved")
 
     async def release(self, transaction_id: str, *, intent_digest: str) -> None:
-        """Release only the fence of exactly this transaction and intent (CodeApp 19:29).
+        """Release only the fence of exactly this transaction and intent.
 
         Callers release on an authenticated terminal decision only: a decided
         receipt or an ABORT tombstone. A fence with no receipt is UNKNOWN and
@@ -148,7 +148,7 @@ class CatalogReservations:
         """After its fence check, the publisher confirms its own marker; True when it had to rewrite it.
 
         A cron that judged a dead publisher's lock stale just before this one
-        took the lock may have deleted this marker (EMain #611). Rewriting it
+        took the lock may have deleted this marker. Rewriting it
         and checking the fences again restores the ordering: a reservation
         that slipped into the gap wrote its fence first, so the second check sees it.
         """

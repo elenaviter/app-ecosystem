@@ -1,6 +1,6 @@
 """The Card save is traced on the Hub side: one trace id per save, every hop, fixed codes only.
 
-Operator, 10 Oct 2026 ~11:40 Berlin: "logs. we must have logs that trace request end to end".
+The rule: "logs. we must have logs that trace request end to end".
 """
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import pytest
 from connection_hub import card_save_trace
 from connection_hub.delegated_credentials.managed_card_edit_forward import ManagedCardEditError
 from connection_hub.delegated_credentials.project_authorization import ProjectAuthorizationError
-from test_w578_peer_plan_authorization import _Board, _decisions, _port, _request
-from test_w638_managed_card_edit_forward import Host, forward, service
+from test_peer_plan_authorization import _Board, _decisions, _port, _request
+from test_managed_card_edit_forward import Host, forward, service
 
 
 def _id(value):

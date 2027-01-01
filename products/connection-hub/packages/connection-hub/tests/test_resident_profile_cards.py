@@ -40,6 +40,7 @@ from connection_hub.delegated_credentials.cards.model import (
     CardCredentialHandles,
     ControlCardBinding,
     NamedServiceSelection,
+    authority_is_credentialless,
     authority_is_usable,
 )
 from connection_hub.delegated_credentials.cards.service import CardConflict, replace_state
@@ -284,11 +285,12 @@ class _Persistence:
             return None
         return entry
 
-    async def list_current(self, *, subject_hash):
+    async def list_current(self, *, subject_hash, credentialless=True):
         return [
             authority
             for authority, _ in self.cards.values()
             if self._owned(authority, subject_hash) and authority.state == CARD_STATE_ACTIVE
+            and (credentialless or not authority_is_credentialless(authority))
         ]
 
     def seed(self, authority: CardAuthority, *, access_token: str = "") -> None:
@@ -716,6 +718,45 @@ async def test_exact_access_id_card_reader_is_owner_scoped_and_typed(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_service_without_policies_reads_the_card_and_no_policy_file(tmp_path, monkeypatch):
+    from connection_hub.invocation_policy import store as policy_store
+
+    h = _Harness(tmp_path)
+    created = await h.service.create_access(
+        USER,
+        label="lg-react",
+        resource_grants={TASKS: ["tasks:use"]},
+        resource_operations={TASKS: ["search"]},
+        client_id=CLIENT,
+    )
+    access_id = created["access"]["access_id"]
+    await h.policies.set_policy(
+        owner_subject=GRANTOR,
+        authority=InvocationAuthority(access_id=access_id, resource=TASKS, surface=SURFACE_OUTER, operation="search"),
+        mode=POLICY_ONCE,
+    )
+    opened = []
+    read = policy_store.read_json_or_none
+
+    async def counted(path):
+        opened.append(path)
+        return await read(path)
+
+    monkeypatch.setattr(policy_store, "read_json_or_none", counted)
+
+    await h.service.card_for_access_id(grantor_subject=GRANTOR, access_id=access_id)
+    assert len(opened) == 1
+    opened.clear()
+
+    h.service._invocation_policies = None  # as a host builds it without a policy service
+    card = await h.service.card_for_access_id(grantor_subject=GRANTOR, access_id=access_id)
+    assert card is not None and (card.access_id, card.client_id) == (access_id, CLIENT)
+    assert opened == []
+    assert (await h.service.revoke_access(USER, access_id=access_id))["ok"]
+    assert await h.service.card_for_access_id(grantor_subject=GRANTOR, access_id=access_id) is None
+
+
+@pytest.mark.asyncio
 async def test_resident_profile_exact_token_lookup_returns_card_observation(tmp_path):
     h = _Harness(tmp_path)
     created = await h.service.create_access(
@@ -993,7 +1034,7 @@ async def test_save_keeps_a_changed_selected_descriptor_for_review_until_accepte
     assert drift["status"] == "changed"
     assert drift["resources"][TASKS]["changed_operations"] == ["delete"]
     # A catalog row: the change stays in effect and waits for review (the call
-    # never checks the accepted digest; operator, 2026-09-27).
+    # never checks the accepted digest).
     assert drift["changed"]["outer_operations"][0]["effect"] == "in_effect_review"
     assert drift["resources"][TASKS]["changed_effect"] == "in_effect_review"
 
@@ -1280,7 +1321,7 @@ async def test_oauth_profile_marker_resolves_to_real_card_authority(tmp_path):
 
 @pytest.mark.asyncio
 async def test_oauth_worker_profile_saves_an_operation_the_person_added(tmp_path):
-    """W272, operator ruling 2026-09-24: the profile is what the consent page
+    """The profile is what the consent page
     pre-ticks. The person may tick more, and the Card holds what they chose."""
     h = _Harness(tmp_path, connections=_connections_with_authorization_profiles())
 
@@ -1376,7 +1417,7 @@ async def test_oauth_profile_does_not_reapply_to_an_existing_card(tmp_path):
     }
 
 
-# -- W377: a Control Card started from a descriptor profile ---------------------
+# -- A Control Card started from a descriptor profile ---------------------
 
 
 @pytest.mark.asyncio
@@ -1431,7 +1472,7 @@ async def test_a_control_card_refuses_an_undeclared_profile_and_two_starts(tmp_p
 
 @pytest.mark.asyncio
 async def test_a_card_an_older_hub_made_empty_is_started_once_when_the_profile_is_asked_again(tmp_path):
-    """W377 review: an older Connection Hub ignored initial_profile and made the Card empty."""
+    """An older Connection Hub ignored initial_profile and made the Card empty."""
 
     h = _Harness(tmp_path, connections=_connections_with_authorization_profiles())
     empty = await h.service.control_card_create(
@@ -1460,3 +1501,30 @@ async def test_a_card_an_older_hub_made_empty_is_started_once_when_the_profile_i
     )
     assert again["created"] is False and "started" not in again, "started once"
     assert (await h.card(started["authority"]["access_id"])).card_revision == stored.card_revision
+
+
+@pytest.mark.asyncio
+async def test_what_a_card_was_made_for_can_be_read_after_its_access_ran_out_and_not_after_its_end(tmp_path):
+    h = _Harness(tmp_path)
+    made = await h.service.create_access(
+        USER, label="x", client_id=CLIENT, resource_grants={TASKS: ["tasks:use"]}, resource_operations={TASKS: ["search"]},
+        ttl_seconds=60)
+    assert made["ok"], made
+    access_id = made["access"]["access_id"]
+    holds = {"resource_grants": {TASKS: ["tasks:use"]}, "resource_operations": {TASKS: ["search"]}, "account_scope": {}}
+    assert await h.service.agent_card_rights(grantor_subject=GRANTOR, client_id=CLIENT) == holds   # and no access in it
+    for who in ({"grantor_subject": OTHER, "client_id": CLIENT}, {"grantor_subject": GRANTOR, "client_id": "another"},
+                {"grantor_subject": "", "client_id": CLIENT}):
+        assert await h.service.agent_card_rights(**who) is None
+    authority, _handles = h.persistence.cards[access_id]
+    h.persistence.seed(replace(authority, expires_at=int(time.time()) - 5))
+    assert await h.service.agent_access_token(grantor_subject=GRANTOR, client_id=CLIENT, resources=[TASKS]) is None
+    assert await h.service.agent_card_rights(grantor_subject=GRANTOR, client_id=CLIENT) == holds
+    again = await h.service.create_access(
+        USER, label="x", client_id=CLIENT, merge_existing=False, resource_grants={TASKS: ["tasks:use"]},
+        resource_operations={TASKS: ["search"]}, ttl_seconds=60)
+    assert again["ok"] and again["access"]["access_id"] == access_id, "the same card gets a new access, nobody is asked"
+    now = await h.service.agent_access_token(grantor_subject=GRANTOR, client_id=CLIENT, resources=[TASKS])
+    assert now["access_token"] == again["access_token"] and now["expires_at"] > time.time()
+    assert (await h.service.revoke_access(USER, access_id=access_id))["ok"]
+    assert await h.service.agent_card_rights(grantor_subject=GRANTOR, client_id=CLIENT) is None

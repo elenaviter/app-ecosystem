@@ -1,4 +1,4 @@
-"""Live 2026-10-09 22:13Z: a refused Control save read only "The project did not save this Card change." and
+"""Seen live: a refused Control save read only "The project did not save this Card change." and
 neither side logged why. The Hub now logs each refusal the project returns: target kind and fixed code only."""
 from __future__ import annotations
 
@@ -32,7 +32,7 @@ def test_a_refusal_code_that_is_not_a_fixed_code_is_never_logged(caplog):
 
 @pytest.mark.parametrize("flat", ["synthetic_private_project_detail", "card_edit_actor_cards_denied"])
 def test_a_flat_error_string_is_never_logged_even_when_it_is_spelled_like_a_code(caplog, flat):
-    # CodeApp return on #720: lexical shape is not proof of a fixed value-free code.
+    # Lexical shape is not proof of a fixed value-free code.
     caplog.set_level(logging.WARNING)
     with pytest.raises(forward.ManagedCardEditError) as refused:
         forward._outcome({"ok": False, "error": flat, "status": 403}, BODY)

@@ -146,6 +146,6 @@ also mean the App is installed there but the person has no access.
 
 ## Agents using a person's GitHub key
 
-Project Board agents push, pull and open pull requests with their person's
-token from this provider. The Project Board client's own documentation
-describes that flow, where each token lives and how the board decides.
+An application's agents can push, pull and open pull requests with their person's
+token from this provider. That application's own documentation describes the
+flow, where each token lives and how it decides.

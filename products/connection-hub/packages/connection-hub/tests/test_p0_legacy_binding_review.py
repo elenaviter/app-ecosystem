@@ -1,4 +1,4 @@
-"""#725 review probes by codex-infra@e-home (10 Oct 2026), kept as regression tests: memory I/O and CAS
+"""Review probes, kept as regression tests: memory I/O and CAS
 stand-ins that execute the actual repair, bind helper, My repair, direct-write guard predicates and marker
 functions. No productive coordinator, PostgreSQL or Redis here; test_p0_legacy_binding_repair.py runs the
 live configuration.
@@ -161,7 +161,7 @@ def test_two_process_marker_publications_do_not_share_one_consumable_tmp(tmp_pat
 
 @pytest.mark.asyncio
 async def test_a_p_at_a_non_canonical_id_is_no_root_and_my_is_untouched(tmp_path):
-    """codex-infra residual case on 9e9cc1e7: the sole "root" P at a non-canonical id, C pointing at it."""
+    """The sole "root" P at a non-canonical id, C pointing at it."""
     host, c, my, primary = world(tmp_path)
     odd = "synthetic-noncanonical-project-control"
     host.records.pop((primary.grantor_subject, primary.access_id))

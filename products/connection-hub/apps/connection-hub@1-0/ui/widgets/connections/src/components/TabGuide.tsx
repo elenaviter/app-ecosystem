@@ -13,7 +13,7 @@ interface GuideLink {
 
 interface Guide {
   summary: string;
-  /** Shown with the links when Learn more is open (W1150 part 2: the face keeps one sentence). */
+  /** Shown with the links when Learn more is open. */
   more?: string;
   links: GuideLink[];
 }
@@ -93,7 +93,7 @@ const GUIDES: Record<ConnectionsTab, Guide> = {
         href: `${DOCS}/recipes/connections/integrations/slack-README.md`,
       },
       {
-        label: 'Connection Hub solution map',
+        label: 'Solution map',
         href: `${DOCS}/sdk/solutions/connections/connection-hub-solution-README.md`,
       },
     ],
@@ -103,13 +103,13 @@ const GUIDES: Record<ConnectionsTab, Guide> = {
       'Connect a user-owned MCP server, inspect its live tool descriptor, and make selected tools available on delegated access cards.',
     links: [
       {
-        label: 'Connection Hub solution map',
+        label: 'Solution map',
         href: `${DOCS}/sdk/solutions/connections/connection-hub-solution-README.md`,
       },
     ],
   },
   delegatedAccess: {
-    // W1150 part 2: one sentence on the face; the rest is what Learn more opens.
+    // One sentence on the face; the rest is what Learn more opens.
     summary: 'Each card is access you gave to an agent, app or script.',
     more:
       'Each caller gets exactly what its card says. Edit applies on the caller\'s next call; revoke stops it at once. '
@@ -160,7 +160,7 @@ const GUIDES: Record<ConnectionsTab, Guide> = {
         href: `${DOCS}/sdk/solutions/connections/request-authenticators/request-authenticators-README.md`,
       },
       {
-        label: 'Connection Hub solution map',
+        label: 'Solution map',
         href: `${DOCS}/sdk/solutions/connections/connection-hub-solution-README.md`,
       },
     ],
@@ -171,7 +171,7 @@ const GUIDES: Record<ConnectionsTab, Guide> = {
       + 'also see each agent\'s KDCube native descriptor Control and move per-user copies to the shared one.',
     links: [
       {
-        label: 'Connection Hub solution map',
+        label: 'Solution map',
         href: `${DOCS}/sdk/solutions/connections/connection-hub-solution-README.md`,
       },
     ],

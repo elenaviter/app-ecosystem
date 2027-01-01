@@ -1,4 +1,4 @@
-// CodeApp return on #717 (2026-10-09), adapted from its independent fixture: a Control link's open read that
+// A Control link's open read that
 // never answers shows the bounded notice without re-reading by itself; an explicit Try again opens the newer
 // Card with nothing left busy and the superseded read's late answer never replaces it; a late answer without a
 // retry still opens the Card; leaving the Card leaves nothing busy; a late refusal shows its own reason.
@@ -68,7 +68,7 @@ async function pageForCase(){
  await page.getByText('Opening the requested Card...',{exact:true}).waitFor();
  return page;
 }
-async function timeout(page){const bound=await page.evaluate(()=>window.__bound);await page.clock.fastForward(bound*1000+1);await page.getByRole('alert').filter({hasText:'Connection Hub did not answer in time. Try again.'}).waitFor();assert.equal((await page.evaluate(()=>window.__state())).requestCount,1,'timeout must not auto-retry');void bound}
+async function timeout(page){const bound=await page.evaluate(()=>window.__bound);await page.clock.fastForward(bound*1000+1);await page.getByRole('alert').filter({hasText:'The answer took too long. Try again.'}).waitFor();assert.equal((await page.evaluate(()=>window.__state())).requestCount,1,'timeout must not auto-retry');void bound}
 try{
  const retry=await pageForCase();await timeout(retry);
  await retry.getByRole('button',{name:'Try again',exact:true}).click();

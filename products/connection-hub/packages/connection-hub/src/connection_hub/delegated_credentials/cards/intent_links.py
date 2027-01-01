@@ -406,10 +406,11 @@ async def load_links(source: Any, raw: Any) -> Any:
             original = None
             if member["original"] is not None:
                 link = member["original"]
-                original = await source._store.read_revision(subject_hash=member["subject_hash"],
+                read = await source._store.read_revision_as_written(subject_hash=member["subject_hash"],
                     access_id=member["access_id"], revision_name=link["revision_name"])
+                original, written = read if read is not None else (None, "")
                 if (original is None or original.access_id != member["access_id"]
-                        or original.card_revision != link["card_revision"] or original.content_hash() != link["content_hash"]):
+                        or original.card_revision != link["card_revision"] or written != link["content_hash"]):
                     raise DecisionRefused("card_intent_invalid")
             owner = member_transaction_id(raw["transaction_id"], index) if raw["schema"] == GROUP_SCHEMA else raw["transaction_id"]
             if member["owner"] != owner:
@@ -522,7 +523,7 @@ async def retire_intent(source: Any, transaction_id: str, decision: str) -> dict
                     owners.add(member["candidate_staging_tag"])
                 if not isinstance(marker, Mapping) or set(marker) != {"transaction_id"} or marker["transaction_id"] not in owners:
                     raise DecisionRefused("card_intent_cleanup_owner_conflict")
-                # W661 P: the pointer authority (the row when on), never the file hint.
+                # The pointer authority (the row when on), never the file hint.
                 pointer = await source._store.read_pointer_document(subject_hash=member["subject_hash"],
                                                                     access_id=member["access_id"])
                 if pointer is not None and not isinstance(pointer, Mapping):

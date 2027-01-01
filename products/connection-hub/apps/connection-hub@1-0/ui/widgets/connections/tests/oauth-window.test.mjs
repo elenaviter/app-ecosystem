@@ -2,14 +2,14 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 
-// W435 (operator, 2026-10-05): in Safari "Connect GitHub" did nothing. The
+// In Safari "Connect GitHub" did nothing. The
 // server logged every start as ok; the tab was opened after the start call's
 // awaits, where Safari no longer counts the click and blocks the window.
 
 const source = (path) => readFileSync(new URL(`../src/${path}`, import.meta.url), 'utf8')
 
 // Browser-faithful: a refused open returns null, and so does an open with the
-// noopener feature even when the tab opened (W435 review: a Chromium probe
+// noopener feature even when the tab opened (a Chromium probe
 // opened the provider tab while the helper reported it blocked).
 function fakeWindow({ blockBlank = false, blockDirect = false } = {}) {
   const calls = []

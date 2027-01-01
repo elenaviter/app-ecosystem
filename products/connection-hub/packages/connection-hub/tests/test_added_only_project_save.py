@@ -1,4 +1,4 @@
-"""A project-bounded Card save refuses only what it adds beyond the bound (W296).
+"""A project-bounded Card save refuses only what it adds beyond the bound.
 
 On 2026-09-26 a second project admin could not save any Control Card: the save
 was checked against every permission the Card would carry, not only the ones

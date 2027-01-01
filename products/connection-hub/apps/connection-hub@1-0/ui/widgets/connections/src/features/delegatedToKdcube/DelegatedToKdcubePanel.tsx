@@ -6,6 +6,7 @@ import { PaneGroup } from '../../components/Pane';
 import { InfoMark } from '../../components/InfoMark';
 import { ConsentPlan, type ConsentPlanAction } from './ConsentPlan';
 import { armOAuthReturn } from './oauthReturn';
+import { connectionProviders } from './connectionProviders';
 import type {
   DelegatedToKdcubeAccount,
   DelegatedToKdcubeClaim,
@@ -221,7 +222,7 @@ function defaultClaims(provider?: DelegatedToKdcubeProvider, connectorAppId?: st
 
 function oauthEnabled(provider?: DelegatedToKdcubeProvider, connectorAppId?: string): boolean {
   const app = connectorAppId ? provider?.connector_apps?.[connectorAppId] : undefined;
-  // github.app is OAuth too: a GitHub App authorizes users by the web flow (W371).
+  // github.app is OAuth too: a GitHub App authorizes users by the web flow.
   const adapter = provider?.adapter || '';
   return Boolean((adapter.includes('oauth') || adapter === 'github.app') && app?.client_id);
 }
@@ -235,13 +236,16 @@ function Info({ tip }: { tip: string }) {
 export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<string, string> } = {}) {
   const dispatch = useAppDispatch();
   const { enabled, providers, accounts, busy, accessLeft } = useAppSelector((s) => s.delegatedToKdcube);
-  const providerList = useMemo(
-    () => Object.values(providers).filter((provider) => provider.enabled !== false).sort((a, b) => providerLabel(a).localeCompare(providerLabel(b))),
-    [providers],
-  );
+  const { connectable, visible } = useMemo(() => {
+    const lists = connectionProviders(providers, accounts);
+    const byLabel = (a: DelegatedToKdcubeProvider, b: DelegatedToKdcubeProvider) =>
+      providerLabel(a).localeCompare(providerLabel(b));
+    return { connectable: lists.connectable.sort(byLabel), visible: lists.visible.sort(byLabel) };
+  }, [providers, accounts]);
   const [deepLink] = useState<ConsentDeepLink>(() => consentDeepLink(openParams));
   const [providerId, setProviderId] = useState(deepLink.providerId);
-  const selectedProviderId = providerId || firstProviderId(providerList);
+  const selectedProviderId = providers[providerId]?.dedicated_connection ? firstProviderId(connectable)
+    : providerId || firstProviderId(connectable);
   const selectedProvider = providers[selectedProviderId];
   const [connectorAppId, setConnectorAppId] = useState(deepLink.providerId ? deepLink.connectorAppId : '');
   const claimIds = Object.keys(selectedProvider?.claims || {});
@@ -397,7 +401,8 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
   const [planDismissed, setPlanDismissed] = useState(false);
   // The connect form is folded behind its call to action (see connectPane).
   const [connectOpen, setConnectOpen] = useState(false);
-  const planProvider = deepLink.providerId ? providers[deepLink.providerId] : undefined;
+  const requestedProvider = providers[deepLink.providerId];
+  const planProvider = requestedProvider?.dedicated_connection ? undefined : requestedProvider;
   useEffect(() => {
     console.info('[connect-route] delegated-to-kdcube panel mount', {
       deepLink,
@@ -602,7 +607,7 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
     ? accounts.find((account) => account.account_id === managedAccountId)
     : undefined;
   // The connect pane also opens for an existing account (the user came here to edit).
-  const connectPaneOpen = connectOpen || Boolean(managedAccount);
+  const connectPaneOpen = connectable.length > 0 && (connectOpen || Boolean(managedAccount));
   const existingPane = (
     <section className="card">
       {accessLeft ? (
@@ -612,10 +617,10 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
       ) : null}
       <div className="card-head card-head--row">
         <span className="whose-list">
-          <span className="whose-list-label">{accounts.length} account{accounts.length === 1 ? '' : 's'} on {providerList.length} provider{providerList.length === 1 ? '' : 's'}</span>
+          <span className="whose-list-label">{accounts.length} account{accounts.length === 1 ? '' : 's'} on {visible.length} provider{visible.length === 1 ? '' : 's'}</span>
           <InfoMark text="Connecting an account is step one. Each agent or app still needs its own grant, per account, for what it may do with it, under Access cards." />
         </span>
-        {!connectPaneOpen ? (
+        {!connectPaneOpen && connectable.length > 0 ? (
           <button className="btn" type="button" onClick={() => setConnectOpen(true)}>
             Connect a new account
           </button>
@@ -646,7 +651,7 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
       ) : null}
 
       <div className="integration-provider-list">
-        {providerList.map((provider) => {
+        {visible.map((provider) => {
           const providerAccounts = accounts.filter((account) => account.provider_id === provider.provider_id);
           const caps = Object.entries(provider.claims || {});
           return (
@@ -675,11 +680,11 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
                         grantedChips={accountGrantedChips(account, provider)}
                         statusLabel={status.label}
                         statusTone={status.tone}
-                        detail={status.detail}
-                        lastError={needsReconnect ? accountLastError(account) : ''}
+                        detail={provider.dedicated_connection ? undefined : status.detail}
+                        lastError={!provider.dedicated_connection && needsReconnect ? accountLastError(account) : ''}
                         highlighted={deepLink.accountId === account.account_id}
                         busy={busy}
-                        actions={(
+                        actions={!provider.dedicated_connection && (
                           <>
                             <button
                               className={needsReconnect ? 'btn' : 'btn btn-ghost'}
@@ -753,7 +758,7 @@ export function DelegatedToKdcubePanel({ openParams }: { openParams?: Record<str
         {droppedNotice ? <p className="notice warning">{droppedNotice}</p> : null}
         <div className="inline-fields">
           <select className="input" value={selectedProviderId} onChange={(event) => changeProvider(event.target.value)}>
-            {providerList.map((provider) => (
+            {connectable.map((provider) => (
               <option key={provider.provider_id} value={provider.provider_id}>
                 {providerLabel(provider)}
               </option>

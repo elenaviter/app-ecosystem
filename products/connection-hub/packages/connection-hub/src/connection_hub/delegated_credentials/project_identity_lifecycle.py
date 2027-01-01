@@ -57,7 +57,7 @@ AuthorityFromRecord = Callable[[Any], CardAuthority]
 RecordFromAuthority = Callable[[CardAuthority], Any]
 
 
-# Person-owned settings kept on My Card (W371). The GitHub link names the
+# Person-owned settings kept on My Card. The GitHub link names the
 # person's GitHub connected account; the commit email is what their agents'
 # commits carry on this project.
 MY_CARD_GITHUB_PROPERTY = "connection_hub.github"
@@ -439,7 +439,7 @@ class ProjectIdentityLifecycle:
 
     @property
     def project_families(self) -> Any:
-        """W918: the host service's own External MCP family policy; None closes the gate."""
+        """The host service's own External MCP family policy; None closes the gate."""
         return getattr(self._host, "_project_resource_families", None)
 
     async def _repair_my_card_binding(
@@ -555,7 +555,7 @@ class ProjectIdentityLifecycle:
             project_ref=project_ref,
             person_subject=person_subject,
         )
-        # W389: the person's Control Card has known coordinates, so it is read while My Card is.
+        # The person's Control Card has known coordinates, so it is read while My Card is.
         # Request-local only; My Card is still decided first and the early read is discarded on
         # any refusal or exit.
         early_control = asyncio.ensure_future(self._host._load_record_any_state(
@@ -604,7 +604,7 @@ class ProjectIdentityLifecycle:
                 return self._authority(*loaded) if loaded is not None else None
 
             try:
-                # W389: the walk's first Card is the Control Card just read; the re-read still checks it.
+                # The walk's first Card is the Control Card just read; the re-read still checks it.
                 hierarchy = await compose_control_hierarchy(
                     my_authority, load_control=load_control,
                     preloaded={(control_authority.grantor_subject, control_authority.access_id): control_authority},
@@ -778,7 +778,7 @@ async def _authorize_many(lifecycle: "ProjectIdentityLifecycle",
     if any(request.person_subject != person or request.project_ref != project for request in requests):
         raise ValueError("project_operation_batch_mixed")
     valid = [request for request in requests if not request.validation_reason()]
-    # W389: which read the decision waits on (the person's Card chain or the ACTIVE catalog); fixed fields only.
+    # Which read the decision waits on (the person's Card chain or the ACTIVE catalog); fixed fields only.
     started = time.monotonic()
     resolution = (await lifecycle.resolve(project_ref=project, person_subject=person)) if valid else None
     resolved = time.monotonic()

@@ -1011,7 +1011,6 @@ def test_profile_reconnect_reports_preserved_card_without_tokens(
             "device": False,
             "device_presenter": None,
             "timeout_seconds": 5.0,
-            "on_server_away": cli._print_server_away,
         }
     ]
 
@@ -1753,7 +1752,7 @@ def test_secret_import_stops_on_first_denial_and_reports_progress_without_values
 
 
 def _grant_denial(request: ManagementRequest) -> ManagementDenial:
-    """W929: a Card grant consent (Once/Always) for a secret the CLI's Card does not hold yet."""
+    """A Card grant consent (Once/Always) for a secret the CLI's Card does not hold yet."""
     return ManagementDenial(
         status=403,
         code="resource_not_consented",
@@ -1802,7 +1801,7 @@ def _secret_write_with_grant(tmp_path, monkeypatch, *, terminal):
 
 
 def test_a_piped_secret_set_approves_the_card_grant_on_the_terminal_and_retries(tmp_path, monkeypatch, capsys):
-    """W929: the README's flow pipes the value into `secrets host set --value-stdin`. The CLI opens the grant
+    """The README's flow pipes the value into `secrets host set --value-stdin`. The CLI opens the grant
     page, waits for Enter on the controlling terminal (stdin is the pipe), and retries the identical request."""
     prompts: list[str] = []
 

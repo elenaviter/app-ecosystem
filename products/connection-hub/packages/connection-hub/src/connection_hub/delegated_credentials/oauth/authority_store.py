@@ -53,14 +53,14 @@ def _json_array(value: Any) -> list[Any]:
     return list(value) if isinstance(value, (list, tuple)) else []
 
 
-# W408: how long after a lost refresh response a retry of that same refresh
+# How long after a lost refresh response a retry of that same refresh
 # is recognised. The relay's channel backoff retries at 60, 180, 420 and 900 s
 # after a failure (cumulative, doubling from 60 s), and each retry can wait up
 # to one 60 s relay cycle more. 1200 s covers the fourth retry at 900 s plus
 # four cycles (1140 s) with slack. The live retry came 105 s after the loss.
 REFRESH_RETRY_WINDOW_SECONDS = 1200
 
-# W408 review: how many times one attempt may be retried. Each retry replaces
+# How many times one attempt may be retried. Each retry replaces
 # the previous unused successor, so repeated post-send losses (a flaky tunnel)
 # do not end the family. The cap bounds what one attempt id can mint.
 MAX_REFRESH_RETRIES = 5
@@ -73,7 +73,7 @@ def refresh_request_fingerprint(
     resource: str,
     scope: str,
 ) -> str:
-    """What binds a refresh retry to the request it retries, or empty (W408).
+    """What binds a refresh retry to the request it retries, or empty.
 
     The client's attempt id together with the client, resource and requested
     scope of the request. Only this hash is stored, never the attempt id.
@@ -96,8 +96,8 @@ class RefreshTokenState:
 
     ``raw`` is a store-owned compare token. Redis uses the encoded record;
     PostgreSQL uses the immutable generation id. It never contains the bearer.
-    ``retry_of`` names the unused successor a retried refresh replaces
-    (W408), and is empty for an ordinary live generation.
+    ``retry_of`` names the unused successor a retried refresh replaces,
+    and is empty for an ordinary live generation.
     """
 
     token: str
@@ -111,7 +111,7 @@ class RefreshTokenReuseDetected(RuntimeError):
 
 
 class RefreshCardIncarnationMoved(RuntimeError):
-    """W585: the caller read an older Card revision than the refresh family's.
+    """The caller read an older Card revision than the refresh family's.
 
     Retryable, and distinct from every terminal refusal: nothing was consumed,
     so the caller re-reads the Card and presents the SAME refresh token again.
@@ -234,7 +234,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
 
     async def ensure_schema(self) -> None:
         """Idempotent bootstrap under pg_advisory_xact_lock, as KDCube's critical-section-README ("Database
-        Bootstrap Critical Section") prescribes: two Hub loads deadlocked here on 2026-10-15 (W880)."""
+        Bootstrap Critical Section") prescribes: two Hub loads deadlocked here on 2026-10-15."""
         async with self._pool.acquire() as connection:
             async with connection.transaction():
                 await connection.execute("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))",
@@ -251,7 +251,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         client_id: str,
         access_id: str,
     ) -> bool:
-        """Whether a refresh token is one this Card's credential family issued (W414).
+        """Whether a refresh token is one this Card's credential family issued.
 
         A device login that re-authorizes an existing Card must come from the
         machine that held it. The proof is the Card's last refresh token: its
@@ -288,7 +288,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         return found is not None
 
     async def grant_device_to_public_native_clients(self) -> int:
-        """W414 release migration (operator, 2026-09-30): the device grant for existing clients.
+        """The device grant for existing clients.
 
         Every stored public native dynamic client (``dcr-`` id, application
         type ``native``, token endpoint authentication ``none``) that lacks the
@@ -297,7 +297,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         logs how many rows it changed.
 
         It is never part of :meth:`ensure_schema`. A handler older than the
-        W414 Card continuity check would let a migrated client re-authorize
+        Card continuity check would let a migrated client re-authorize
         any Card without proof, so the release runs this explicitly, from the
         KDCube side, only after every process serves the checked handler.
         """
@@ -361,7 +361,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         generations in opposite orders. A retried refresh locked its successor
         after the presented generation while an ordinary refresh of that
         successor locked successor then family, and PostgreSQL aborted one of
-        them as a deadlock (W408 review, 2026-10-01).
+        them as a deadlock.
         """
 
         # One statement: the subquery reads the family id without locking the
@@ -394,7 +394,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
             registry_access_id,
         )
 
-    # W585 (Ops C1, 16:32): runs after the family lock, so every deadline here
+    # Runs after the family lock, so every deadline here
     # reads clock_timestamp(), never now() (the transaction start), like the
     # main rotation path; a retry that waited past the family's end mints nothing.
     async def _retried_successor(
@@ -405,7 +405,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         presented_generation: str,
         fingerprint: str,
     ) -> tuple[str, int]:
-        """The unused successor a retried refresh may replace, and its retry count (W408).
+        """The unused successor a retried refresh may replace, and its retry count.
 
         A refresh whose response was lost leaves the client holding the
         generation it sent, now consumed. Presenting it again is a retry of
@@ -461,7 +461,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         cap_expires_at: int | None = None,
         card_revision: int = 0,
     ) -> str:
-        """Issue a refresh family; W585: an issued family carries the Card's cap from the start."""
+        """Issue a refresh family; an issued family carries the Card's cap from the start."""
         if cap_expires_at is not None and (type(cap_expires_at) is not int or cap_expires_at <= 0):
             raise ValueError("refresh_cap_invalid")
         if type(card_revision) is not int or card_revision < 0:
@@ -608,7 +608,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
     ) -> str | None:
         """Rotate one refresh generation.
 
-        W585: the successor never outlives the Card. Its expiry is LEAST of
+        The successor never outlives the Card. Its expiry is LEAST of
         now()+ttl, the family's stored cap (written by the committed Card
         lifetime) and the caller's cap, computed in the statement that inserts
         it, under the family lock. A passed cap, or a caller that read an older
@@ -630,7 +630,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         async with self._pool.acquire() as connection:
             async with connection.transaction():
                 await self._lock_family_of_token(connection, bearer_sha256(token))
-                # W585 (Infra and Ops, 16:13): now() is the transaction START,
+                # now() is the transaction START,
                 # and the family lock above may be waited on across the cap.
                 # Every deadline after the lock reads clock_timestamp(), so a
                 # rotation that waited past its cap is refused before the
@@ -660,7 +660,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                 if row is None:
                     return None
                 current = dict(row)
-                # W585: refused before any generation is consumed, so a caller
+                # Refused before any generation is consumed, so a caller
                 # that re-reads the Card can retry with the same token.
                 if bool(current.get("cap_passed")):
                     LOGGER.info("[connection-hub.oauth-authority] refresh_cap_passed family=%s",
@@ -683,7 +683,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                     and str(current.get("family_state") or "") == "active"
                     and not bool(current.get("family_live"))
                 ):
-                    # W585 (Ops C1): the family ended (by the clock, after the
+                    # The family ended (by the clock, after the
                     # lock) while this request waited. It is expired, not a
                     # reuse: no successor, no revival, and no reuse alarm.
                     return None
@@ -706,7 +706,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                     ):
                         return None
                     else:
-                        # W408: the retried refresh replaces its own unused
+                        # The retried refresh replaces its own unused
                         # successor, and a new successor is minted below.
                         await connection.execute(
                             f"""
@@ -762,7 +762,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                         json.dumps(
                             {
                                 **dict(replacement),
-                                # W408: which generation and which client
+                                # Which generation and which client
                                 # attempt minted this one, so a retry of a
                                 # refresh whose response was lost is known.
                                 "parent_generation_id": current_generation,
@@ -1236,9 +1236,9 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
         return status != "UPDATE 0"
 
     async def revoke_access_grant_by_digest(self, token_sha256: str) -> str:
-        """W582: revoke exactly one pinned binding by its token digest; no raw bearer needed.
+        """Revoke exactly one pinned binding by its token digest; no raw bearer needed.
 
-        Replay-stable outcome (Ops N-O): ``revoked`` whenever the pinned row
+        Replay-stable outcome: ``revoked`` whenever the pinned row
         is revoked after the call, whoever revoked it, and ``absent`` when no
         such binding exists. The digest is pinned at STAGE from the old
         handle, so a late retry can never reach a replacement bearer.
@@ -1339,7 +1339,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
 
     async def set_card_credentials_expiry(self, registry_access_id: str, expires_at: int, *,
                                           card_revision: int = 0, moves_with_use: bool = False) -> str:
-        """W582: set every live OAuth credential of one Card to ONE absolute deadline.
+        """Set every live OAuth credential of one Card to ONE absolute deadline.
 
         Replay-safe: rows already at that deadline are not written (no
         revision bump), so re-applying a committed effect after a crash lands
@@ -1361,7 +1361,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
             async with connection.transaction():
                 await self._lock_card_families(connection, access_id)
                 # Only LIVE credentials move: a credential that has already
-                # ended is never revived by a later deadline (Ops 13:19).
+                # ended is never revived by a later deadline.
                 rows = await connection.fetch(
                     f"""
                     SELECT family.family_id
@@ -1380,7 +1380,7 @@ class PostgresOAuthAuthorityStore(IssuanceReservationStore):
                     access_id,
                     card_revision,
                 )
-                # W585: a family already capped by a NEWER Card revision is left
+                # A family already capped by a NEWER Card revision is left
                 # as it is; the cap and its revision never move backward.
                 family_ids = [str(dict(row).get("family_id") or "") for row in rows]
                 family_ids = [value for value in family_ids if value]

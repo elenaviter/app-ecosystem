@@ -1,8 +1,8 @@
 /**
- * Readable Card titles and owners (W304 finding 22).
+ * Readable Card titles and owners.
  *
- * A Problem Board worker Card registered before the client led with the alias
- * is titled "Connection Hub CLI · Problem Board worker · codex:alias:session".
+ * A project host worker Card registered before the client led with the alias
+ * is titled "Connection Hub CLI · the project host worker · codex:alias:session".
  * A Card's title is fixed at registration, so the view rewrites it to lead
  * with who the Card is for. And a Card's owner is shown as a person, never as
  * a raw subject id; the id stays one hover away, labelled.
@@ -18,9 +18,9 @@ export function readableCardLabel(label: string | undefined): string {
   const parts = identity.split(':');
   if (parts.length >= 3) {
     const [runtime, alias, ...session] = parts;
-    return `${alias} · Problem Board ${role} · ${runtime}:${session.join(':')}`;
+    return `${alias} · Project ${role} · ${runtime}:${session.join(':')}`;
   }
-  return `Problem Board ${role} · ${identity}`;
+  return `Project ${role} · ${identity}`;
 }
 
 export function cardOwnerView(
@@ -58,7 +58,7 @@ export interface IssuerViewer {
 
 const OPAQUE_ID = /^(?:[a-z][a-z0-9_-]*:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** An account id or UUID (optionally provider-prefixed): never a reader label (W424). */
+/** An account id or UUID (optionally provider-prefixed): never a reader label. */
 export function isOpaqueIdentifier(value: string | undefined): boolean {
   return OPAQUE_ID.test(String(value || '').trim());
 }
@@ -73,14 +73,14 @@ export function isPersonIssuer(fields: ControlIssuerFields): boolean {
  * What to call a Control Card by its issuer, never a person's raw id.
  *
  * A person's Control Card showed "Card composed with cognito:<id> (AND)" and a
- * button "Open cognito:<id>" (operator, 2026-09-26). A person is named: "your
+ * button "Open cognito:<id>". A person is named: "your
  * Control Card" for the viewer's own, "<name>'s Control Card" when the board's
  * link named them, and "another person's Control Card" when this viewer is not
  * told the name (the same rule as the board, #188 and #191).
  */
 export function controlIssuerLabel(fields: ControlIssuerFields, who: IssuerViewer = {}): string {
   const label = String(fields.issuer_label || '').trim();
-  // W424: a stored label that is only an account id or UUID names nobody.
+  // A stored label that is only an account id or UUID names nobody.
   if (label && !isOpaqueIdentifier(label)) return label;
   if (isPersonIssuer(fields)) {
     const issuer = bareSubject(fields.issuer_ref);
@@ -93,11 +93,11 @@ export function controlIssuerLabel(fields: ControlIssuerFields, who: IssuerViewe
 }
 
 /**
- * The person a project person's Control Card is for, by name (W360).
+ * The person a project person's Control Card is for, by name.
  *
  * Connection Hub stores the name the board gave when it created the Card,
  * and a Card created without one carries the person's account id instead
- * (the Card list showed "42d5a4e4-…", operator 2026-09-26). That id is never
+ * (the Card list showed "42d5a4e4-…"). That id is never
  * shown: the viewer's own Card is theirs ("You"), a person the board's link
  * named is named, and anyone else is "Another person".
  */
@@ -126,13 +126,13 @@ export function personControlCardTitle(
   return `${holder}'s Control Card`;
 }
 
-// W681 (operator, 2026-10-09: "the section with github dissappeared from this card"): opening the
+// "the section with github dissappeared from this card"): opening the
 // editor is not a change. The note says "Pending changes" only once the draft differs from the Card.
 export function callerEditNote(dirty: boolean, detail: string): string {
   return `${dirty ? 'Pending changes to' : 'Editing'} the caller Card. ${detail}`;
 }
 
-// W681: a provider's accounts in the editor. "no accounts yet" only when the person has none; an account
+// A provider's accounts in the editor. "no accounts yet" only when the person has none; an account
 // that exists but is not chosen for this Card is "0/1 accounts", never "no accounts yet".
 export function providerAccountsSummary(selected: number, total: number): string {
   return total > 0 ? `${selected}/${total} accounts` : 'no accounts yet';

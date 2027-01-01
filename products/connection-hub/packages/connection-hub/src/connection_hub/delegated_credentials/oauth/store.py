@@ -307,7 +307,7 @@ class GrantStore:
         cap_expires_at: Optional[int] = None,
         card_revision: int = 0,
     ) -> str:
-        """Issue a refresh token. W585: ``cap_expires_at`` (the Card's absolute
+        """Issue a refresh token. ``cap_expires_at`` (the Card's absolute
         deadline, epoch seconds) and ``card_revision`` are stored on the new
         family by the SQL authority; the Redis fallback bounds the TTL by the
         cap. A cap already passed issues nothing (``refresh_cap_passed``)."""
@@ -377,7 +377,7 @@ class GrantStore:
         *,
         refresh_request_fingerprint: str = "",
     ) -> Optional[RefreshTokenState]:
-        """The live generation, or the consumed one a retried refresh replaces (W408).
+        """The live generation, or the consumed one a retried refresh replaces.
 
         ``refresh_request_fingerprint`` binds a retry to the request it
         retries (``authority_store.refresh_request_fingerprint``). Only the
@@ -603,7 +603,7 @@ class GrantStore:
         record = {
             "client_id": client_id,
             "redirect_uris": list(redirect_uris),
-            # W414: a public native client always holds the device grant.
+            # A public native client always holds the device grant.
             "grant_types": public_native_grant_types(
                 grant_types,
                 application_type=application_type,
@@ -638,7 +638,7 @@ class GrantStore:
         client_id: str,
         access_id: str,
     ) -> bool:
-        """Whether the refresh token proves the requester held this Card (W414).
+        """Whether the refresh token proves the requester held this Card.
 
         Only the durable PostgreSQL authority keeps every generation of a
         family. The Redis migration source has no generation records, so it
@@ -746,7 +746,7 @@ class GrantStore:
         Their replacement record keeps that live snapshot for observability and
         consistency, while the pointer remains the authority on every use.
 
-        W585: ``expires_at_cap`` (the Card's absolute deadline) bounds the
+        ``expires_at_cap`` (the Card's absolute deadline) bounds the
         successor. On the SQL authority it is combined with the family's own
         stored cap, and ``card_incarnation`` is checked, in the successor's
         transaction. The Redis fallback has no family rows: it bounds the
@@ -812,9 +812,9 @@ class GrantStore:
             "client_metadata": dict(rec.get("client_metadata") or {}),
         }
         if rec.get("resources"):
-            # An original-exchange family (W676) names its plan's Card selectors
+            # An original-exchange family names its plan's Card selectors
             # here; the refresh reads them, so rotation keeps them and the
-            # family never narrows after its first refresh (W929).
+            # family never narrows after its first refresh.
             replacement["resources"] = [str(value) for value in rec.get("resources") or () if str(value or "").strip()]
         encoded_replacement = json.dumps(replacement)
 
@@ -1061,7 +1061,7 @@ class GrantStore:
         )
 
     async def revoke_access_grant_by_digest(self, token_sha256: str) -> str:
-        """W582: revoke one pinned access binding by the digest it is stored under.
+        """Revoke one pinned access binding by the digest it is stored under.
 
         Replay-stable outcome: SQL reports ``revoked`` or ``absent``; the Redis
         fallback cannot tell a revoked key from an expired one, so it reports
@@ -1079,9 +1079,9 @@ class GrantStore:
 
     async def set_card_credentials_expiry(self, registry_access_id: str, expires_at: int, *,
                                           card_revision: int = 0, moves_with_use: bool = False) -> str:
-        """W582: one absolute deadline for a Card's live OAuth credentials (SQL authority only).
+        """One absolute deadline for a Card's live OAuth credentials (SQL authority only).
 
-        W585: ``card_revision`` is the committed Card revision that set it; the
+        ``card_revision`` is the committed Card revision that set it; the
         family's cap never moves back to an older revision's deadline. ``moves_with_use``: the deadline is no cap, and
         every later renewal moves it on.
         """

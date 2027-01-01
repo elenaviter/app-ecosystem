@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""A Control's account-scope policy (W941): whether it narrows the caller's provider accounts.
+"""A Control's account-scope policy: whether it narrows the caller's provider accounts.
 
 A Control Card governs application capability. Under AND it also intersects
 the caller Card's provider accounts (``account_scope``) with its own. A Control

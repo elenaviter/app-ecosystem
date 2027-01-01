@@ -7,7 +7,7 @@ import { accountLabel } from '../src/components/signedInAccount.ts';
 const source = (relativePath) =>
   readFileSync(new URL(`../${relativePath}`, import.meta.url), 'utf8');
 
-test('W304 finding 26: the account label is the email, else the name, else the user name', () => {
+test('the account label is the email, else the name, else the user name', () => {
   assert.equal(accountLabel({ email: 'ana@example.com', name: 'Ana', username: 'ana' }), 'ana@example.com');
   assert.equal(accountLabel({ email: '', name: 'Ana', username: 'ana' }), 'Ana');
   assert.equal(accountLabel({ username: 'ana' }), 'ana');

@@ -12,7 +12,7 @@ export interface AppShellProps {
   refreshing?: boolean;
   /** The signed-in platform user id: the owner of everything on every tab. */
   userId?: string;
-  /** Who that is (email, else name), from the platform's profile (W304 finding 26). */
+  /** Who that is (email, else name), from the platform's profile. */
   signedInAs?: string;
   /** Sign out and back in as another account, returning to this page. */
   onSwitchAccount?: () => void;
@@ -79,7 +79,6 @@ export function AppShell({
     <div className="page page-viewport" data-tab={activeTab}>
       <div className="page-head">
         <div>
-          <p className="eyebrow">Connection Hub</p>
           <h1>Connections</h1>
         </div>
         <div className="page-head__right">
@@ -95,7 +94,7 @@ export function AppShell({
             </span>
           ) : null}
           {userId ? (
-            // W1150 part 2: the platform user id is for scripts, not the face; it waits in Details.
+            // The platform user id is for scripts, not the face; it waits in Details.
             <details className="whose-list whose-list-details" title="Your platform user id: the owner of everything on every tab, and what a script names as the grantor.">
               <summary>Details</summary>
               <span className="whose-list-label">your user id</span>
@@ -113,7 +112,7 @@ export function AppShell({
         data-fade-left={fade.left || undefined}
         data-fade-right={fade.right || undefined}
       >
-      <nav className="tabs" aria-label="Connection Hub sections" ref={(el) => { tabsRef.current = el; }}>
+      <nav className="tabs" aria-label="Sections" ref={(el) => { tabsRef.current = el; }}>
         <button
           type="button"
           className={`tab ${activeTab === 'delegatedToKdcube' ? 'active' : ''}`}

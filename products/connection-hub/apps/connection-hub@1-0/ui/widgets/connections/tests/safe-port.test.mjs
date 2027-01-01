@@ -12,7 +12,7 @@ import {
   LOOPBACK, RESERVED_PORTS, allocateLoopbackPort, assertSafeViteServer, inProcessViteServer, isReservedPort, safeViteServer,
 } from './safe-port.mjs'
 
-// W605: no test server in this widget can take a live service port.
+// No test server in this widget can take a live service port.
 
 const ROOT = new URL('../', import.meta.url)
 
@@ -37,10 +37,10 @@ function listening() {
   }
 }
 
-// The same policy file lives in the Problem Board widget (Applications) and the
+// The same policy file lives in the project host widget (Applications) and the
 // Connection Hub widget (App Ecosystem). A change to one copy fails here until
 // both copies and both pins move together.
-const SAFE_PORT_SHA256 = 'aa7b0df2c781d2e409dac3d4d3cc0a6333b469feaeb9e4d8bd66e269cc0d682c'
+const SAFE_PORT_SHA256 = 'e17917051daf89b8027006cc7b9a8d027c7f9628009b0d2059cf3b9acf893196'
 
 test('this copy of safe-port.mjs is the shared policy, byte for byte', () => {
   const digest = createHash('sha256').update(readFileSync(new URL('./safe-port.mjs', import.meta.url))).digest('hex')
@@ -91,7 +91,7 @@ const moduleImported = (text, name) => new RegExp(`(?:from\\s*|import\\s*\\(\\s*
 const HELPER_CALL = /\b(?:inProcessViteServer|safeViteServer)\(/
 
 /**
- * What a source file would do to the port policy (W605). A file that can open
+ * What a source file would do to the port policy. A file that can open
  * a socket must take every Vite server block from the helper, may not start
  * Vite's preview server, and may not call .listen( itself; the helper file and
  * this test are the only allowed exceptions. Anywhere in the widget, a listen

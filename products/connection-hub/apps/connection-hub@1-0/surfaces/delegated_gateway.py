@@ -43,6 +43,21 @@ def _invocation_id(message: Mapping[str, Any]) -> str:
     return f"mcp-generated-{uuid.uuid4().hex}"
 
 
+def _kept_call(message: Mapping[str, Any]) -> dict[str, Any]:
+    """What the caller's program says of a call that may have to wait for an account's owner."""
+    params = message.get("params")
+    meta = params.get("_meta") if isinstance(params, Mapping) else None
+    meta = meta if isinstance(meta, Mapping) else {}
+    found = {"keeps": meta.get("connection_hub/keeps_waiting") is True}
+    for name, word in (("candidate", "waiting_candidate_id"), ("waiting_id", "waiting_id")):
+        value = meta.get(f"connection_hub/{word}")
+        found[name] = value if isinstance(value, str) else ""
+    found["keeps"] = found["keeps"] or bool(found["waiting_id"])   # who brings a yes has kept the call
+    if (beside := meta.get("connection_hub/shown_files")) is not None:
+        found["beside"] = beside
+    return found
+
+
 async def _caller(request: Any, resolver: CallerResolver) -> GatewayCaller:
     if request is None:
         raise RuntimeError("delegated gateway requires an authenticated request")
@@ -130,7 +145,17 @@ def _bound_tool(
             "resource_id": tool.route.resource_id,
             "resource_kind": tool.route.resource_kind,
             "operation": tool.route.operation,
+            # a server the project may use goes by the name its owner gave it
+            **({"short_name": tool.title} if tool.route.resource_kind == "project_servers" and tool.title else {}),
+            # said here and not in the tool's form, which an outside server writes itself
+            **({"shown_files": list(tool.shown_files)} if tool.shown_files else {}),
+            **({"place_for_files": True} if tool.place_for_files else {}),
         }
+        # Advertise permit capabilities beside the machine route, outside the provider's input schema.
+        if getattr(gateway, "machine_calls", None) is not None and gateway.machine_calls(tool.route):
+            route_meta["machine_calls"] = True
+            if capabilities := getattr(gateway, "machine_call_capabilities", ()):
+                route_meta["machine_call_capabilities"] = list(capabilities)
     return BoundDelegatedGatewayTool(
         fn=base.fn,
         name=tool.name,
@@ -180,9 +205,12 @@ async def build_delegated_mcp_gateway_app(
         params = message.get("params")
         params = params if isinstance(params, Mapping) else {}
         requested = str(params.get("name") or "").strip()
+        if (keep := getattr(gateway, "keep", None)) is not None:
+            keep(**_kept_call(message))
         try:
+            list_for_call = getattr(gateway, "list_tools_for_call", gateway.list_tools)
             current = {
-                tool.name: tool for tool in await gateway.list_tools(resolved_caller)
+                tool.name: tool for tool in await list_for_call(resolved_caller)
             }
         except DelegatedGatewayError:
             current = {}

@@ -151,28 +151,28 @@ test('an exact Control Card reuses the Card editor without joining the agent-car
   assert.match(slice, /const request = controlCardGetRequest\(/)
   assert.match(slice, /request\.operation/)
   assert.match(slice, /request\.data/)
-  // W319 adds the project path to another person's agent Card between the two.
+  // Adds the project path to another person's agent Card between the two.
   assert.match(slice, /projectPersonControl\s*\?\s*'project_person_control_update'\s*:\s*projectAgentCard\s*\?\s*'project_agent_card_update'\s*:\s*projectControlCard\s*\?\s*'project_control_card_update'\s*:\s*'delegated_access_update'/)
   assert.match(slice, /projectPersonControl \? 'project_person_control_revoke' : 'delegated_access_revoke'/)
   assert.match(slice, /state\.focusedCard = action\.payload\.access/)
   assert.doesNotMatch(slice, /state\.items\.push\(action\.payload\.access\)/)
 
   const panel = source('src/features/delegatedAccess/DelegatedAccessPanel.tsx')
-  // W587: the Control link's coordinates are built by controlFocusRead (cardFreshness.ts).
+  // The Control link's coordinates are built by controlFocusRead (cardFreshness.ts).
   assert.match(panel, /const read = controlFocusRead\(accessCardFocus\);[\s\S]*?dispatch\(loadControlCard\(read\)\)/)
   const freshness = source('src/features/delegatedAccess/cardFreshness.ts')
   assert.match(freshness, /controlId: focus\.accessId,\s+projectRef: focus\.projectRef,\s+targetSubject: focus\.targetSubject,\s+invitationRef: focus\.invitationRef,/)
   assert.match(panel, /projectPersonControl: projectPersonControl \|\| undefined/)
   // The badge names the kind: an operator Card or a Control Card (controlCardKind.ts).
   assert.match(panel, /if \(item\.source === 'control'\) return controlCardLabel\(item\)/)
-  // W1150 part 2: 'credentialless' left the face for the card's Details (cardFace.ts).
+  // 'credentialless' left the face for the card's Details (cardFace.ts).
   assert.match(source('src/features/delegatedAccess/cardFace.ts'), /\{ label: 'credential', value: 'credentialless' \}/)
   assert.match(panel, /aria-label="Control Card composition"/)
   assert.match(panel, /<Field label="Combines with linked cards" wide>/)
   assert.match(panel, /<CopyButton value=\{record\.issuer_ref\} label="Copy issuer reference" \/>/)
-  // W424: the linked Card is read through whoever holds it and opened only when it is the bound one.
+  // The linked Card is read through whoever holds it and opened only when it is the bound one.
   assert.match(panel, /dispatch\(loadControlCard\(target\)\)\.unwrap\(\)/)
-  // #871: the outcome helper checks the bound Card; the panel switches only to what it verified.
+  // The outcome helper checks the bound Card; the panel switches only to what it verified.
   assert.match(source('src/features/delegatedAccess/accessCardFocus.ts'), /if \(!answer\.access \|\| !isLinkedControlCard\(answer\.access, target\)\) \{/)
   assert.match(panel, /if \(outcome\.open\) switchEdit\(outcome\.open\)/)
   assert.doesNotMatch(panel, /<a href=\{binding\.manage_url\}/)
@@ -203,7 +203,7 @@ test('an exact Control Card reuses the Card editor without joining the agent-car
 test('an unresolved exact Card deep link is visible instead of becoming an unfiltered list', () => {
   const panel = source('src/features/delegatedAccess/DelegatedAccessPanel.tsx')
   assert.match(panel, /accessCardFocusState === 'unavailable'/)
-  // W260: the message carries Connection Hub's own reason.
+  // The message carries Connection Hub's own reason.
   assert.match(panel, /unavailableAccessCardMessage\(accessCardFocus, delegatedAccessError\)/)
   // 2026-10-09: an open read that did not answer in time is named first (CONTROL_OPEN_TIMEOUT_MESSAGE).
   assert.match(panel, /<strong>\s*\{focusTimedOut \? 'Card unavailable\.'\s*: isProjectHostRestarting\(delegatedAccessError\) \? 'The project is restarting\.'\s*: isRequestLimitRefusal\(delegatedAccessError\) \? 'Too many requests\.' : 'Card unavailable\.'\}\s*<\/strong>/)
@@ -304,7 +304,7 @@ test('an ungranted operation offers one atomic once-or-always grant, chosen besi
   assert.doesNotMatch(grantPendingBody, /setDelegatedInvocationPolicy|setOperationInvocationPolicy/)
 
   // Ordinary editing: a granted operation keeps its labeled live control; an
-  // added one gets the choice and the save waits for it. W755: the one card
+  // added one gets the choice and the save waits for it. The one card
   // update carries every selected operation, additions included, with the
   // policy chosen for each addition (no separate focused grant).
   assert.match(panel, /<InvocationPolicyControl\n\s*operation=\{operation\.name\}/)
@@ -319,7 +319,7 @@ test('an ungranted operation offers one atomic once-or-always grant, chosen besi
   assert.match(controls, /aria-label=\{`\$\{operation\}: always`\}/)
 
   // An existing grant with no stored policy runs every time. The compact
-  // live-policy control shows that effective state directly (W872: through
+  // live-policy control shows that effective state directly (through
   // policySwitchView, which also shows a click's pending mode at once).
   assert.match(controls, /policySwitchView\(\n\s*policy, draftMode, busy, onceDisabled,/)
   const choice = source('src/features/delegatedAccess/invocationChoice.ts')
@@ -397,7 +397,7 @@ test('connections widget announces readiness only after runtime setup and comman
   assert.ok(ready > listener)
   assert.match(effect, /if \(telegramMiniAppMode \|\| claimChallengeId \|\| !runtimeReady\) return;/)
   assert.match(effect, /\[telegramMiniAppMode, claimChallengeId, runtimeReady, changeTab, dispatch\]/)
-  assert.match(app, /Loading Connection Hub…/)
+  assert.match(app, /Opening…/)
 
   const command = source('src/api/surfaceCommand.ts')
   assert.match(command, /SURFACE_READY_MESSAGE_TYPE = 'kdcube\.surface\.ready'/)
@@ -429,7 +429,7 @@ test('the card editor shows a persisted account claim as granted, not pending', 
   assert.doesNotMatch(createCall.slice(0, 200), /existingScope/)
 
   const projection = source('src/features/delegatedAccess/pendingGrantProjection.ts')
-  // W929: a held operation whose Once is used up says so; it is still never shown as pending.
+  // A held operation whose Once is used up says so; it is still never shown as pending.
   assert.match(projection, /if \(alreadyGranted\) return onceUsed \? 'Used once, approve again' : 'Already granted'/)
 })
 
@@ -559,7 +559,7 @@ test('a card edits several resources under one stable identity: sections, add, r
   assert.match(parts, /export function ResourceOfferPicker\(/)
   // The review says a changed selected operation is suspended until accepted
   // only where that is enforced (a remote MCP connector); on a catalog row it
-  // reads as a description change to review (operator, 2026-09-27). A newly
+  // reads as a description change to review. A newly
   // advertised one is not granted.
   assert.match(parts, /\{suspends \? 'Changed, suspended until you accept' : 'Description changed, review'\}/)
   assert.match(parts, /const suspends = changedOperationsSuspended\(state\);/)
@@ -598,7 +598,7 @@ test('a card edits several resources under one stable identity: sections, add, r
   assert.doesNotMatch(panel, /Object\.entries\(effectiveResourceGrants\)\.filter\(\(\[, grants\]\) => grants\.length > 0\)/)
   assert.match(panel, /Keep this complete draft open so/)
 
-  // W755 (operator, 2026-10-11: "WHY ITS NOT A PART"): one Save is one request, the whole Card with the
+  // "WHY ITS NOT A PART"): one Save is one request, the whole Card with the
   // policy of every operation it adds; no per-operation grant and no resume of a partly finished Save.
   const saveBody = panel.slice(panel.indexOf('const saveEdit = async'), panel.indexOf('// The full delegable catalog'))
   assert.equal((saveBody.match(/updateDelegatedAccess\(\{/g) || []).length, 1)
@@ -689,7 +689,7 @@ test('linked Card editing keeps both authority views and dialogs use one governe
   assert.match(css, /\.rail-row__title \{[\s\S]*flex-wrap: wrap;[\s\S]*overflow-wrap: anywhere;/)
 })
 
-test('W260: a Card read through a project says so up front, and only its editors save', () => {
+test('a Card read through a project says so up front, and only its editors save', () => {
   const panel = source('src/features/delegatedAccess/DelegatedAccessPanel.tsx')
   // No Edit button and a disabled Save for a viewer who only reads; a save is
   // refused with the reason before anything is written.

@@ -12,7 +12,7 @@ import {
   projectAgentCardUpdateTarget,
 } from '../src/features/delegatedAccess/projectAgentCard.ts'
 
-// W319: a project's second admin opened an agent's Card link and read "Card
+// A project's second admin opened an agent's Card link and read "Card
 // aut_... does not exist or is not visible to this account": the Card lives
 // under its owner. A link that names the project now opens it through that
 // project, and Connection Hub asks the board who may read or change it.
@@ -71,7 +71,7 @@ test('the slice and the panel use the project operations', () => {
   assert.match(source('src/features/delegatedAccess/cardEditability.ts'), /if \(projectAgentCardReadOnly\(item\)\) return projectAgentCardReadOnlyMessage\(item\);/)
 })
 
-// W319 slice 2: an agent its owner shared with the person opens without a
+// An agent its owner shared with the person opens without a
 // project; Connection Hub decides the share (view read-only, edit changes).
 test('a shared agent Card link takes the same path without a project', () => {
   const target = projectAgentCardFocus(focus({ access_id: 'aut_agent', shared: '1' }))

@@ -1,6 +1,6 @@
-"""A metadata request that got no answer is not reported as absent metadata (W461).
+"""A metadata request that got no answer is not reported as absent metadata.
 
-2026-10-02 02:58-03:00 UTC: a relay channel reopening during a host stall
+Seen live: a relay channel reopening during a host stall
 timed out on the protected-resource metadata its challenge named, fell through
 to the site-root well-known URL, which this deployment answers with 404, and
 reported ``oauth_resource_metadata_unavailable``. The timeout was lost, and the

@@ -692,7 +692,7 @@ async def test_prepared_card_policy_change_is_fail_closed_until_commit(tmp_path)
 
 @pytest.mark.asyncio
 async def test_a_card_transactions_prepared_change_blocks_an_unrelated_policy_writer(tmp_path):
-    """A Card transaction's marker (``<tx>:<authority key>``) still blocks; W749 supersedes only direct saves."""
+    """A Card transaction's marker (``<tx>:<authority key>``) still blocks; only direct saves are superseded."""
     service = _service(tmp_path)
     authority = _authority(operation="restart")
     await service.prepare_policy_change(
@@ -756,7 +756,7 @@ async def test_general_prepared_change_blocks_account_calls_without_override(tmp
 
 @pytest.mark.asyncio
 async def test_an_aborted_card_change_releases_only_its_own_prepared_marker(tmp_path):
-    # W582: FINISH(aborted) releases the policy prepared at STAGE; idempotent,
+    # FINISH(aborted) releases the policy prepared at STAGE; idempotent,
     # and never undoes a commit or another change's marker.
     service = _service(tmp_path)
     authority = _authority(operation="restart")
@@ -785,9 +785,9 @@ async def test_an_aborted_card_change_releases_only_its_own_prepared_marker(tmp_
                                                change_id="tx-b:restart", now=105)) == policy
 
 
-# W749: an earlier direct save never blocks a new attempt (operator, 11 Oct 17:49Z, verbatim:
+# An earlier direct save never blocks a new attempt (the rule:
 # "i do not want anything that was prepared and stuck to get in my way"). A Card transaction's marker is
-# unchanged here (W750).
+# unchanged here.
 
 
 @pytest.mark.asyncio
@@ -845,7 +845,7 @@ async def test_a_direct_set_supersedes_a_direct_saves_prepared_marker(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("writer", ["set_policy", "prepare_policy_change"])
 async def test_a_refused_new_change_leaves_the_old_marker_and_policy_untouched(tmp_path, writer):
-    """CodeApp's W749 finding 2: the new change is validated before anything is superseded."""
+    """The new change is validated before anything is superseded."""
     service = _service(tmp_path)
     authority = _authority(operation="restart")
     await service.prepare_policy_change(owner_subject="user-1", authority=authority, mode=POLICY_ONCE,
@@ -864,7 +864,7 @@ async def test_a_refused_new_change_leaves_the_old_marker_and_policy_untouched(t
 @pytest.mark.asyncio
 @pytest.mark.parametrize("stuck_id", ["live-delete-once", "edit:person-my-card:project.control.initialize:mv3vm"])
 async def test_any_marker_not_owned_by_a_card_transaction_is_superseded(tmp_path, stuck_id):
-    """EMain 18:09Z: classify by ownership, not by prefix. The two live stuck ids are not ``<tx>:<authority key>``."""
+    """Classify by ownership, not by prefix. The two live stuck ids are not ``<tx>:<authority key>``."""
     service = _service(tmp_path)
     authority = _authority(operation="restart")
     await service.prepare_policy_change(owner_subject="user-1", authority=authority, mode=POLICY_ONCE,

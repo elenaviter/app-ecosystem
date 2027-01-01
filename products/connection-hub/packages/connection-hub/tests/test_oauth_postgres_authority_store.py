@@ -109,7 +109,7 @@ def _all_arguments(connection: _Connection) -> list[Any]:
 
 
 def _assert_family_locked_first(connection: _Connection) -> None:
-    """W408 review: the family row is locked before any generation row."""
+    """The family row is locked before any generation row."""
 
     kind, sql, _args, _depth = connection.calls[0]
     assert kind == "execute"
@@ -142,12 +142,12 @@ async def test_ensure_schema_installs_device_authority_in_one_transaction() -> N
     assert connection.transaction_exits == 1
     assert len(connection.calls) == 3
     assert all(depth == 1 for _kind, _sql, _args, depth in connection.calls)
-    # W880: the transaction first takes the schema's advisory lock, so concurrent loads serialize.
+    # The transaction first takes the schema's advisory lock, so concurrent loads serialize.
     assert "pg_advisory_xact_lock" in connection.calls[0][1]
     assert connection.calls[0][2] == (f"{store.schema}:connection-hub-oauth-authority-schema",)
     assert "connection_hub_oauth_credential_families" in connection.calls[1][1]
     assert TABLE_PROFILE_DEVICES in connection.calls[2][1]
-    # W414: the device grant migration is never part of schema setup; the
+    # The device grant migration is never part of schema setup; the
     # release runs it only after every process checks Card continuity.
     assert not any("UPDATE" in sql for _kind, sql, _args, _depth in connection.calls)
 
@@ -600,7 +600,7 @@ async def test_card_lifecycle_uses_stable_id_in_one_transaction() -> None:
     ]
     assert all(depth == 1 for _kind, _sql, _args, depth in connection.calls)
     assert all("refresh-bearer" not in args for _kind, _sql, args, _depth in connection.calls)
-    # W408 review: the Card's families are locked in id order before generations.
+    # The Card's families are locked in id order before generations.
     assert "ORDER BY family_id" in connection.calls[0][1]
     assert "FOR UPDATE" in connection.calls[0][1]
     assert connection.calls[0][2] == ("aut_card",)
@@ -915,7 +915,7 @@ async def test_card_credential_lifecycle_executes_against_real_postgres() -> Non
 
 @pytest.mark.asyncio
 async def test_card_credentials_absolute_expiry_is_replay_safe_against_real_postgres() -> None:
-    # W582 (Ops gate 3): one absolute deadline; a replay bumps no revision; a
+    # One absolute deadline; a replay bumps no revision; a
     # past deadline really expires; a Card with nothing live is a named no-op.
     dsn = os.environ.get("CONNECTION_HUB_TEST_POSTGRES_DSN")
     if not dsn:
@@ -957,7 +957,7 @@ async def test_card_credentials_absolute_expiry_is_replay_safe_against_real_post
         assert await store.set_card_credentials_expiry("aut_card", past) == "applied"
         assert (await revisions())[2] == past
         assert await store.get_access_grant_record("access-bearer") is None  # really expired
-        # Ops 13:19: an ended credential is never revived by a later deadline.
+        # An ended credential is never revived by a later deadline.
         assert await store.card_credentials_live("aut_card") is False
         ended = await revisions()
         assert await store.set_card_credentials_expiry("aut_card", deadline) == "no_active_credentials"
@@ -1025,7 +1025,7 @@ async def test_a_binding_is_revoked_by_its_pinned_digest_against_real_postgres()
                                       ttl_seconds=600)
         old = hashlib.sha256(b"old-bearer").hexdigest()
         assert await store.revoke_access_grant_by_digest(old) == "revoked"
-        assert await store.revoke_access_grant_by_digest(old) == "revoked"  # replay-stable (Ops N-O)
+        assert await store.revoke_access_grant_by_digest(old) == "revoked"  # replay-stable
         assert await store.revoke_access_grant_by_digest("0" * 64) == "absent"
         assert await store.get_access_grant_record("old-bearer") is None
         assert await store.get_access_grant_record("new-bearer") is not None  # the replacement is untouched
@@ -1044,7 +1044,7 @@ async def _capped_store():
     pool = await asyncpg.create_pool(dsn, min_size=2, max_size=4)
     store = PostgresOAuthAuthorityStore(pg_pool=pool, tenant=f"cap-test-{uuid.uuid4().hex}", project="w585")
     await store.ensure_schema()
-    await store.ensure_schema()  # W585: the additive DDL is idempotent
+    await store.ensure_schema()  # The additive DDL is idempotent
     return pool, store
 
 
@@ -1089,7 +1089,7 @@ async def test_w585_rotation_never_outlives_the_committed_card_cap_against_real_
         family, generation = await _family(pool, store)
         assert (family["cap"], family["card_revision"]) == (cap, 2)
         assert family["expires_at"] == cap and generation["expires_at"] == cap
-        # Ops: a caller cap HIGHER than the stored cap still takes the stored cap.
+        # A caller cap HIGHER than the stored cap still takes the stored cap.
         token = await store.rotate_refresh_token(token, RECORD, ttl_seconds=3600, expires_at_cap=cap + 1000)
         family, generation = await _family(pool, store)
         assert family["expires_at"] == cap and generation["expires_at"] == cap
@@ -1110,7 +1110,7 @@ async def test_w585_a_passed_cap_or_a_moved_incarnation_refuses_without_consumin
         token = await store.create_refresh_token(RECORD, ttl_seconds=3600)
         assert await store.set_card_credentials_expiry("aut_card", now + 600, card_revision=3) == "applied"
         # The caller read Card revision 2; the family is capped by revision 3.
-        # W585 C2: a typed, retryable refusal, distinct from the terminal None below.
+        # A typed, retryable refusal, distinct from the terminal None below.
         with pytest.raises(RefreshCardIncarnationMoved, match="refresh_card_incarnation_moved"):
             await store.rotate_refresh_token(token, RECORD, ttl_seconds=3600, card_incarnation=2)
         _, generation = await _family(pool, store)
@@ -1157,7 +1157,7 @@ async def test_w585_issuance_carries_the_cap_from_the_start() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("order", ["rotate_first", "effect_first", "concurrent"])
 async def test_w585_rotation_racing_the_lifetime_effect_never_passes_the_committed_cap(order) -> None:
-    # Ops gate (a): rotation versus the credential_lifetime FINISH, in both orders and concurrently.
+    # Rotation versus the credential_lifetime FINISH, in both orders and concurrently.
     import asyncio
     pool, store = await _capped_store()
     try:
@@ -1188,7 +1188,7 @@ async def test_w585_rotation_racing_the_lifetime_effect_never_passes_the_committ
 
 @pytest.mark.asyncio
 async def test_w585_a_stale_lifetime_effect_never_moves_the_access_binding() -> None:
-    # Ops W1 (14:25): the binding is revision-guarded like the family. A replayed revision-3
+    # The binding is revision-guarded like the family. A replayed revision-3
     # effect after the revision-5 cap moves neither the family nor the access binding.
     pool, store = await _capped_store()
     try:
@@ -1224,7 +1224,7 @@ async def test_w585_a_stale_lifetime_effect_never_moves_the_access_binding() -> 
 
 @pytest.mark.asyncio
 async def test_w585_issuance_through_the_public_facade_carries_the_cap_against_real_postgres() -> None:
-    # Infra and Ops, 16:13: the SDK issues through GrantStore, never the authority directly.
+    # The SDK issues through GrantStore, never the authority directly.
     pool, store = await _capped_store()
     try:
         now = int(time.time())
@@ -1249,7 +1249,7 @@ async def test_w585_issuance_through_the_public_facade_carries_the_cap_against_r
 
 @pytest.mark.asyncio
 async def test_w585_c2_the_facade_names_a_moved_incarnation_and_keeps_the_token_against_real_postgres() -> None:
-    """W585 C2: the SDK rotates through GrantStore. A moved incarnation reaches it typed, not as
+    """The SDK rotates through GrantStore. A moved incarnation reaches it typed, not as
     GrantStoreUnavailable and not as the terminal None, and the presented token stays usable."""
     pool, store = await _capped_store()
     try:
@@ -1294,7 +1294,7 @@ async def test_w585_the_redis_fallback_bounds_issuance_by_the_cap() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cap_source", ["stored", "caller"])
 async def test_w585_a_rotation_that_waits_on_the_family_lock_past_its_cap_is_refused_unconsumed(cap_source) -> None:
-    """Ops' gate (16:14): session A holds the family lock across the cap deadline;
+    """Session A holds the family lock across the cap deadline;
     session B's rotation, which began before the deadline, must refuse and leave
     the presented generation unconsumed. now() (the transaction start) passed it."""
 
@@ -1345,7 +1345,7 @@ async def _release(pool, holder, lock):
 
 @pytest.mark.asyncio
 async def test_w585_a_no_cap_rotation_that_waits_past_the_generation_expiry_is_refused_unconsumed() -> None:
-    """Ops T5 (16:32): no cap at all, so only generation_live and family_live
+    """No cap at all, so only generation_live and family_live
     guard; both read the clock after the lock."""
 
     import asyncio
@@ -1368,7 +1368,7 @@ async def test_w585_a_no_cap_rotation_that_waits_past_the_generation_expiry_is_r
 
 @pytest.mark.asyncio
 async def test_w585_a_retry_that_waits_past_the_family_end_mints_nothing_and_revives_nothing() -> None:
-    """Ops C1 (16:32): the W408 retry branch decided with now() after the lock,
+    """The retry branch decided with now() after the lock,
     so a retry that started before the family ended minted a successor and
     revived the family to +ttl."""
 

@@ -201,7 +201,7 @@ export async function signedInAccount(): Promise<SignedInAccount | null> {
 }
 
 /**
- * "Not you? Switch account" (W304 finding 26): end this session and sign in
+ * "Not you? Switch account": end this session and sign in
  * again, coming back to `returnTo` (the same consent page and device code).
  */
 export async function switchPlatformAccount(returnTo = window.location.href): Promise<void> {

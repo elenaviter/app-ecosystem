@@ -67,7 +67,7 @@ function announce(projectRef: string, connectionState: string): void {
   if (window.parent !== window) window.parent.postMessage(message, '*');
 }
 
-// The GitHub key and commit email on a person's project My Card (W371).
+// The GitHub key and commit email on a person's project My Card.
 export function MyCardGithubSection({
   projectRef,
   openParams,
@@ -275,7 +275,7 @@ export function MyCardGithubSection({
         ) : null}
       </div>
       {error ? <div className="error" role="alert">{error}</div> : null}
-      {/* W1347: the person's own Anonymize switch (the same one as on the board; one browser-storage key). */}
+      {/* The person's own Anonymize switch (the same one as on the board; one browser-storage key). */}
       <div className="my-card-anonymize"><AnonymizeSwitch /></div>
     </div>
   );

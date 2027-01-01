@@ -55,7 +55,7 @@ class DelegatedCardCredential:
     # When the gateway stops honouring a socket admitted with this bearer
     # (epoch seconds; 0 when unknown). It stores the bearer's expiry at connect
     # and refuses every publish after it, although the Card is active, so the
-    # client renews the session shortly before (W1140). Never presented.
+    # client renews the session shortly before. Never presented.
     session_expires_at: int = 0
 
     @classmethod

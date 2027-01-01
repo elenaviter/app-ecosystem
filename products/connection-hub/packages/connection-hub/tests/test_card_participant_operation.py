@@ -1,6 +1,6 @@
-"""W502: ``card_transaction_participant``, the Hub participant driven by another application's coordinator.
+"""``card_transaction_participant``, the Hub participant driven by another application's coordinator.
 
-A fake Problem Board authority signs real ``card-transaction-authority.v2``
+A fake the project host authority signs real ``card-transaction-authority.v2``
 responses for one GlobalIntent; the Hub side is the real participant, Card
 store, authority reader and intent source. Requests carry the real admission
 proof. Every authenticated answer must pass the shared verify_participant_answer.
@@ -66,7 +66,7 @@ class _NoLocal:
 
 
 class _World:
-    """PB-initiated transactions, looked up as PB does: by (project_ref, transaction_id)."""
+    """host-initiated transactions, looked up as the project host does: by (project_ref, transaction_id)."""
 
     def __init__(self, store, service, records):
         self.store, self.service = store, service
@@ -116,7 +116,7 @@ class _World:
             decision = self.decided.get(transaction_id, "undecided")
             if phase == "decision" and decision == "undecided":
                 raise TransactionAuthorityRefused("authority_decision_pending")
-            if phase == "stage" and decision != "undecided":  # PB's stage window closes at the decision
+            if phase == "stage" and decision != "undecided":  # the project host's stage window closes at the decision
                 raise TransactionAuthorityRefused("authority_late_stage")
             intent = record.intent
             unsigned = {
@@ -165,7 +165,7 @@ def _request(action, *, transaction_id=TX, decision=None, limit=None, cursor=Non
 
 
 def _verified(response, request):
-    """PB's verifier, as the shared helper does it: every request field echoed, the proof exact and fresh."""
+    """The project host's verifier, as the shared helper does it: every request field echoed, the proof exact and fresh."""
     from service_foundation.coordination.participant_answer import verify_participant_answer
 
     unsigned_request = {name: request[name] for name in REQUEST_FIELDS}
@@ -244,7 +244,7 @@ async def test_an_authority_answer_naming_another_project_is_refused(tmp_path):
 
 @pytest.mark.asyncio
 async def test_one_caller_serves_two_projects(tmp_path):
-    # EMain #605: per-scope binding, so one PB caller stages and finishes in each of its projects.
+    # Per-scope binding, so one caller of the project host stages and finishes in each of its projects.
     from connection_hub.delegated_credentials.cards.card_participant import candidate_value, hub_participant_input
 
     world, before, after = await _world(tmp_path)
@@ -281,7 +281,7 @@ async def test_an_unknown_transaction_is_a_signed_refusal(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_refused_prepare_then_the_authoritys_abort_finishes_with_a_tombstone(tmp_path):
-    # EMain R2: the base moved, prepare is refused (signed), PB aborts, finish(aborted) is receipted.
+    # The base moved, prepare is refused (signed), the project host aborts, finish(aborted) is receipted.
     world, before, after = await _world(tmp_path)
     await world.service.commit(replace(before, card_revision=before.card_revision + 1, label="moved"),
                                subject_hash=VECTORS["accepted"]["participant_input"]["target_scope"],
@@ -412,7 +412,7 @@ def test_short_caller_keys_are_refused_at_configuration():
 
 @pytest.mark.asyncio
 async def test_the_authenticated_request_is_frozen_before_any_await(tmp_path):
-    # CodeApp 19:35: a caller object mutated during the nonce await must not move the dispatch.
+    # A caller object mutated during the nonce await must not move the dispatch.
     world, before, after = await _world(tmp_path)
     request = _request("prepare")
 
@@ -432,7 +432,7 @@ async def test_the_authenticated_request_is_frozen_before_any_await(tmp_path):
 
 @pytest.mark.asyncio
 async def test_composition_runs_only_after_a_request_authenticates(tmp_path):
-    # EMain #607 N1: an unauthenticated call never reaches the decision store's first creation.
+    # An unauthenticated call never reaches the decision store's first creation.
     world, before, after = await _world(tmp_path)
     composed = []
 

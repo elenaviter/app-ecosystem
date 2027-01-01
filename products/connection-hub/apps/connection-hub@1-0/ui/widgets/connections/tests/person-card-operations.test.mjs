@@ -11,7 +11,7 @@ import {
   resourceForPersonCard,
 } from '../src/features/delegatedAccess/personCardOperations.ts'
 
-// Operator, 2026-09-26 (W360): a person's Control Card offered the coordinator
+// A person's Control Card offered the coordinator
 // levers ("Newly advertised, not granted — Add to card"), which the board
 // decides for a person by role alone. The catalog marks them
 // `person_card: false`; a person's Control Card does not offer them, and every
@@ -49,9 +49,9 @@ test('only an explicit false leaves an operation off a person\'s Card', () => {
   assert.equal(offeredOnPersonCard({ person_card: false }), false)
 })
 
-// W560 + W739: the role-only outer operations stay in the row (so Save keeps them exactly as held) and are
-// managed: shown disabled as "Set by the application", never hidden (operator, 2026-10-11: "we still show
-// this (simply disabled)", "ie.. we must"). Named-service tools keep the W360 narrowing for Save.
+// The role-only outer operations stay in the row (so Save keeps them exactly as held) and are
+// managed: shown disabled as "Set by the application", never hidden (the rule: "we still show
+// this (simply disabled)", "ie.. we must"). Named-service tools keep the narrowing for Save.
 test('a person\'s Control Card keeps every outer operation; the role-only ones are managed and shown', () => {
   const offered = resourceForPersonCard(ROW)
   assert.deepEqual(offered.operations.map((op) => op.name), ROW.operations.map((op) => op.name))
@@ -89,7 +89,7 @@ test('the editor narrows the catalog only for a project person\'s or invitation\
   assert.doesNotMatch(panel, /<CatalogDriftNotice drift=\{(record|item)\.catalog_drift\} \/>/)
 })
 
-// Operator, 2026-09-27: after the board's catalog changed, the LinkedIn admin's
+// After the board's catalog changed, the LinkedIn admin's
 // person Control Card listed project.people.invite and set_role as "changed,
 // suspended until you accept". Both are marked role-only: the drift review of
 // a person's Card lists them neither as changed nor as newly advertised.

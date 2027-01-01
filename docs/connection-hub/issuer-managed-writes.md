@@ -334,7 +334,7 @@ write, grant, finalization or bootstrap occurs during read. This is an internal
 authenticated orchestration result, not a browser/Team listing API.
 
 The source and focused author tests do not qualify actual mounted human
-authentication, PB fresh policy/durable cross-process nonce storage, or the
+authentication, the project app's fresh policy/durable cross-process nonce storage, or the
 combined candidate. Those remain exact-source independent activation gates.
 
 ## Separately authorized full snapshots

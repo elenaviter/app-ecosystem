@@ -1,7 +1,7 @@
 """PKCE values for a browser authorization.
 
 Adapted from KDCube's ``kdcube_cli.management.pkce`` (MIT, same copyright
-holder) so the caller layer needs no KDCube package (W322).
+holder) so the caller layer needs no KDCube package.
 """
 
 from __future__ import annotations

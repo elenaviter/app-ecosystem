@@ -1,7 +1,7 @@
-"""Operations a person's Control Card is not offered (W360, operator review 2026-09-26).
+"""Operations a person's Control Card is not offered.
 
 A service marks an operation ``person_card: false`` when it decides that
-operation for a person by role alone (for Problem Board: the coordinator
+operation for a person by role alone (for the project host: the coordinator
 levers and the people and project Control Card operations). Connection Hub
 publishes the mark to the Card editor, which leaves those operations off a
 project person's Control Card. It is presentation: an unmarked operation is

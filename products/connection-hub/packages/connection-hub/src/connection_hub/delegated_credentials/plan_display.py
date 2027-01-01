@@ -46,7 +46,7 @@ def selection_display(card: Mapping[str, Any]) -> dict[str, Any]:
 
     The one display of a Card's selection: ``plan_display`` shows every
     before and after image with it, and other displays reuse it rather than
-    decoding a Card themselves (W613).
+    decoding a Card themselves.
     """
     return {
         "resource_grants": copy.deepcopy(card["resource_grants"]),
@@ -103,13 +103,13 @@ def plan_display(
             raise _refuse("card_plan_display_candidate_changed")
         kind = DISPLAY_KINDS.get(candidate.issuer_kind)
         if kind is None and not candidate.issuer_kind and candidate.control_card is not None:
-            # W638: an owner's own Card bound under a project's Control (a project agent Card).
+            # An owner's own Card bound under a project's Control (a project agent Card).
             kind = "agent_card"
         if (kind is None and not candidate.issuer_kind and candidate.control_card is None
                 and member.get("action") in {"detach", "revoke"} and isinstance(originals[key], Mapping)):
-            # W639: the same agent Card becomes unbound in the candidate. Its
+            # The same agent Card becomes unbound in the candidate. Its
             # exact original, checked below, carries the project-Control edge.
-            # W1055: a replaced agent Card leaves P and ends in one revoke member.
+            # A replaced agent Card leaves P and ends in one revoke member.
             try:
                 original_for_kind = CardAuthority.from_mapping(originals[key])
             except (CardRecordError, TypeError, ValueError) as exc:
@@ -119,7 +119,7 @@ def plan_display(
         if (kind is None and not candidate.issuer_kind and candidate.control_card is None
                 and candidate.card_kind == "automation" and member.get("action") == "revoke"
                 and "retired_by_project_deletion" in dict(candidate.provenance or {})):
-            # W1165: a deleted project's resident Card, revoked by that project's retirement
+            # A deleted project's resident Card, revoked by that project's retirement
             # (card_lifecycle_plan.PROJECT_RETIREMENT_PROVENANCE; the plan checked it is exactly one).
             kind = "resident_card"
         if kind is None:

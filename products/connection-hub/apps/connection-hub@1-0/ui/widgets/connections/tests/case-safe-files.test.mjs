@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 
 // macOS and Windows file systems ignore case, so OperationGroups.tsx and
 // operationGroups.ts were one file there: TypeScript resolved the wrong one and
-// reported 9 errors on main (W356; the board widget had the same collision with
+// reported 9 errors on main (the board widget had the same collision with
 // onboardingState). No two files in this widget may differ only by case.
 
 const root = fileURLToPath(new URL('..', import.meta.url))

@@ -1,4 +1,4 @@
-"""An owner shares an agent's Card with a named person, at view or edit (W319, slice 2).
+"""An owner shares an agent's Card with a named person, at view or edit.
 
 The share lives next to the Card in the Card store. View opens the Card
 read-only; edit also changes it, under the owner's storage key with the
@@ -186,9 +186,9 @@ def test_the_host_cannot_answer_shared_edit(tmp_path):
 
 
 def test_only_an_agent_card_is_shared_and_a_share_of_another_card_grants_nothing(tmp_path):
-    """Review on app-ecosystem#165: shared_edit acts without the project host.
+    """shared_edit acts without the project host.
 
-    A Problem Board worker's Card (automation, delegated to an integration
+    A project host worker's Card (automation, delegated to an integration
     client) and a resident agent's Card are shared; a person's My Card
     (automation, delegated to the person) and a connector Card are not.
     """
@@ -217,7 +217,7 @@ def test_only_an_agent_card_is_shared_and_a_share_of_another_card_grants_nothing
 
 
 def test_an_unconfigured_provider_keeps_a_view_shares_own_refusal(tmp_path):
-    """Review on app-ecosystem#187: a missing provider is unavailable (503), but a
+    """A missing provider is unavailable (503), but a
     view share's refusal to write still reaches the person, as with no port at all."""
 
     from connection_hub.delegated_credentials.project_agent_card_access import (

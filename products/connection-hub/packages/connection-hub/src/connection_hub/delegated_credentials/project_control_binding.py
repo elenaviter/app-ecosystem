@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W502: bind a person's project Control C under the project's Control Card P.
+"""Bind a person's project Control C under the project's Control Card P.
 
 The project host names P (``ProjectControlLocator``) in its decision or its
 invitation evidence; nothing in a request selects it. The deterministic id of
 an application Control is a consistency check on that locator, never a way to
 pick another Card. Create, redemption and the repair operation all bind
 through ``attach_control_card``, so the caller-writer gate decides it as an
-attach (Ops B1), the whole chain is composed before persistence, and the write
+attach, the whole chain is composed before persistence, and the write
 is fenced like every other.
 """
 
@@ -83,8 +83,8 @@ async def bind_project_control(
     """Bind C under P; the result names this person's outcome.
 
     ``bound`` and ``already_bound`` succeed (the same P again is a no-op). A
-    C bound to another P is moved only when that P is ended or absent (EMain
-    R3); a live other P is ``p_conflict``. A P edit never rebinds (R4).
+    C bound to another P is moved only when that P is ended or absent;
+    a live other P is ``p_conflict``. A P edit never rebinds (R4).
     """
     if locator is None:
         return {"ok": True, "outcome": "no_project_control"}
@@ -133,7 +133,7 @@ async def bound_at_creation(
 ) -> Any:
     """C's first revision, already bound under P, or a refusal; never an unbound C when P is named.
 
-    CodeApp (22:44): a C visible unbound in one write and bound in a later
+    A C visible unbound in one write and bound in a later
     one is a business atomicity gap. So create and redemption write C with
     its binding in revision 1: the same binding attach would record, the
     whole chain composed before the write, and the write gated as a

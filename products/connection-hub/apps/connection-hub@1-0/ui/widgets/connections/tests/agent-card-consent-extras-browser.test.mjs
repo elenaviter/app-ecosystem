@@ -1,7 +1,7 @@
 // The Agent Card consent review offers more access within the agent's Control and only adds;
 // a provider permission nobody holds is requested at its provider after saving the selection.
-// Mounted: the real DelegatedAccessPanel and store in Chromium, the Hub the recording bridge of the agent Card consent fixture
-// (tests/fixtures/w1018-agent-card-consent.tsx). The Card holds slides object.list; its Control also allows
+// Mount the real DelegatedAccessPanel and store in Chromium with a recording bridge.
+// The Card holds slides object.list. Its Control also allows
 // slides provider.about and object.upsert, sheets values.update, memories:read and the records_export tool.
 import assert from 'node:assert/strict'
 import test from 'node:test'
@@ -20,7 +20,7 @@ async function open(browser, origin, variant) {
     : route.request().url().startsWith(origin) ? route.continue() : route.abort())
   const errors = []
   page.on('pageerror', (error) => errors.push(String(error)))
-  const url = `${origin}tests/fixtures/w1018-agent-card-consent.html?variant=${variant}`
+  const url = `${origin}tests/fixtures/agent-card-consent.html?variant=${variant}`
   await page.goto(url, { waitUntil: 'load' })
   await page.waitForTimeout(2000)
   await page.goto(url, { waitUntil: 'domcontentloaded' })

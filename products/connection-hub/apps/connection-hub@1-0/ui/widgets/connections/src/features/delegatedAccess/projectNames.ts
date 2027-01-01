@@ -1,10 +1,10 @@
 /**
- * W1150 part 2: a project's access card is titled by the project's name, never its reference.
+ * A project's access card is titled by the project's name, never its reference.
  *
  * A project's access card is a credentialless Control card the board created; its stored label is the
  * project's reference (`work:project:…`), and nothing in the card carries the name. The board knows the
  * person's own projects, so it passes `project_names`, a small `{reference: name}` map, each time it opens
- * this panel. The panel keeps what it was told for the browser session (a name is not a card focus: W1150's
+ * this panel. The panel keeps what it was told for the browser session (a name is not a card focus: the
  * rule that a plain reopen forgets the focused card does not apply) and never asks for names itself.
  */
 

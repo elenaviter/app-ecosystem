@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W661 scope B (c): the one-off purge of FINISHED v1 Card intents (the cutover-window step).
+"""The one-off purge of FINISHED v1 Card intents (the cutover-window step).
 
 A v1 intent (``card-transactions/intents/<txn>.json``) stores full Card bodies: ``original`` and
 ``candidate`` for one Card, or the same per member of a group. Intent v2 stores links only and is

@@ -1,8 +1,8 @@
-"""W502 lane D: a Hub-owned sealed collection of Card read dependencies, held by reference.
+"""A Hub-owned sealed collection of Card read dependencies, held by reference.
 
 A project-wide step (the zero cutover, a migration) depends on every person's
 My Card, Control Card, authoritative absences and the distinct chain Cards. The
-W578 read set carries that list in the initiator's decision intent, so the
+read set carries that list in the initiator's decision intent, so the
 intent grows with the project. Here the Hub keeps the list once, as its OWN
 sealed collection, and the intent holds only a bounded reference:
 
@@ -18,7 +18,7 @@ sealed collection, and the intent holds only a bounded reference:
   nothing.
 - **root** is ``sha256(canonical {schema: card-read-set.v1, catalog, reads})``
   over the descriptors sorted by (subject_hash, access_id): byte-identical to
-  the W578 read-set candidate digest, so an initiator computes it from its own
+  the read-set candidate digest, so an initiator computes it from its own
   census and binds by equality.
 
 A descriptor is ``{subject_hash, access_id, revision}``: revision 0 is an
@@ -38,7 +38,7 @@ from .store import CardStorageError
 
 COLLECTION_HEADER_SCHEMA = "connection-hub.card-read-collection-header.v1"
 COLLECTION_LEAF_SCHEMA = "connection-hub.card-read-collection-leaf.v1"
-ROOT_SCHEMA = "connection-hub.card-read-set.v1"  # the W578 read-set candidate schema: root == its digest
+ROOT_SCHEMA = "connection-hub.card-read-set.v1"  # the read-set candidate schema: root == its digest
 # Two descriptors per person plus distinct chain Cards, for the census's 500 persons (card_read_set's bound).
 MAX_COLLECTION_READS = 2 * 500 + 24
 _HEX64 = re.compile(r"[0-9a-f]{64}\Z")
@@ -48,7 +48,7 @@ _HEADER_FIELDS = frozenset({"schema", "collection_id", "scope", "actor_subject",
 
 
 def collection_root(reads: Sequence[Mapping[str, Any]], catalog: str = "") -> str:
-    """The root over sorted descriptors: the W578 read-set candidate digest of the same reads."""
+    """The root over sorted descriptors: the read-set candidate digest of the same reads."""
     return sha256_hex(canonical_json_bytes({
         "schema": ROOT_SCHEMA, "catalog": catalog,
         "reads": sorted((dict(read) for read in reads), key=lambda read: (read["subject_hash"], read["access_id"]))}))
@@ -92,7 +92,7 @@ def validate_header(raw: Any, collection_id: str) -> dict[str, Any]:
             or raw["collection_id"] != collection_id
             or any(type(raw[name]) is not str or not raw[name] for name in ("scope", "actor_subject", "request_id"))
             or type(raw["deadline"]) is not int or raw["deadline"] <= 0
-            # A collection exists to carry reads by reference; a catalog-only hold is the W578 read set
+            # A collection exists to carry reads by reference; a catalog-only hold is the read set
             # (already bounded), so a sealed collection, like its reference, holds at least one read.
             or type(raw["count"]) is not int or not 1 <= raw["count"] <= MAX_COLLECTION_READS
             or type(raw["root"]) is not str or not _HEX64.fullmatch(raw["root"])
@@ -164,9 +164,9 @@ async def resolve_collection(store: Any, collection_id: str) -> tuple[dict[str, 
     return header, reads
 
 
-# ── retention (W651): a collection is deleted once its deadline passed and no in-flight transaction names it ──
+# ── retention: a collection is deleted once its deadline passed and no in-flight transaction names it ──
 #
-# Horizon ZERO beyond the deadline (Main, 2026-10-09 00:05Z): no decision outlives its collection
+# Horizon ZERO beyond the deadline: no decision outlives its collection
 # (``_bound_intent``), a first PREPARE after the deadline refuses (``card_read_collection_expired``), and a
 # decided transaction's fences hold nothing; every remaining user is an in-flight receipt or entry, which
 # ``transaction_store.protected_collections`` reads. The caller holds this collection's lock (taken
@@ -187,7 +187,7 @@ async def expired_collection_ids(store: Any, *, now: int, limit: int) -> list[st
 
     Each call reads at most ``4 * limit + 64`` headers, resuming after a durable cursor
     (``card-collection-sweep-cursor.json``) and wrapping to the start after the last id, so live or
-    protected collections never starve an expired one (CodeApp, 2026-10-09). The cursor is a hint
+    protected collections never starve an expired one. The cursor is a hint
     only: a lost or stale one restarts the scan; eligibility is always re-read under the lock.
     """
     scan = 4 * limit + 64
@@ -222,8 +222,8 @@ async def delete_collection(store: Any, collection_id: str) -> int:
     """Leaves first, header LAST, then the empty directories; idempotent. Returns the leaves removed.
 
     The header (the deadline) is removed only once NO leaf remains: a leaf that cannot be removed
-    refuses ``card_read_collection_delete_incomplete`` and keeps the header, so the next sweep retries
-    (CodeApp, 2026-10-09). A crash part-way leaves a header with fewer leaves: ``resolve_collection``
+    refuses ``card_read_collection_delete_incomplete`` and keeps the header, so the next sweep retries.
+    A crash part-way leaves a header with fewer leaves: ``resolve_collection``
     then refuses ``card_read_collection_incomplete`` (no PREPARE can use it) until a sweep finishes.
     """
     import asyncio

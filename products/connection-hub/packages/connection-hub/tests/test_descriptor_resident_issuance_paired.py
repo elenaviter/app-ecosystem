@@ -1,7 +1,7 @@
 """Paired resident lifecycle: real PG decisions/sessions/handles, files and Redis.
 
 Run on a qualified paired Hub/SDK source runner with both test DSNs and REDIS_URL.
-The shared W603 harness supplies real durable stores and Redis, with test
+The shared harness supplies real durable stores and Redis, with test
 ports for projection and local mutation/request locks. The SDK authority uses
 its real PostgreSQL session store with a test cache and synthetic signing key.
 Custody uses the SDK's file secrets manager across fresh compositions. These
@@ -34,7 +34,7 @@ from connection_hub.delegated_credentials.descriptor_resident_issuance import (
 )
 from test_agent_capability_control_sync import AGENT, APPLICATION, OWNER, _service, publish_then_sync
 from test_descriptor_agent_consent import _sync_arguments
-from test_w603_original_issuance import _world
+from test_original_issuance import _world
 
 USER = {"user_id": OWNER, "roles": ["kdcube:role:super-admin"]}
 EXPIRY_TEST_LEASE_SECONDS = 30

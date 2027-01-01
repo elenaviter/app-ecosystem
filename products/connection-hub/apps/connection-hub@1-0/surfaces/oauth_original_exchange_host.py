@@ -8,7 +8,7 @@ It uses the host's already activated authorities and the Hub's sole issuance
 decision. A configured-but-unavailable binding remains present and closed;
 it must never fall through to the older consume-and-mint path.
 
-No issued bearer is kept in secret custody (operator, 2026-10-09: "i need the stronger version now"):
+No issued bearer is kept in secret custody:
 the SDK re-signs the claims PostgreSQL stores and compares them with the sealed fingerprints, so the
 binding needs only the two signing keys, never a runtime-custody namespace.
 """
@@ -23,7 +23,7 @@ from connection_hub.delegated_credentials.cards.store import subject_hash_for
 from connection_hub.delegated_credentials.cards.version_link import is_version_link
 from connection_hub.delegated_credentials.oauth_issuance import OAuthIssuancePlan
 
-# The authority snapshot a W661 scope B plan no longer stores; the Hub derives it from the linked candidate.
+# The authority snapshot a plan no longer stores; the Hub derives it from the linked candidate.
 _DERIVED_PLAN_FIELDS = frozenset({"operations", "resource_grants", "resource_operations"})
 
 
@@ -118,7 +118,7 @@ class OriginalTarget:
         raw = row.get("plan")
         if not isinstance(raw, Mapping):
             raise OriginalExchangeHostingUnavailable("original_exchange_plan_mismatch")
-        # Since W661 scope B the stored plan keeps no authority snapshot (operations, resource grants and
+        # The stored plan keeps no authority snapshot (operations, resource grants and
         # operations): the Hub derives it from the linked candidate, as the authenticated plan above did.
         # Every field the row still stores must equal the authenticated plan's.
         derived = {name: value for name, value in plan.to_dict().items()
@@ -151,7 +151,7 @@ class OriginalTarget:
         return original, candidate
 
     async def _plan_card(self, raw: Mapping[str, Any], which: str, transaction_id: str) -> CardAuthority:
-        """One of the plan's Cards: a stored version link (W661 scope B) through the Hub's own link-aware read,
+        """One of the plan's Cards: a stored version link through the Hub's own link-aware read,
         which also checks the candidate's staging marker; an older plan's stored Card body as it is."""
         value = raw["intent"][which]
         if not is_version_link(value):
@@ -182,7 +182,7 @@ class OriginalTarget:
                 return current is None
             # The durable current must still be exactly the original this plan was built on. That original may
             # be revoked: a fresh, approved re-consent continues the same Card's revision chain on top of it
-            # (delegated-cards.md, W571). The candidate is required active by candidate(), and the committed
+            # (delegated-cards.md). The candidate is required active by candidate(), and the committed
             # and delivery fences below still require that exact active candidate.
             return current is not None and current[1].to_dict() == original.to_dict()
         return (result.state == "committed" and current is not None

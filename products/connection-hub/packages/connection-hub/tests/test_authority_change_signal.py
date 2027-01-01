@@ -171,7 +171,7 @@ async def test_the_stream_names_the_card_or_the_control_and_whether_the_access_e
 
 
 async def test_a_renewal_says_so_in_the_stream_and_is_not_announced(world):
-    """W2538: each agent's key is renewed every hour, and each announcement cost its computer a full report."""
+    """Each agent's key is renewed every hour, and each announcement cost its computer a full report."""
     await world.cards.commit_projection(_card("agent-1"), mutation_id="m1", ttl_seconds=3600)
     await world.heard()
     assert await world.cards.claim_transition(

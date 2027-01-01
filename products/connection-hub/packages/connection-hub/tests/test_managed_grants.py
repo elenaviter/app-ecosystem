@@ -1,8 +1,8 @@
-"""Application-managed grants (W661 S5): set by the owning application, never by a Card editor.
+"""Application-managed grants: set by the owning application, never by a Card editor.
 
 Operator, 2026-10-09: a permission that only the application's own operation may change is disabled
 in the Card editor and in the client Card upsert, and the feature is generic ("cards in connection hub
-do not know about PB"). A catalog resource row declares ``managed_grants``; the Hub exposes them to
+do not know about the project host"). A catalog resource row declares ``managed_grants``; the Hub exposes them to
 the editor and refuses a client create or update that adds or removes one. A synthetic application
 catalog is used here: nothing in the Hub names an application or a grant.
 """
@@ -151,7 +151,7 @@ async def test_the_editor_receives_the_managed_grants_of_a_resource():
     assert "managed_grants" not in row
 
 
-# W560: on a person's Control Card the application decides the operations it marks person_card: false.
+# On a person's Control Card the application decides the operations it marks person_card: false.
 def _person_connections():
     connections = _connections(managed=None)
     row = connections["delegated_credentials"]["oauth"]["resources"][0]
@@ -169,7 +169,7 @@ def test_a_person_control_change_is_any_role_decided_operation_whose_presence_di
     assert managed_operation_changes(config, {DECLARED_RESOURCE: ["item.read", "item.role_only"]},
                                      {DECLARED_RESOURCE: ["item.read"]}, **person) == [f"{DECLARED_RESOURCE}:item.role_only"]
     assert managed_operation_changes(config, {DECLARED_RESOURCE: ["item.steward"]}, held, **person) == [f"{DECLARED_RESOURCE}:item.role_only"]
-    # Not a person's Control Card: a person_card: false operation is editable (W360).
+    # Not a person's Control Card: a person_card: false operation is editable.
     assert managed_operation_changes(config, {DECLARED_RESOURCE: ["item.read"]}, held) == []
 
 
@@ -181,7 +181,7 @@ async def test_a_person_control_client_edit_cannot_tick_a_role_decided_operation
         resource_operations={DECLARED_RESOURCE: ["item.read", "item.role_only"]})
     assert person["ok"] is False and person["error"] == "managed_grant_not_editable", person
     assert person["grants"] == [f"{DECLARED_RESOURCE}:item.role_only"]
-    # Not a person's Control Card: the whole catalog stays editable (W360).
+    # Not a person's Control Card: the whole catalog stays editable.
     other = await service.update_access(USER, access_id=card.access_id,
         resource_grants={DECLARED_RESOURCE: ["app:read"]},
         resource_operations={DECLARED_RESOURCE: ["item.read", "item.role_only"]})
@@ -189,7 +189,7 @@ async def test_a_person_control_client_edit_cannot_tick_a_role_decided_operation
 
 
 # An operation whose required grants include a managed grant is itself managed, on every Card: the
-# operation field could otherwise grant or drop that grant's power (W661 S5 / W560, approved 10:28Z).
+# operation field could otherwise grant or drop that grant's power.
 @pytest.mark.asyncio
 async def test_an_operation_needing_a_managed_grant_is_listed_managed_and_locked_on_every_card():
     from connection_hub.delegated_credentials.managed_grants import managed_operations
@@ -211,7 +211,7 @@ async def test_an_operation_needing_a_managed_grant_is_listed_managed_and_locked
 
 
 
-# G1 (claude-test review of 97b86727): the guard is the DEFAULT of every Card write, so every client route
+# G1: the guard is the DEFAULT of every Card write, so every client route
 # (Control Card update, agent Card update, add operations, apply profile, create, update) is covered.
 def _profile_connections():
     connections = _connections()
@@ -259,7 +259,7 @@ def test_only_the_reset_paths_opt_out_of_the_guard():
 
 
 
-# G2 (claude-test re-review of 225f4d33): the OAuth consent paths persist a Card directly; both are guarded.
+# G2: the OAuth consent paths persist a Card directly; both are guarded.
 @pytest.mark.asyncio
 async def test_an_oauth_consent_requesting_a_managed_grant_is_refused_before_the_card_is_written():
     from connection_hub.delegated_credentials.caller_writer_gate import CallerWriteRefused
@@ -294,7 +294,7 @@ async def test_a_consent_extension_adding_a_managed_grant_is_refused():
     assert plain.get("error") != "managed_grant_not_editable", plain
 
 
-# L2, decided fail-CLOSED (Main 10:39Z): with the catalog unavailable no managed grant is known, so an OAuth
+# L2, decided fail-CLOSED: with the catalog unavailable no managed grant is known, so an OAuth
 # consent that changes the Card's authority is refused (retryable); a refresh and the application write pass.
 def _catalog_down(service):
     from connection_hub.delegated_credentials.catalog.resolver import CatalogUnavailable

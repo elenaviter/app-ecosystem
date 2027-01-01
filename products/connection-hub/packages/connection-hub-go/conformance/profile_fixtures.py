@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
-"""The profile operation fixtures pb calls, from the Python caller.
+"""The profile operation fixtures the client calls, from the Python caller.
 
 generate.py writes them as ../testdata/profile_operations.json:
 

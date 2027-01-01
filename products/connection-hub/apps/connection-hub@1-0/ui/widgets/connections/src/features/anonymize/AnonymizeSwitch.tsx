@@ -3,9 +3,9 @@ import { useEffect, useState } from 'react'
 import { anonymizeOn, setAnonymize, subscribeAnonymize } from './anonymizeState'
 
 export const ANONYMIZE_LABEL = 'Anonymize'
-export const ANONYMIZE_HINT = 'Shows stand-ins for every email, GitHub account and repository, here and on the board, until you turn it off. Only what is shown changes; nothing stored does.'
+export const ANONYMIZE_HINT = 'Shows stand-ins for every email, GitHub account and repository, until you turn it off. Only what is shown changes; nothing stored does.'
 
-/** W1347: the person's own switch, on their card. It is theirs only: it lives in their browser, not in the project. */
+/** The person's own switch, on their card. It is theirs only: it lives in their browser, not in the project. */
 export function AnonymizeSwitch() {
   const [on, setOn] = useState(anonymizeOn())
   useEffect(() => subscribeAnonymize(setOn), [])

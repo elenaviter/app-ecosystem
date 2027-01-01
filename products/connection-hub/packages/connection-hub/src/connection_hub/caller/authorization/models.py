@@ -204,7 +204,7 @@ _REFRESH_ATTEMPT_RE = re.compile(r"^[A-Za-z0-9_-]{16,256}$")
 
 
 def valid_refresh_attempt(value: Any) -> bool:
-    """Whether ``value`` is a well-formed refresh attempt id (W408)."""
+    """Whether ``value`` is a well-formed refresh attempt id."""
 
     return isinstance(value, str) and bool(_REFRESH_ATTEMPT_RE.fullmatch(value))
 
@@ -442,7 +442,7 @@ class OAuthTokenSet:
     scope: str = ""
     access_id: str | None = None
     card_kind: str | None = None
-    # W408: the id of the refresh this token is being renewed by, stored with
+    # The id of the refresh this token is being renewed by, stored with
     # the token before the request is sent. A refresh whose response was lost
     # is retried with the same id, which lets the server tell that retry from
     # reuse. Empty when no refresh is in flight.

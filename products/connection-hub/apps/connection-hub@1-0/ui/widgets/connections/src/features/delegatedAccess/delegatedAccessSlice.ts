@@ -46,12 +46,14 @@ import { applyReadIfReading, withKnownPolicies, withReadPolicies, type PolicyRea
 
 export interface DelegatedAccessState {
   platformUserId: string;
+  projectAccounts: boolean;
+  projectAccountsTakenOut: boolean;
   items: DelegatedAccessRecord[];
   /** One credentialless Card opened by an exact deep link. It is deliberately
    *  separate from `items`, because that normal caller-card list does not
    *  centrally enumerate Control Cards yet. */
   focusedCard?: DelegatedAccessRecord;
-  /** W260: the viewer's rights on a focused project-held person Control Card. */
+  /** The viewer's rights on a focused project-held person Control Card. */
   focusedViewer?: ProjectPersonControlViewer;
   grantOptions: DelegatedAccessGrantOption[];
   resources: DelegatedAccessResourceOption[];
@@ -65,7 +67,7 @@ export interface DelegatedAccessState {
   catalogLoaded: boolean;
   loadRequestId: string;
   busy: boolean;
-  /** W587: Control reads in flight; busy clears when the last one settles. */
+  /** Control reads in flight; busy clears when the last one settles. */
   controlReads: number;
   /** The current Control reads (thunk request ids). A read retired by an explicit retry or by leaving the
    *  Card is dropped from here: its late answer or refusal applies nothing and no longer holds busy. */
@@ -80,6 +82,8 @@ export interface DelegatedAccessState {
 
 const initialState: DelegatedAccessState = {
   platformUserId: '',
+  projectAccounts: false,
+  projectAccountsTakenOut: false,
   items: [],
   focusedCard: undefined,
   grantOptions: [],
@@ -168,7 +172,7 @@ export const loadControlCard = createAsyncThunk<
         request.data,
       );
       if (res?.ok === false) return rejectWithValue(resultError(res, 'Failed to load the Control Card'));
-      if (!res?.access) return rejectWithValue('Connection Hub returned no editable Card');
+      if (!res?.access) return rejectWithValue('This Card came back without anything to edit');
       if (res.access.state && res.access.state !== 'active') {
         return rejectWithValue('This Control Card is revoked. Linked callers remain closed until the application links an active Card.');
       }
@@ -181,7 +185,7 @@ export const loadControlCard = createAsyncThunk<
   },
 );
 
-/** W319: another person's agent Card, opened through a project the agent attends. */
+/** Another person's agent Card, opened through a project the agent attends. */
 export const loadProjectAgentCard = createAsyncThunk<
   DelegatedAccessRecord,
   ProjectAgentCardTarget,
@@ -194,7 +198,7 @@ export const loadProjectAgentCard = createAsyncThunk<
       const res = await postOp<ProjectAgentCardGetResult>(request.operation, request.data);
       if (res?.ok === false) return rejectWithValue(resultError(res, 'This Card could not be opened through the project'));
       const record = projectAgentCardRecord(res);
-      if (!record) return rejectWithValue('Connection Hub returned no Card');
+      if (!record) return rejectWithValue('This Card came back empty');
       return record;
     } catch (e) {
       return rejectWithValue(message(e));
@@ -263,7 +267,7 @@ export const grantAgentAccess = createAsyncThunk<
   async (args, { rejectWithValue }) => {
     try {
       const res = await postOp<DelegatedAccessCreateResult>('delegated_agent_grant_create', agentGrantWirePayload(args));
-      // W727: the Card committed but its invocation policy did not. The answer (its Card, the outcome) is
+      // The Card committed but its invocation policy did not. The answer (its Card, the outcome) is
       // kept, so the caller can pin the revision and retry exactly this grant; isPolicyPending tells it apart.
       if (isPolicyPending(res)) return res;
       if (res?.ok === false) return rejectWithValue(resultError(res, 'Failed to grant agent access'));
@@ -307,11 +311,11 @@ export interface UpdateDelegatedAccessArgs {
   compositionMode?: 'and' | 'or';
   properties?: Record<string, unknown>;
   projectPersonControl?: ProjectControlCoordinates;
-  /** W319: save another person's agent Card through the project path. */
+  /** Save another person's agent Card through the project path. */
   projectAgentCard?: ProjectAgentCardTarget;
-  /** W260: a project's Control Card opened through its project saves there too. */
+  /** A project's Control Card opened through its project saves there too. */
   projectControlCard?: ProjectControlCardTarget;
-  /** W755: the Once/Every-time policy for each operation this Save adds, {resource: {operation: mode}}. The
+  /** The Once/Every-time policy for each operation this Save adds, {resource: {operation: mode}}. The
    *  Save sends the whole Card once; the server finds what was added and applies these with it. */
   invocationModes?: Record<string, Record<string, 'always' | 'once'>>;
   /** Held choices outside the agent's Control the owner removes from the Card,
@@ -510,7 +514,7 @@ export const revokeDelegatedAccess = createAsyncThunk<
     accessId: string;
     expectedCardRevision?: number;
     projectPersonControl?: ProjectControlCoordinates;
-    /** W2212: the Card as the owner saw it, to compare with a fresh read before sending. */
+    /** The Card as the owner saw it, to compare with a fresh read before sending. */
     shown?: DelegatedAccessRecord;
   },
   { rejectValue: string }
@@ -518,7 +522,7 @@ export const revokeDelegatedAccess = createAsyncThunk<
   'delegatedAccess/revoke',
   async ({ accessId, expectedCardRevision, projectPersonControl, shown }, { rejectWithValue }) => {
     try {
-      // W2212: read the Card again; a refresh of its credential alone must not make
+      // Read the Card again; a refresh of its credential alone must not make
       // the first press fail, and a changed right must be seen before it goes.
       let sendRevision = expectedCardRevision;
       if (!projectPersonControl && shown && expectedCardRevision !== undefined) {
@@ -549,7 +553,7 @@ export const revokeDelegatedAccess = createAsyncThunk<
           : delegatedAccessRevokePayload(accessId, sendRevision),
       );
       if (res?.ok === false && res.error === 'card_transactions_direct_write_refused') {
-        // W502: a person leaves a project only through the project's own removal, which
+        // A person leaves a project only through the project's own removal, which
         // ends their Control and My Card together; this panel cannot do it alone.
         if (projectPersonControl?.kind === 'person') return rejectWithValue(PERSON_REMOVAL_GUIDANCE);
         return rejectWithValue(res.message || 'Coordinated Card changes are unavailable. Your current Card and access are kept.');
@@ -630,7 +634,7 @@ const delegatedAccessSlice = createSlice({
   initialState,
   reducers: {
     /** An explicit retry, or leaving the Card, retires every outstanding Control read: they stop holding busy,
-     *  and their late answers or refusals apply nothing (2026-10-09 CodeApp return on #717). */
+     *  and their late answers or refusals apply nothing. */
     retireControlReads(state) {
       if (!state.controlReadIds.length) return;
       state.controlReadIds = [];
@@ -647,7 +651,7 @@ const delegatedAccessSlice = createSlice({
       state.error = '';
     },
     /** A linked Control Card read that was refused, or answered with another Card, puts back the Card that
-     *  was open before it: a Card opened through a project lives only in this slot (#871 review). */
+     *  was open before it: a Card opened through a project lives only in this slot. */
     restoreFocusedCard(
       state,
       action: PayloadAction<{ card?: DelegatedAccessRecord; viewer?: ProjectPersonControlViewer }>,
@@ -673,6 +677,8 @@ const delegatedAccessSlice = createSlice({
         state.loading = false;
         state.catalogLoaded = true;
         state.platformUserId = action.payload.platform_user_id || '';
+        state.projectAccounts = action.payload.project_accounts === true;
+        state.projectAccountsTakenOut = action.payload.project_accounts_taken_out === true;
         const listed = withKnownPolicies(state.items, action.payload.items || []);
         state.items = listed.items;
         state.policyReads = listed.reads;
@@ -724,7 +730,7 @@ const delegatedAccessSlice = createSlice({
       })
       .addCase(loadProjectAgentCard.fulfilled, (state, action) => {
         state.focusedCard = action.payload;
-        // W587: a newer read also replaces the list row, so no row shows an older copy.
+        // A newer read also replaces the list row, so no row shows an older copy.
         state.items = withNewerCard(state.items, action.payload);
       })
       .addCase(loadProjectAgentCard.rejected, (state, action) => {
@@ -745,7 +751,7 @@ const delegatedAccessSlice = createSlice({
         if (state.controlReads === 0) state.busy = false;
         state.focusedCard = action.payload.access;
         state.focusedViewer = action.payload.viewer;
-        // W587: a newer read also replaces the list row, so no row shows an older copy.
+        // A newer read also replaces the list row, so no row shows an older copy.
         state.items = withNewerCard(state.items, action.payload.access);
       })
       .addCase(loadControlCard.rejected, (state, action) => {
@@ -815,7 +821,7 @@ const delegatedAccessSlice = createSlice({
         if (action.payload.status === 409) {
           // The card the server returned is the current one; the editor reopens
           // on it instead of retrying against the view it had. Any other 409
-          // names its own reason (live 10 Oct 22:49Z: a managed refusal read as
+          // names its own reason (live: a managed refusal read as
           // "changed" and hid which check refused).
           state.error = isStaleEditRefusal(action.payload)
             ? 'This access changed while you were editing it. The latest version is shown; review and save again.'
@@ -906,7 +912,7 @@ const delegatedAccessSlice = createSlice({
         if (!policy) return;
         const withPolicy = (item: DelegatedAccessRecord): DelegatedAccessRecord => withInvocationPolicy(item, policy);
         state.items = state.items.map(withPolicy);
-        // W872: the editor shows the focused read when its card_revision equals the listed one, and a policy
+        // The editor shows the focused read when its card_revision equals the listed one, and a policy
         // write does not move card_revision. Updating only the list left the switch on its old mode until the
         // Card was read again.
         if (state.focusedCard) state.focusedCard = withPolicy(state.focusedCard);

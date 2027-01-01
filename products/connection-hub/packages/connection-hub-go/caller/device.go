@@ -287,7 +287,6 @@ type deviceAuthorization struct {
 	succession                   *successionProof
 	presenter                    DevicePresenter
 	timeoutSeconds               float64
-	wait                         *signInWait
 }
 
 // authorizeDevice is DeviceAuthorizationFlow.authorize_discovered.
@@ -296,18 +295,14 @@ func (c *oauthClient) authorizeDevice(ctx context.Context, clock deviceClock, re
 	if !server.SupportsDeviceAuthorization || server.DeviceAuthorizationEndpoint == "" {
 		return oauthGrant{}, authorizationError("oauth_device_authorization_unsupported", "The authorization server does not support device login.")
 	}
-	registration, err := askPatiently(ctx, request.wait, func() (oauthClientRegistration, error) {
-		return c.registerDeviceClient(ctx, server, request.registration)
-	})
+	registration, err := c.registerDeviceClient(ctx, server, request.registration)
 	if err != nil {
 		return oauthGrant{}, err
 	}
-	prompt, err := askPatiently(ctx, request.wait, func() (DeviceAuthorizationPrompt, error) {
-		return c.requestDeviceAuthorization(ctx, server, registration, deviceAuthorizationRequest{
-			resource: request.authorizationResource, scope: request.scope,
-			requestedAccessID: request.requestedAccessID, continuityRefreshToken: request.continuityRefreshToken,
-			succession: request.succession,
-		})
+	prompt, err := c.requestDeviceAuthorization(ctx, server, registration, deviceAuthorizationRequest{
+		resource: request.authorizationResource, scope: request.scope,
+		requestedAccessID: request.requestedAccessID, continuityRefreshToken: request.continuityRefreshToken,
+		succession: request.succession,
 	})
 	if err != nil {
 		return oauthGrant{}, err

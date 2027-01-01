@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 Elena Viter
 
-"""W661: one per-Card file naming the Hub-local operation in flight on that Card.
+"""One per-Card file naming the Hub-local operation in flight on that Card.
 
-Operator, 10 Oct: "never nothing is being scanned". A writer that must not publish around an in-flight
+The rule: "never nothing is being scanned". A writer that must not publish around an in-flight
 issuer update or lifecycle intent reads ``<card>/inflight.json`` = ``{kind, txn}`` directly, instead of
-listing the in-flight queue folders (EMain, 16:57Z).
+listing the in-flight queue folders.
 
 The file is written under the Card's mutation lock BEFORE the operation's queue entry and removed AFTER it
 retires, so a Card with an unfinished operation always names it. At most one such operation is in flight per

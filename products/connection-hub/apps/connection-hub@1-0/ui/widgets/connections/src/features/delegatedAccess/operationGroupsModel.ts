@@ -1,5 +1,5 @@
-// W260 (operator ruling, 2026-09-26): a service declares how its operations are
-// grouped (for Problem Board: Review, Work, Plan, People) in its catalog, and
+// A service declares how its operations are
+// grouped (for the project host: Review, Work, Plan, People) in its catalog, and
 // the Card editor groups by it. No client builds its own grouping.
 //
 // Each operation may carry `group`; the resource or namespace carries

@@ -1,4 +1,4 @@
-"""W502 v2: the Hub verifies a signed authority response over the ONE generic decision record."""
+"""The Hub verifies a signed authority response over the ONE generic decision record."""
 
 from __future__ import annotations
 
@@ -49,7 +49,7 @@ def _record(state="preparing", decided_at=None, *, candidate=CANDIDATE, stored_c
 
 
 def _sign(record, *, phase="stage", echo=ECHO, timestamp=NOW, mutate=None):
-    """A reference signer of the agreed framing (CodeApp 16:58); Apps' own is cross-checked below."""
+    """A reference signer of the agreed framing; Apps' own is cross-checked below."""
     from service_foundation.coordination.durable_wire import participant_projection
     candidates = record.intent.as_mapping()["payload"]["participant_candidates"]
     unsigned = {

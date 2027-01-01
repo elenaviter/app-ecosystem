@@ -1,4 +1,4 @@
-// W1018 A: a hosted agent's consent opens its own Agent Card. Operator, 2026-11-07: "W1018 - A".
+// A hosted agent's consent opens its own Agent Card.
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
@@ -24,7 +24,7 @@ function request(values) {
 }
 
 test('the agent_card_consent marker selects Card consent review', () => {
-  // The SDK account-binding link as the W1018 retest received it (rows 3 and 4), with the marker.
+  // The SDK account-binding link as the retest received it (rows 3 and 4), with the marker.
   const consent = request({ agent_card_consent: '1', agent_client_id: CLIENT, resource: NAMED, claims: '', account_claim: 'slides:read' })
   assert.deepEqual(consent, {
     clientId: CLIENT, accessId: undefined, resource: NAMED, claims: [], namespace: undefined,
@@ -133,7 +133,7 @@ test('a proposal adds the account claim to the Card scope and never removes one'
 test('a requested operation is offered only inside the agent\'s Control', () => {
   const control = { slides: ['provider.about', 'object.list'] }
   assert.equal(requestedOperationInControl(control, 'slides', 'object.list'), true)
-  // W1018 finding 1: provider.capabilities was outside the Control and was still preselected.
+  // Provider.capabilities was outside the Control and was still preselected.
   assert.equal(requestedOperationInControl(control, 'slides', 'provider.capabilities'), false)
   assert.equal(requestedOperationInControl({ slides: ['*'] }, 'slides', 'provider.capabilities'), true)
   assert.equal(requestedOperationInControl(control, undefined, undefined), true, 'an account-only request names no operation')

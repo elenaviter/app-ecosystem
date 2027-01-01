@@ -1,4 +1,4 @@
-"""W2642: a person allows the coordinator to hand its role over. Only who may move the role can allow it."""
+"""A person allows the coordinator to hand its role over. Only who may move the role can allow it."""
 
 from __future__ import annotations
 
@@ -135,3 +135,49 @@ def test_replacing_a_shared_agent_is_allowed_by_its_own_name_only(hub):
     assert hub.permits("rotate_shared")["ok"] is True
     assert hub.permits("rotate_shared", machine="laptop")["error"] == "agent_launch_consent_outside_scope"
     assert hub.permits("approve")["error"] == "agent_launch_consent_outside_scope"
+
+
+@pytest.mark.parametrize("answer", [
+    {"ok": False, "status": 503, "error": {"code": "work_project_authorization_unavailable"}},
+    {"ok": False, "status": 500}, {"ok": False}, {"ok": False, "status": 401}, {"ok": False, "status": 408}, {"ok": False, "status": 429},
+    {"ok": False, "status": "403"}, {}, None])
+def test_a_host_that_cannot_say_is_not_shown_as_an_empty_choice(hub, monkeypatch, answer):
+    assert hub.consent("grant", SCOPE)["ok"] is True
+    saved = hub.state.scope
+
+    async def call(**_):
+        if answer is None:
+            raise TimeoutError
+        return answer
+
+    monkeypatch.setattr(service, "call_bundle_operation", call)
+    for action, scope in (("read", None), ("grant", WITH_IT)):
+        heard = hub.consent(action, scope)
+        assert (heard["ok"], heard["error"], heard["status"]) == (False, "agent_launch_consent_unavailable", 503)
+    assert hub.state.scope == saved and hub.state.saves == 1
+
+
+@pytest.mark.parametrize("missing", [{"owner_subject": None}, {"owner_subject": ""}, {"machines": None}, {"machines": "studio"}])
+def test_a_yes_that_is_not_whole_is_not_shown_as_an_empty_choice(hub, missing):
+    hub.state.host = {"may_hand_over": True, **missing}
+    assert (hub.consent("read")["error"], hub.consent("read")["status"]) == ("agent_launch_consent_unavailable", 503)
+    if "owner_subject" in missing:
+        assert hub.consent("grant", SCOPE)["error"] == "agent_launch_consent_unavailable"
+        assert hub.state.saves == 0
+
+
+def test_another_person_than_the_host_names_is_a_no(hub):
+    hub.state.host = {"owner_subject": "ben", "machines": [{"host_id": "studio"}]}
+    shown = hub.consent("read")
+    assert (shown["ok"], shown["eligible"], shown["machines"]) == (True, False, [])
+    assert hub.consent("grant", SCOPE)["error"] == "agent_launch_consent_selected_owner_required"
+
+
+def test_a_plain_no_of_the_host_stays_a_no(hub):
+    assert hub.consent("grant", SCOPE)["ok"] is True
+    hub.state.host = {"ok": False, "status": 403}
+    shown = hub.consent("read")
+    assert (shown["ok"], shown["eligible"], shown["machines"]) == (True, False, [])
+    refused = hub.consent("grant", WITH_IT)
+    assert (refused["error"], refused["status"]) == ("agent_launch_consent_selected_owner_required", 403)
+    assert hub.state.saves == 1

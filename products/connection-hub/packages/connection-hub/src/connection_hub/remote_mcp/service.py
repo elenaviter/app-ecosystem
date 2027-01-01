@@ -5,11 +5,13 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import pathlib
 import secrets
 import time
 import uuid
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, nullcontext
 from dataclasses import replace
 from typing import Any, Mapping, Protocol
 
@@ -33,6 +35,7 @@ from connection_hub.remote_mcp.models import (
     validated_auth_header,
     validated_connector_id,
 )
+from connection_hub.remote_mcp.address import NO_HOST, holds_a_key, host_of
 from connection_hub.remote_mcp.security import RemoteMCPEndpointPolicy
 from connection_hub.remote_mcp.store import (
     RemoteMCPConnectorStore,
@@ -99,6 +102,25 @@ class RemoteMCPTransport(Protocol):
     ) -> Any: ...
 
 
+LOGGER = logging.getLogger("connection_hub.remote_mcp")
+
+# How long a service is waited for when it is asked to end an access. The account goes here all the same.
+REVOKE_SECONDS = 10.0
+ACCESS_ENDED, ACCESS_NOT_CONFIRMED = "ended", "not_confirmed"
+
+
+def _address_ref(connector_id: str) -> str:
+    return f"remote_mcp.{connector_id}.address"
+
+
+def _new_credential_ref(connector_id: str, mode: str) -> str:
+    """The name says which kind it is: a sign-in this server made, or what a person typed. Nobody can type the name."""
+    if mode == AUTH_NONE:
+        return ""
+    kind = "sign_in" if mode == AUTH_OAUTH else "credential"
+    return f"remote_mcp.{connector_id}.{kind}.{uuid.uuid4().hex}"
+
+
 def _credential_config(
     *, mode: Any, header: Any, value: Any
 ) -> tuple[str, str, RemoteMCPCredential]:
@@ -129,6 +151,12 @@ def _credential_config(
     return normalized_mode, normalized_header, credential
 
 
+class RemoteMCPAuthorityChanges(Protocol):
+    def change(self, owner_subject: str, connector_id: str) -> AbstractAsyncContextManager[None]: ...
+
+    async def recover(self, owner_subject: str, connector_id: str) -> None: ...
+
+
 class RemoteMCPConnectorService:
     def __init__(
         self,
@@ -144,8 +172,24 @@ class RemoteMCPConnectorService:
         self._transport = transport
         self._endpoint_policy = endpoint_policy
         self._mutation_lock = mutation_lock
+        self._authority_changes: RemoteMCPAuthorityChanges | None = None
 
-    def _critical_section(self, *, owner_hash: str, connector_id: str):
+    def use_authority_changes(self, changes: RemoteMCPAuthorityChanges) -> None:
+        self._authority_changes = changes
+
+    def _changing_authority(self, connector: RemoteMCPConnector, *, changed: bool = True):
+        if self._authority_changes is None or not changed:
+            return nullcontext()
+        return self._authority_changes.change(connector.owner_subject, connector.connector_id)
+
+    async def recover_authority_change(self, owner_subject: str, connector_id: str) -> None:
+        if self._authority_changes is None:
+            return
+        async with self._critical_section(owner_hash=owner_hash_for(owner_subject), connector_id=connector_id,
+                                          wait_seconds=0):
+            await self._authority_changes.recover(owner_subject, connector_id)
+
+    def _critical_section(self, *, owner_hash: str, connector_id: str, wait_seconds: float = CONNECTOR_LOCK_WAIT_SECONDS):
         return self._mutation_lock(
             lock_path=(
                 self._store.connector_path(
@@ -155,7 +199,7 @@ class RemoteMCPConnectorService:
             ),
             resource_id=f"remote-mcp-connector:{connector_id}",
             operation="remote-mcp-connector-mutation",
-            wait_seconds=CONNECTOR_LOCK_WAIT_SECONDS,
+            wait_seconds=wait_seconds,
         )
 
     async def _transport_headers(
@@ -195,15 +239,58 @@ class RemoteMCPConnectorService:
         connector = loaded[1]
         if connector.owner_subject != str(owner_subject or "").strip():
             raise RemoteMCPConnectorNotFound()
-        if connector.state == CONNECTOR_DELETED and not include_deleted:
-            raise RemoteMCPConnectorNotFound()
-        return connector
+        if connector.state == CONNECTOR_DELETED:
+            if not include_deleted:
+                raise RemoteMCPConnectorNotFound()
+            return connector
+        return await self._with_address(connector)
+
+    async def _with_address(self, connector: RemoteMCPConnector) -> RemoteMCPConnector:
+        # A version from before writes the record without that field; the host alone then says that an address is kept: an
+        # ordinary one without a path has a slash at its end.
+        if not connector.endpoint_ref and connector.endpoint not in {host_of(connector.endpoint), NO_HOST}:
+            return connector
+        kept_as = _address_ref(connector.connector_id)
+        try:
+            address = await self._secret_store.get(owner_subject=connector.owner_subject, secret_ref=kept_as)
+        except Exception as exc:  # noqa: BLE001 - one connection without its address doesn't take the others along
+            LOGGER.warning("[remote-mcp] an address can't be read: %s", type(exc).__name__)
+            return replace(connector, address_missing=True)
+        # Without it the record stands with the host alone: it is listed and can be removed, and a call is refused.
+        if address:
+            return replace(connector, endpoint=address, endpoint_ref=kept_as)
+        return replace(connector, address_missing=True)
+
+    async def _address(self, connector: RemoteMCPConnector) -> str:
+        """Where a call goes, checked each time."""
+        if connector.address_missing:
+            raise RemoteMCPConnectorConflict("connector_address_unavailable")
+        return await self._endpoint_policy.validate(connector.endpoint)
+
+    async def _address_moved(self, connector: RemoteMCPConnector) -> RemoteMCPConnector:
+        """A record from before an address with a key was kept as a secret: it is moved the first time it is read."""
+        if connector.endpoint_ref or not holds_a_key(connector.endpoint):
+            return connector
+        owner_hash = owner_hash_for(connector.owner_subject)
+        async with self._critical_section(
+            owner_hash=owner_hash, connector_id=connector.connector_id
+        ):
+            current = await self._current(
+                owner_subject=connector.owner_subject,
+                connector_id=connector.connector_id,
+            )
+            if not current.endpoint_ref:
+                # the same connector at the same revision: whoever holds that number goes on
+                await self._commit(owner_hash=owner_hash, connector=current)
+            return current
 
     async def get(
         self, *, owner_subject: str, connector_id: str
     ) -> RemoteMCPConnector:
-        return await self._current(
-            owner_subject=owner_subject, connector_id=connector_id
+        return await self._address_moved(
+            await self._current(
+                owner_subject=owner_subject, connector_id=connector_id
+            )
         )
 
     async def list(self, *, owner_subject: str) -> list[RemoteMCPConnector]:
@@ -215,11 +302,18 @@ class RemoteMCPConnectorService:
         for connector_id in await self._store.list_connector_ids(owner_hash=owner_hash):
             try:
                 record = await self._current(
-                    owner_subject=owner, connector_id=connector_id
+                    owner_subject=owner, connector_id=connector_id, include_deleted=True
                 )
             except RemoteMCPConnectorNotFound:
                 continue
-            records.append(record)
+            if record.state == CONNECTOR_DELETED:
+                if holds_a_key(record.endpoint):   # removed before such an address was kept as a secret
+                    async with self._critical_section(
+                        owner_hash=owner_hash, connector_id=connector_id
+                    ):
+                        await self._commit(owner_hash=owner_hash, connector=record)
+                continue
+            records.append(await self._address_moved(record))
         records.sort(key=lambda item: (item.label.lower(), item.connector_id))
         return records
 
@@ -259,11 +353,7 @@ class RemoteMCPConnectorService:
             value=credential_value,
         )
         moment = int(now if now is not None else time.time())
-        secret_ref = (
-            f"remote_mcp.{connector_id}.credential.{uuid.uuid4().hex}"
-            if mode != AUTH_NONE
-            else ""
-        )
+        secret_ref = _new_credential_ref(connector_id, mode)
         connector = RemoteMCPConnector(
             connector_id=connector_id,
             owner_subject=owner,
@@ -329,6 +419,10 @@ class RemoteMCPConnectorService:
                     )
                 await self._commit(owner_hash=owner_hash, connector=connector)
         except Exception:
+            if holds_a_key(canonical_endpoint):
+                await self._secret_store.delete(
+                    owner_subject=owner, secret_ref=_address_ref(connector_id)
+                )
             if secret_ref:
                 await self._best_effort_revoke(
                     connector_id=connector.connector_id,
@@ -364,7 +458,7 @@ class RemoteMCPConnectorService:
                 expected_revision=expected_revision,
             )
             credential = await self._credential(current)
-            endpoint = await self._endpoint_policy.validate(current.endpoint)
+            endpoint = await self._address(current)
             headers = await self._transport_headers(
                 connector_id=current.connector_id,
                 credential=credential,
@@ -383,6 +477,7 @@ class RemoteMCPConnectorService:
                     current,
                     revision=current.revision + 1,
                     descriptor_state=DESCRIPTOR_ACCEPTED,
+                    tools=discovery.tools,   # the same fingerprints; what stands beside them may be new
                     pending_tools=(),
                     pending_descriptor_digest="",
                     drift={},
@@ -410,7 +505,10 @@ class RemoteMCPConnectorService:
                     last_error="",
                 )
             updated.verify()
-            await self._commit(owner_hash=owner_hash, connector=updated)
+            changed = (updated.descriptor_state != current.descriptor_state
+                       or updated.pending_descriptor_digest != current.pending_descriptor_digest)
+            async with self._changing_authority(current, changed=changed):
+                await self._commit(owner_hash=owner_hash, connector=updated)
             return updated
 
     async def accept_descriptor(
@@ -450,7 +548,8 @@ class RemoteMCPConnectorService:
                 last_error="",
             )
             updated.verify()
-            await self._commit(owner_hash=owner_hash, connector=updated)
+            async with self._changing_authority(current, changed=updated.descriptor_digest != current.descriptor_digest):
+                await self._commit(owner_hash=owner_hash, connector=updated)
             return updated
 
     async def set_enabled(
@@ -480,7 +579,8 @@ class RemoteMCPConnectorService:
                 updated_at=int(now if now is not None else time.time()),
             )
             updated.verify()
-            await self._commit(owner_hash=owner_hash, connector=updated)
+            async with self._changing_authority(current, changed=current.state == CONNECTOR_ACTIVE and not enabled):
+                await self._commit(owner_hash=owner_hash, connector=updated)
             return updated
 
     async def replace_credential(
@@ -502,11 +602,7 @@ class RemoteMCPConnectorService:
             header=credential_header,
             value=credential_value,
         )
-        new_ref = (
-            f"remote_mcp.{connector_id}.credential.{uuid.uuid4().hex}"
-            if mode != AUTH_NONE
-            else ""
-        )
+        new_ref = _new_credential_ref(connector_id, mode)
         old_ref = ""
         old_credential: RemoteMCPCredential | None = None
         current: RemoteMCPConnector | None = None
@@ -527,7 +623,7 @@ class RemoteMCPConnectorService:
                 # Reconnect replaces a lost credential too; the old one only
                 # feeds the optional upstream revocation.
                 old_credential = await self._credential_if_held(current)
-                endpoint = await self._endpoint_policy.validate(current.endpoint)
+                endpoint = await self._address(current)
                 headers = await self._transport_headers(
                     connector_id=current.connector_id,
                     credential=credential,
@@ -551,6 +647,7 @@ class RemoteMCPConnectorService:
                     descriptor_state=(
                         DESCRIPTOR_ACCEPTED if same_descriptor else DESCRIPTOR_DRIFTED
                     ),
+                    tools=discovery.tools if same_descriptor else current.tools,
                     pending_tools=() if same_descriptor else discovery.tools,
                     pending_descriptor_digest=(
                         "" if same_descriptor else discovery.descriptor_digest
@@ -573,7 +670,8 @@ class RemoteMCPConnectorService:
                     last_error="",
                 )
                 updated.verify()
-                await self._commit(owner_hash=owner_hash, connector=updated)
+                async with self._changing_authority(current):
+                    await self._commit(owner_hash=owner_hash, connector=updated)
         except Exception:
             if new_ref:
                 if current is not None:
@@ -619,10 +717,28 @@ class RemoteMCPConnectorService:
         expected_revision: int,
         now: int | None = None,
     ) -> RemoteMCPConnector:
+        deleted, _ = await self.remove(
+            owner_subject=owner_subject,
+            connector_id=connector_id,
+            expected_revision=expected_revision,
+            now=now,
+        )
+        return deleted
+
+    async def remove(
+        self,
+        *,
+        owner_subject: str,
+        connector_id: str,
+        expected_revision: int,
+        now: int | None = None,
+    ) -> tuple[RemoteMCPConnector, str]:
+        """The removed connector, and what its service said to the access it gave: ``ended``, ``not_confirmed`` when it was
+        asked and refused or didn't answer in time, and nothing when there was nothing to ask, as with a typed-in key."""
         owner = str(owner_subject or "").strip()
         connector_id = validated_connector_id(connector_id)
         owner_hash = owner_hash_for(owner)
-        old_ref = ""
+        old_ref, access = "", ""
         async with self._critical_section(
             owner_hash=owner_hash, connector_id=connector_id
         ):
@@ -631,42 +747,47 @@ class RemoteMCPConnectorService:
                 connector_id=connector_id,
                 expected_revision=expected_revision,
             )
-            old_ref = current.credential_ref
-            # The stored credential is needed only for the optional upstream
-            # revocation. A connector whose credential is already gone must
-            # still be removable (live 2026-11-19: Remove answered
-            # connector_credential_unavailable and kept the connector).
-            credential = await self._credential_if_held(current)
-            if credential is not None:
-                await self._best_effort_revoke(
-                    connector_id=current.connector_id,
-                    endpoint=current.endpoint,
-                    transport=current.transport,
-                    owner_subject=current.owner_subject,
-                    credential=credential,
-                    credential_ref=current.credential_ref,
+            async with self._changing_authority(current):
+                old_ref = current.credential_ref
+                # The stored credential is needed only for the optional upstream
+                # revocation. A connector whose credential is already gone must
+                # still be removable (live 2026-11-19: Remove answered
+                # connector_credential_unavailable and kept the connector).
+                credential = await self._credential_if_held(current)
+                if credential is not None:
+                    access = await self._best_effort_revoke(
+                        connector_id=current.connector_id,
+                        endpoint=current.endpoint,
+                        transport=current.transport,
+                        owner_subject=current.owner_subject,
+                        credential=credential,
+                        credential_ref=current.credential_ref,
+                    )
+                deleted = replace(
+                    current,
+                    revision=current.revision + 1,
+                    state=CONNECTOR_DELETED,
+                    credential_mode=AUTH_NONE,
+                    credential_header="",
+                    credential_ref="",
+                    updated_at=int(now if now is not None else time.time()),
                 )
-            deleted = replace(
-                current,
-                revision=current.revision + 1,
-                state=CONNECTOR_DELETED,
-                credential_mode=AUTH_NONE,
-                credential_header="",
-                credential_ref="",
-                updated_at=int(now if now is not None else time.time()),
-            )
-            deleted.verify()
-            await self._commit(owner_hash=owner_hash, connector=deleted)
+                deleted.verify()
+                if current.endpoint_ref or current.address_missing:
+                    # First, and by its fixed name whatever the record says: when the store doesn't answer, nothing is removed
+                    # yet, and no address stays behind that no record names.
+                    await self._secret_store.delete(owner_subject=owner, secret_ref=_address_ref(connector_id))
+                await self._commit(owner_hash=owner_hash, connector=deleted)
         if old_ref:
             await self._secret_store.delete(owner_subject=owner, secret_ref=old_ref)
-        return deleted
+        return deleted, access
 
     async def observe(
         self, connector: RemoteMCPConnector
     ) -> RemoteMCPDiscovery:
         if connector.state != CONNECTOR_ACTIVE:
             raise RemoteMCPConnectorConflict("connector_not_active")
-        endpoint = await self._endpoint_policy.validate(connector.endpoint)
+        endpoint = await self._address(connector)
         credential = await self._credential(connector)
         headers = await self._transport_headers(
             connector_id=connector.connector_id,
@@ -690,7 +811,7 @@ class RemoteMCPConnectorService:
     ) -> Any:
         if connector.state != CONNECTOR_ACTIVE:
             raise RemoteMCPConnectorConflict("connector_not_active")
-        endpoint = await self._endpoint_policy.validate(connector.endpoint)
+        endpoint = await self._address(connector)
         credential = await self._credential(connector)
         headers = await self._transport_headers(
             connector_id=connector.connector_id,
@@ -732,7 +853,8 @@ class RemoteMCPConnectorService:
         try:
             return await self._credential(connector)
         except RemoteMCPConnectorConflict as exc:
-            if exc.reason != "connector_credential_unavailable":
+            # An app that is no longer lent leaves nothing to withdraw with, and must stop neither removing nor connecting again.
+            if exc.reason != "connector_credential_unavailable" and not exc.reason.startswith("oauth_app_"):
                 raise
             return None
 
@@ -745,24 +867,26 @@ class RemoteMCPConnectorService:
         owner_subject: str,
         credential: RemoteMCPCredential,
         credential_ref: str,
-    ) -> None:
+    ) -> str:
         revoke = getattr(self._transport, "revoke_credential", None)
         if not callable(revoke):
-            return
+            return ""
         try:
-            await revoke(
-                connector_id=connector_id,
-                endpoint=endpoint,
-                transport=transport,
-                credential=credential,
-                owner_subject=owner_subject,
-                credential_ref=credential_ref,
-            )
+            async with asyncio.timeout(REVOKE_SECONDS):
+                ended = await revoke(
+                    connector_id=connector_id,
+                    endpoint=endpoint,
+                    transport=transport,
+                    credential=credential,
+                    owner_subject=owner_subject,
+                    credential_ref=credential_ref,
+                )
         except Exception:
             # The local secret/card transition remains authoritative. Failure
             # of an optional provider revocation endpoint cannot keep local
             # authority alive or make a failed connector visible.
-            pass
+            return ACCESS_NOT_CONFIRMED
+        return ACCESS_ENDED if ended is True else ""
 
     async def _expect_current(
         self,
@@ -787,10 +911,34 @@ class RemoteMCPConnectorService:
     async def _commit(
         self, *, owner_hash: str, connector: RemoteMCPConnector
     ) -> None:
+        kept = connector
+        # The record itself says where its address is; what counts as a key may change later.
+        hidden = bool(connector.endpoint_ref) or holds_a_key(connector.endpoint)
+        if hidden and connector.state != CONNECTOR_DELETED:
+            # One name for the connector's whole life: its address never changes.
+            kept = replace(
+                connector,
+                endpoint=host_of(connector.endpoint) or NO_HOST,
+                endpoint_ref=_address_ref(connector.connector_id),
+            )
+            if not connector.endpoint_ref:
+                await self._secret_store.set(
+                    owner_subject=connector.owner_subject,
+                    secret_ref=kept.endpoint_ref,
+                    value=connector.endpoint,
+                )
+        elif connector.state == CONNECTOR_DELETED:
+            kept = replace(
+                connector,
+                endpoint=(host_of(connector.endpoint) or NO_HOST) if hidden else connector.endpoint,
+                endpoint_ref="",
+            )
         pointer = await self._store.write_revision(
-            owner_hash=owner_hash, connector=connector
+            owner_hash=owner_hash, connector=kept
         )
         await self._store.advance_current(owner_hash=owner_hash, pointer=pointer)
+        if kept.endpoint != connector.endpoint:
+            await self._store.drop_other_revisions(owner_hash=owner_hash, pointer=pointer)
 
 
 __all__ = [

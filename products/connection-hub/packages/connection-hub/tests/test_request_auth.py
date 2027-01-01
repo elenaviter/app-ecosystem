@@ -110,7 +110,7 @@ async def test_declared_authorization_errors_cross_the_boundary() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("verified", "carried"), [(True, True), (False, False), (None, None)])
 async def test_the_platform_token_authenticator_carries_the_email_verdict_when_known(verified, carried) -> None:
-    """W260: the session's user_data carried every identity field but the email verdict.
+    """The session's user_data carried every identity field but the email verdict.
 
     On 2026-09-26 an invited LinkedIn user's bundle record held
     email_verified true while the app session stayed null, because this
@@ -150,7 +150,7 @@ async def test_the_platform_token_authenticator_carries_the_email_verdict_when_k
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("session_id", "carried"), [("bsn_1", "bsn_1"), (None, None), ("  ", None)])
 async def test_the_platform_token_authenticator_names_the_sign_in_it_authenticated(session_id, carried) -> None:
-    """W260: the app session is rebuilt when a request comes from another sign-in."""
+    """The app session is rebuilt when a request comes from another sign-in."""
 
     from connection_hub.request_auth import PlatformTokenAuthenticator
 

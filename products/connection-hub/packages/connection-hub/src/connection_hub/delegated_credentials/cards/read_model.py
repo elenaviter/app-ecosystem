@@ -176,9 +176,12 @@ class CardResourceView:
     accepted_digest: str = ""
     current_digest: str = ""
     named_service_operations: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # The entry leaves its tools to the server's own answer (``catalog.server_tools``).
+    tools_from_server: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            **({"tools_from_server": True} if self.tools_from_server else {}),
             "resource": self.resource,
             "kind": self.kind,
             "provider": self.provider,
@@ -248,6 +251,7 @@ class CardResourceView:
             accepted_digest=_clean(data.get("accepted_digest")),
             current_digest=_clean(data.get("current_digest")),
             named_service_operations=named_service_operations,
+            tools_from_server=data.get("tools_from_server") is True,
         )
 
 
@@ -585,6 +589,7 @@ def build_card_view(
                     namespace: tuple(sorted(operations))
                     for namespace, operations in (inner.get(resource) or {}).items()
                 },
+                tools_from_server=bool(getattr(row, "tools_from_server", False)),
             )
         )
     return DelegatedCardView(

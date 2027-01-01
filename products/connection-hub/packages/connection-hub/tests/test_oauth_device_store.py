@@ -507,7 +507,7 @@ async def test_real_redis_keeps_the_receipt_of_both_outcomes_for_its_time(decisi
         await client.aclose()
 
 
-# claude-app device authorization, 2026-09-25 22:04Z: the Card selected a
+# In a device authorization the Card selected a
 # resource with no outer operation. Lua's cjson re-encoded [] as {}, and the
 # token step failed with "resource operation selection must be a list".
 EMPTY_CHOICE_AUTHORIZATION = {

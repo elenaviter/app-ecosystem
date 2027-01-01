@@ -1,4 +1,4 @@
-"""Redacted timing for OAuth profile locks, credential custody and refresh (W461).
+"""Redacted timing for OAuth profile locks, credential custody and refresh.
 
 On 2026-10-02 relay channels on one host failed with
 ``oauth_profile_lock_timeout`` for hours. Two different locks raise that
@@ -114,7 +114,7 @@ def record_custody_call(
     resume_seconds: float | None,
     task_tag: str | None = None,
 ) -> None:
-    """Log one credential custody call (W464): where its time went between the loop and the custody thread.
+    """Log one credential custody call: where its time went between the loop and the custody thread.
 
     ``queue`` is from submission to the thread starting it (the single custody
     thread busy with earlier calls), ``run`` the call itself on the thread
@@ -235,7 +235,7 @@ def watch_hold(
 # codes the OAuth custody, lock and request paths raise (collected from
 # profile_session, session, discovery, state and credentials). Any other code,
 # whatever its spelling or the exception's type, is not logged: the record
-# names the exception's class instead (W464 review: AuthorizationError is the
+# names the exception's class instead (AuthorizationError is the
 # broad base class and stores any code text it is given).
 TRUSTED_OUTCOME_CODES = frozenset(
     (
@@ -328,8 +328,8 @@ def outcome_of(exc: BaseException | None) -> str:
 
     Never raises and never logs caller text: an error ``code`` is used only
     when it is a lowercase identifier (the product's error codes), else the
-    exception class name when that is an identifier, else ``error`` (W464
-    review: a ``code`` getter that raised replaced the original exception,
+    exception class name when that is an identifier, else ``error`` (a
+    ``code`` getter that raised replaced the original exception,
     and free text in ``code`` reached the log).
     """
 

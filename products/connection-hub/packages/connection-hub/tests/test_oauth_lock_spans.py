@@ -1,4 +1,4 @@
-"""OAuth profile locks, custody and requests leave redacted, joinable evidence (W461).
+"""OAuth profile locks, custody and requests leave redacted, joinable evidence.
 
 On 2026-10-02 relay channels failed with ``oauth_profile_lock_timeout`` and
 with token requests that never reached the proxy, and no record named a lock
@@ -337,7 +337,7 @@ def test_a_quick_holder_leaves_no_holding_record(tmp_path, caplog):
 
 
 def test_a_slow_keychain_write_runs_off_the_event_loop_and_the_loop_keeps_ticking():
-    """2026-10-02 12:28:05Z: a refreshed token's Keychain write blocked the relay loop 3.5 s."""
+    """Seen live: a refreshed token's Keychain write blocked the relay loop 3.5 s."""
 
     seen: list[str] = []
 

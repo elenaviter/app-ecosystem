@@ -32,7 +32,9 @@ from connection_hub.delegated_credentials.conversation_target_policy import (
 from connection_hub.delegated_credentials.named_service_policy import (
     boundary_permits_operation,
     configured_named_service_operations,
+    refused_in_a_project,
 )
+from connection_hub.delegated_credentials.project_decision import named_service_denial, under_project
 from connection_hub.delegated_credentials.resource_operations import (
     resource_matches,
 )
@@ -210,6 +212,20 @@ def snapshot_from_grant(
     )
 
 
+def _active_tree(snapshot: ManagedNamedServiceAdmissionSnapshot) -> Mapping[str, Any]:
+    row = snapshot.catalog.resource_config(CapabilityRequest(
+        kind=CAPABILITY_NAMED_SERVICE_OPERATION, resource=snapshot.resource, request_resource=snapshot.request_resource,
+        surface="named_service", namespace="-", operation="-"))
+    tree = getattr(row, "named_services", None)
+    return tree if isinstance(tree, Mapping) else {}
+
+
+def _refused_in_project(snapshot: ManagedNamedServiceAdmissionSnapshot, namespace: str, operation: str) -> bool:
+    composition = snapshot.card_composition
+    return (composition is not None and refused_in_a_project(_active_tree(snapshot), namespace=namespace, operation=operation)
+            and under_project(composition))
+
+
 def evaluate_managed_named_service(
     snapshot: ManagedNamedServiceAdmissionSnapshot,
     *,
@@ -237,6 +253,8 @@ def evaluate_managed_named_service(
     )
     if removed is not None:
         return NamedServiceAdmissionEvaluation.deny(removed)
+    if _refused_in_project(snapshot, namespace, operation):
+        return NamedServiceAdmissionEvaluation.deny(named_service_denial(namespace, operation))
     if not snapshot.named_services_present:
         return NamedServiceAdmissionEvaluation.deny(
             {
@@ -435,7 +453,8 @@ def managed_catalog_operations(
     offered = configured_named_service_operations(named_services)
     card = configured_named_service_operations(snapshot.named_services)
     held = {
-        namespace: {name for name in operations & card.get(namespace, set()) if snapshot.selects(namespace, name)}
+        namespace: {name for name in operations & card.get(namespace, set())
+                    if snapshot.selects(namespace, name) and not _refused_in_project(snapshot, namespace, name)}
         for namespace, operations in offered.items()
     }
     return {namespace: operations for namespace, operations in held.items() if operations}

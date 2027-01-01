@@ -11,7 +11,7 @@ if (!container) {
   throw new Error('Connections widget: #root element not found');
 }
 
-// W1347: the person's Anonymize switch (shared with the board by one browser-storage key) watches the whole page.
+// The person's Anonymize switch (shared with the board by one browser-storage key) watches the whole page.
 startAnonymize(document.body);
 
 createRoot(container).render(

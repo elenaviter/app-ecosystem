@@ -1,4 +1,4 @@
-"""W578: the generic staged Card participant on the real filesystem store and Card service."""
+"""The generic staged Card participant on the real filesystem store and Card service."""
 
 from __future__ import annotations
 
@@ -17,7 +17,7 @@ INTENT = "b" * 64
 
 
 class Decisions:
-    """PB's recorded decision, per transaction: undecided until the coordinator records one."""
+    """The project host's recorded decision, per transaction: undecided until the coordinator records one."""
 
     def __init__(self):
         self.recorded = {}
@@ -78,7 +78,7 @@ async def test_a_staged_change_is_invisible_until_the_recorded_decision_commits_
     store, _, before, after = await _setup(tmp_path)
     receipt = await _stage(store, before, after)
     assert receipt["state"] == "prepared"
-    await _undecided(store, before)  # readers refuse while PB has recorded no decision
+    await _undecided(store, before)  # readers refuse while the project host has recorded no decision
     decided = await _decide(store, "committed")
     assert decided["state"] == "committed"
     assert await _visible(store, before) == after  # the one rename made AFTER visible
@@ -240,7 +240,7 @@ async def test_a_staged_revoke_takes_effect_only_on_commit_and_serves_its_tombst
         assert visible == before and tombstones == []
 
 
-# ── Ops review F1 to F4 (11:13) ─────────────────────────────────────────────
+# ── Findings of a review ─────────────────────────────────────────────
 
 
 @pytest.mark.asyncio
@@ -346,14 +346,14 @@ async def test_the_serving_projection_is_marked_updating_before_the_commit_renam
     assert order == [("mark", "prepared"), ("projection", after.card_revision)]
 
 
-# ── One decision source: PB's recorded decision (CodeApp 11:14, Root 11:17) ──
+# ── One decision source: the project host's recorded decision ──
 
 
 @pytest.mark.asyncio
 async def test_a_reader_follows_the_recorded_commit_before_local_materialization(tmp_path):
     store, _, before, after = await _setup(tmp_path)
     await _stage(store, before, after)
-    _record(store, "committed")  # PB decided; the local receipt is still prepared
+    _record(store, "committed")  # the project host decided; the local receipt is still prepared
     assert (await tx.state(store, transaction_id=TX))["state"] == "prepared"
     assert await _visible(store, before) == after
 
@@ -396,7 +396,7 @@ async def test_local_decide_never_makes_an_independent_decision(tmp_path, record
     assert (await tx.state(store, transaction_id=TX))["state"] == "prepared"
 
 
-# ── Ops F7 (11:20): finishing COMMITTED always succeeds ─────────────────────
+# ── Finishing COMMITTED always succeeds ─────────────────────
 
 
 def _binding(card, kind):
@@ -413,7 +413,7 @@ def _binding(card, kind):
 ])
 @pytest.mark.asyncio
 async def test_a_key_renewed_by_a_transaction_is_not_announced(tmp_path, change, effect, renews):
-    """W2538: agents' keys are renewed by a transaction; only a save that changes nothing else says so."""
+    """Agents' keys are renewed by a transaction; only a save that changes nothing else says so."""
     from datetime import datetime, timezone
     store, service, before, _after = await _setup(tmp_path)
     after = replace(before, card_revision=before.card_revision + 1, **change)
@@ -602,7 +602,7 @@ async def test_a_retry_keeps_the_marker_its_own_earlier_attempt_left(tmp_path):
 
 @pytest.mark.asyncio
 async def test_an_abort_releases_the_marker_its_transaction_left(tmp_path):
-    # Ops non-blocking (b): no 15 s fail-closed window after an aborted crash.
+    # No 15 s fail-closed window after an aborted crash.
     store, service, cache, before, after = await _served(tmp_path)
     from connection_hub.delegated_credentials.cards.service import transaction_mutation_id
     cache.value = {"kind": "updating", "card_revision": before.card_revision,
@@ -621,19 +621,19 @@ async def test_an_abort_never_removes_another_mutations_marker_or_projection(tmp
 
 @pytest.mark.asyncio
 async def test_a_writers_precondition_read_refuses_a_staged_card_before_any_side_write(tmp_path):
-    # Ops 11:22: writers read current_revision before minting a credential or
+    # Writers read current_revision before minting a credential or
     # setting a policy, so the fence there stops side writes, not only the commit.
     store, service, before, after = await _setup(tmp_path)
     assert await service.current_revision(subject_hash=SUBJECT_HASH, access_id=before.access_id) == before.card_revision
     await _stage(store, before, after)
-    _record(store, "committed")  # even once PB decided, until it is materialized locally
+    _record(store, "committed")  # even once the project host decided, until it is materialized locally
     with pytest.raises(CardConflict, match="card_transaction_unresolved"):
         await service.current_revision(subject_hash=SUBJECT_HASH, access_id=before.access_id)
     await _decide(store, "committed")
     assert await service.current_revision(subject_hash=SUBJECT_HASH, access_id=before.access_id) == after.card_revision
 
 
-# ── Ops F8 (11:28): the cached resolver never serves a staged Card's BEFORE ──
+# ── The cached resolver never serves a staged Card's BEFORE ──
 
 
 def _resolver(store, cache):
@@ -660,11 +660,11 @@ async def test_a_staged_undecided_card_is_never_served_from_the_cache(tmp_path):
 async def test_after_pb_commits_the_cache_never_serves_the_wider_before(tmp_path):
     from connection_hub.delegated_credentials.cards.resolver import CardUnavailable
     store, service, cache, before, after = await _served(tmp_path)
-    _record(store, "committed")  # P6: PB decided, the Hub has not materialized it
+    _record(store, "committed")  # P6: the project host decided, the Hub has not materialized it
     resolver = _resolver(store, cache)
     with pytest.raises(CardUnavailable, match="card_updating"):
         await resolver.resolve(subject_hash=SUBJECT_HASH, access_id=before.access_id, now=NOW)
-    cache.value = None  # marker expired: the durable read follows PB
+    cache.value = None  # marker expired: the durable read follows the project host
     served = await resolver.resolve(subject_hash=SUBJECT_HASH, access_id=before.access_id, now=NOW)
     assert served.card_revision == after.card_revision
 
@@ -698,7 +698,7 @@ async def test_a_refused_stage_releases_its_marker(tmp_path, monkeypatch):
     assert _served_revision(cache) is None and cache.value is None  # readers fall through to durable BEFORE
 
 
-# ── Ops F9 (11:36): a reader restored AFTER before the Hub materialized it ──
+# ── A reader restored AFTER before the Hub materialized it ──
 
 
 @pytest.mark.asyncio
@@ -790,7 +790,7 @@ async def test_too_many_in_flight_transactions_fail_closed(tmp_path, monkeypatch
         await tx.list_in_doubt(store)
 
 
-# ── Hot path (Root and Ops, 11:57): a settled Card costs no coordinator call ──
+# ── Hot path: a settled Card costs no coordinator call ──
 
 
 class _CountingDecisions(Decisions):
@@ -833,7 +833,7 @@ async def test_a_settled_card_is_read_with_no_coordinator_call_and_no_pending_po
             assert await _visible(store, before) == settled
     finally:
         tx.read_receipt = real_read
-    assert port.calls == 0 and receipt_reads == []  # Ops N1: no receipt read at all once retired
+    assert port.calls == 0 and receipt_reads == []  # No receipt read at all once retired
     assert (await tx.state(store, transaction_id=TX))["state"] == decision  # audit record kept
 
 
@@ -886,7 +886,7 @@ async def test_a_staged_revision_is_out_of_history_until_its_transaction_commits
 
 @pytest.mark.asyncio
 async def test_a_replayed_finish_of_an_old_transaction_never_retires_a_newer_pointer(tmp_path):
-    # Ops N2: retirement is bound to its own transaction id.
+    # Retirement is bound to its own transaction id.
     store, _, before, after = await _setup(tmp_path)
     await _stage(store, before, after)
     await _decide(store, "committed")
@@ -900,7 +900,7 @@ async def test_a_replayed_finish_of_an_old_transaction_never_retires_a_newer_poi
 
 @pytest.mark.asyncio
 async def test_a_decided_transaction_whose_entry_survived_is_listed_for_finish(tmp_path, monkeypatch):
-    # Ops N3: a crash between the decided receipt and its cleanup leaves work to re-drive.
+    # A crash between the decided receipt and its cleanup leaves work to re-drive.
     store, _, before, after = await _setup(tmp_path)
     await _stage(store, before, after)
 
@@ -917,7 +917,7 @@ async def test_a_decided_transaction_whose_entry_survived_is_listed_for_finish(t
     assert await tx.list_in_doubt(store) == []
 
 
-# ── H-N1 (W580 F1/F3/F4): effects only after a COMMITTED decision ──────────
+# ── H-N1: effects only after a COMMITTED decision ──────────
 
 EFFECTS = [{"kind": "grant_binding", "key": "tok-1", "payload": {"access_id": "aut_abc123"}},
            {"kind": "invocation_policy", "key": "memories/search", "payload": {"mode": "always"}}]
@@ -995,7 +995,7 @@ async def test_a_replay_must_carry_the_same_effects(tmp_path):
 
 @pytest.mark.asyncio
 async def test_two_finishes_that_both_crash_mid_effects_keep_the_card_fenced(tmp_path):
-    # Ops T1 (12:39): a decision REPLAY must not retire the pointer while effects are pending.
+    # A decision REPLAY must not retire the pointer while effects are pending.
     from connection_hub.delegated_credentials.cards.service import CardServingUnavailable as Unavailable
 
     class _TwiceFailing(_Applier):
@@ -1021,7 +1021,7 @@ async def test_two_finishes_that_both_crash_mid_effects_keep_the_card_fenced(tmp
     assert await _visible(store, before) == after and await tx.list_in_doubt(store) == []
 
 
-# ── W582 hooks: prepare at STAGE, release at FINISH(aborted) ───────────────
+# ── Prepare at STAGE, release at FINISH(aborted) ───────────────
 
 
 class _Hook:
@@ -1054,7 +1054,7 @@ async def test_stage_prepares_every_effect_and_an_abort_releases_them(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_failed_release_leaves_the_abort_standing_and_the_next_finish_releases(tmp_path):
-    # Ops 12:44 condition 1: a crash between ABORTED and release, then recovery.
+    # A crash between ABORTED and release, then recovery.
     from datetime import datetime, timezone
     from connection_hub.delegated_credentials.cards.service import CardServingUnavailable as Unavailable
     store, service, before, after = await _setup(tmp_path)
@@ -1086,7 +1086,7 @@ async def test_a_failed_prepare_refuses_the_stage_so_the_coordinator_aborts(tmp_
 
 @pytest.mark.asyncio
 async def test_each_applied_effect_keeps_its_named_outcome(tmp_path):
-    # W582: a named no-op (no_active_credentials) reaches the effects record, never flattened.
+    # A named no-op (no_active_credentials) reaches the effects record, never flattened.
     class _Named(_Applier):
         async def __call__(self, kind, key, payload, *, transaction_id):
             await super().__call__(kind, key, payload, transaction_id=transaction_id)
@@ -1102,7 +1102,7 @@ async def test_an_oversized_effect_key_is_refused_by_name_at_stage(tmp_path):
     from datetime import datetime, timezone
     store, service, before, after = await _setup(tmp_path)
     when = datetime.fromtimestamp(NOW, timezone.utc)
-    assert tx.MAX_EFFECT_KEY_BYTES == 191  # Ops N-K1: "<64 hex>:" + 191 = 256 bytes
+    assert tx.MAX_EFFECT_KEY_BYTES == 191  # "<64 hex>:" + 191 = 256 bytes
     oversized = [{"kind": "invocation_policy", "key": "r" * 192, "payload": {}}]
     with pytest.raises(tx.CardTransactionRefused, match="card_transaction_effects_invalid"):
         await service.stage_transaction(transaction_id=TX, intent_digest=INTENT, participant="project",
@@ -1119,7 +1119,7 @@ async def test_an_oversized_effect_key_is_refused_by_name_at_stage(tmp_path):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("key", ["caf\u00e9", "two words", "tab\there", "x\x7f"])
 async def test_a_non_printable_ascii_effect_key_is_refused_by_name_at_stage(tmp_path, key):
-    # Ops N-K2: refused before any receipt, not by a later hook leaving the Card fenced.
+    # Refused before any receipt, not by a later hook leaving the Card fenced.
     from datetime import datetime, timezone
     store, service, before, after = await _setup(tmp_path)
     with pytest.raises(tx.CardTransactionRefused, match="card_transaction_effects_invalid"):

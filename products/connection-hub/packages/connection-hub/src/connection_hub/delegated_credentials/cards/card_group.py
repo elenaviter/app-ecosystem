@@ -1,8 +1,7 @@
-"""W578: the versioned Hub input for several Cards under ONE transaction decision.
+"""The versioned Hub input for several Cards under ONE transaction decision.
 
 Creating a person's project Control C, their My Card and claiming an
-invitation's pending Card are one business change (CodeApp, 2026-10-06
-22:59; Root 22:54: one-Card and multi-Card changes use the same prepare,
+invitation's pending Card are one business change (one-Card and multi-Card changes use the same prepare,
 durable decision and finish protocol). The C1 shape (``hub_participant_input``)
 stays the only shape for one Card; this module is the group shape beside it.
 
@@ -16,7 +15,7 @@ uses exactly those fields and carries its members in the candidate value
 - ``binding_kind`` is ``connection-hub.card-group``; ``binding_ref`` is
   ``group:<sha256>`` over the sorted ``[subject_hash, access_id,
   original_revision]`` of every member. It names the group's targets at
-  their base revisions; it is NOT unique per transaction (CodeApp 23:06): the
+  their base revisions; it is NOT unique per transaction: the
   same group replayed after an ABORT has the same ``binding_ref``. Separation
   and recovery are carried by the durable transaction id, its epoch and the
   immutable global intent digest, as for every participant. The aggregate's
@@ -54,7 +53,7 @@ MAX_GROUP_MEMBERS = 8
 MAX_GROUP_CANDIDATE_BYTES = 256 * 1024
 _MEMBER_FIELDS = frozenset({"subject_hash", "access_id", "action", "original_revision", "original_absent",
                             "candidate"})
-# W639: an agent Card leaving a project is a group member with action detach.
+# An agent Card leaving a project is a group member with action detach.
 _ACTIONS = frozenset({"create", "update", "renew", "attach", "detach", "revoke", "recreate"})
 
 
@@ -82,7 +81,7 @@ def group_candidate_value(members: Sequence[Mapping[str, Any]],
                           collection: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The canonical group candidate: members sorted by (subject_hash, access_id), effects in order.
 
-    W502 lane D: ``collection`` (a card-read-collection reference) names the group's read
+    ``collection`` (a card-read-collection reference) names the group's read
     dependencies by reference; the candidate's digest then binds it.
     """
     value = {"schema": GROUP_SCHEMA, "cards": sorted((dict(member) for member in members), key=_member_key),
@@ -149,7 +148,7 @@ def validate_group_candidate(value: Any, *, reads: Sequence[Mapping[str, Any]] =
         raise _refuse("card_group_invalid")
     by_reference = "collection" in value
     if by_reference:
-        # W502 lane D: the reads are the Hub's sealed collection, never also enumerated. The overlap
+        # The reads are the Hub's sealed collection, never also enumerated. The overlap
         # and parent-read rules need the leaves, so the stage applies them (stage_group_transaction).
         from .card_read_set import validate_read_collection_ref
         try:
@@ -242,7 +241,7 @@ def hub_group_participant_input(*, members: Sequence[Mapping[str, Any]], actor_s
                                 collection: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The Hub's group ``participant_inputs[PARTICIPANT]``; refuses a group the Hub would never stage.
 
-    W502 lane D: with ``collection`` the dependencies are the collection's bounded form
+    With ``collection`` the dependencies are the collection's bounded form
     (``read_collection_dependencies``), constant in the number of reads.
     """
     if (actor_kind not in ("caller", "grantor") or type(actor_subject) is not str or not actor_subject.strip()
@@ -273,7 +272,7 @@ def verify_group_projection(projection: Mapping[str, Any], value: Any) -> dict[s
     dependencies = projection.get("dependency_revisions")
     if isinstance(dependencies, Mapping) and any(type(key) is str and key.startswith("card-collection:")
                                                  for key in dependencies):
-        # W502 lane D: exactly the candidate's collection, in its bounded form, exact integers only.
+        # Exactly the candidate's collection, in its bounded form, exact integers only.
         if not isinstance(value, Mapping) or "collection" not in value:
             raise _refuse("card_group_dependencies_mixed")
         checked = validate_group_candidate(value)
@@ -289,7 +288,7 @@ def verify_group_projection(projection: Mapping[str, Any], value: Any) -> dict[s
     if (projection.get("participant") != PARTICIPANT
             or projection.get("binding_ref") != group_binding_ref(checked)
             or projection.get("target_scope") != group_target_scope(checked)
-            # Exact integers: True == 1 and False == 0 in Python, so the type is checked too (CodeApp 23:45).
+            # Exact integers: True == 1 and False == 0 in Python, so the type is checked too.
             or not _exact_int(projection.get("target_incarnation"), 1) or projection.get("action") != "create"
             or not _exact_int(projection.get("before_revision"), 0)
             or not _exact_int(projection.get("candidate_revision"), 1)
