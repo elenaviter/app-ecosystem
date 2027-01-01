@@ -5,11 +5,24 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from connection_hub.hub.authenticator_store import schema_for_scope
 
 TABLE_CARD_HANDLE_METADATA = "connection_hub_card_handle_metadata"
 TABLE_PREPARED_RESIDENT_SECRETS = "connection_hub_card_prepared_resident_secrets"
 TABLE_RETIRED_RESIDENT_SECRETS = "connection_hub_card_retired_resident_secrets"
+
+
+def _cleanup_columns(next_attempt_default: str = "now()") -> tuple[tuple[str, str], ...]:
+    return (
+        ("cleanup_attempts", "BIGINT NOT NULL DEFAULT 0"),
+        ("cleanup_claim_token", "TEXT NOT NULL DEFAULT ''"),
+        ("cleanup_claimed_at", "TIMESTAMPTZ"),
+        ("cleanup_claim_expires_at", "TIMESTAMPTZ"),
+        ("cleanup_next_attempt_at", f"TIMESTAMPTZ NOT NULL DEFAULT {next_attempt_default}"),
+        ("cleanup_last_error", "TEXT NOT NULL DEFAULT ''"),
+    )
 
 
 def _validated_check_constraint_sql(
@@ -19,25 +32,49 @@ def _validated_check_constraint_sql(
     name: str,
     expression: str,
 ) -> str:
-    add_statement = (
-        f"ALTER TABLE {schema}.{table} ADD CONSTRAINT {name} "
-        f"CHECK ({expression}) NOT VALID"
-    ).replace("'", "''")
     return f"""
-DO $constraint$
-BEGIN
-    IF NOT EXISTS (
-        SELECT 1
-        FROM pg_constraint
-        WHERE conname = '{name}'
-          AND conrelid = '{schema}.{table}'::regclass
-    ) THEN
-        EXECUTE '{add_statement}';
-    END IF;
-END
-$constraint$;
-ALTER TABLE {schema}.{table} VALIDATE CONSTRAINT {name};
+IF NOT EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = '{name}' AND conrelid = '{schema}.{table}'::regclass
+) THEN
+    ALTER TABLE {schema}.{table} ADD CONSTRAINT {name} CHECK ({expression}) NOT VALID;
+END IF;
+IF EXISTS (
+    SELECT 1 FROM pg_constraint
+    WHERE conname = '{name}' AND conrelid = '{schema}.{table}'::regclass
+      AND NOT convalidated
+) THEN
+    ALTER TABLE {schema}.{table} VALIDATE CONSTRAINT {name};
+END IF;
 """
+
+
+def _add_missing_columns_sql(
+    schema: str, table: str, columns: tuple[tuple[str, str], ...]
+) -> str:
+    return "\n".join(
+        f"""
+IF NOT EXISTS (
+    SELECT 1 FROM pg_attribute
+    WHERE attrelid = '{schema}.{table}'::regclass AND attname = '{name}'
+      AND attnum > 0 AND NOT attisdropped
+) THEN
+    ALTER TABLE {schema}.{table} ADD COLUMN IF NOT EXISTS {name} {definition};
+END IF;
+"""
+        for name, definition in columns
+    )
+
+
+async def lock_card_handle_schema(
+    connection: Any, schema: str, *, shared: bool = False
+) -> None:
+    """Coordinate schema changes and cleanup transactions before either takes table locks."""
+    lock = "pg_advisory_xact_lock_shared" if shared else "pg_advisory_xact_lock"
+    await connection.execute(
+        f"SELECT {lock}(hashtextextended($1, 0))",
+        f"{schema}:connection-hub-card-handle-schema",
+    )
 
 
 def card_handle_schema(*, tenant: str, project: str) -> str:
@@ -53,6 +90,10 @@ def card_handle_schema_sql(schema: str) -> str:
     reference for a resident-agent bearer and a durable session identifier.
     """
 
+    prepared_columns = (
+        ("state", "TEXT NOT NULL DEFAULT 'installable'"),
+        *_cleanup_columns("now() + INTERVAL '5 minutes'"),
+    )
     cleanup_claim_check = """
         (cleanup_claim_token = ''
             AND cleanup_claimed_at IS NULL
@@ -118,9 +159,16 @@ def card_handle_schema_sql(schema: str) -> str:
         )
     )
 
+    # PostgreSQL takes relation locks even for some no-op IF NOT EXISTS DDL.
+    # Inspect the catalogs first, while the caller holds the schema lock.
     return f"""
-CREATE SCHEMA IF NOT EXISTS {schema};
+DO $card_handle_schema$
+BEGIN
+IF NOT EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = '{schema}') THEN
+    CREATE SCHEMA IF NOT EXISTS {schema};
+END IF;
 
+IF to_regclass('{schema}.{TABLE_CARD_HANDLE_METADATA}') IS NULL THEN
 CREATE TABLE IF NOT EXISTS {schema}.{TABLE_CARD_HANDLE_METADATA} (
     access_id                       TEXT PRIMARY KEY,
     tenant                          TEXT NOT NULL,
@@ -156,43 +204,44 @@ CREATE TABLE IF NOT EXISTS {schema}.{TABLE_CARD_HANDLE_METADATA} (
         OR (state <> 'active' AND retired_at IS NOT NULL)
     )
 );
+END IF;
 
-ALTER TABLE {schema}.{TABLE_CARD_HANDLE_METADATA}
-    ADD COLUMN IF NOT EXISTS cleanup_attempts BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE {schema}.{TABLE_CARD_HANDLE_METADATA}
-    ADD COLUMN IF NOT EXISTS cleanup_claim_token TEXT NOT NULL DEFAULT '';
-ALTER TABLE {schema}.{TABLE_CARD_HANDLE_METADATA}
-    ADD COLUMN IF NOT EXISTS cleanup_claimed_at TIMESTAMPTZ;
-ALTER TABLE {schema}.{TABLE_CARD_HANDLE_METADATA}
-    ADD COLUMN IF NOT EXISTS cleanup_claim_expires_at TIMESTAMPTZ;
-ALTER TABLE {schema}.{TABLE_CARD_HANDLE_METADATA}
-    ADD COLUMN IF NOT EXISTS cleanup_next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now();
-ALTER TABLE {schema}.{TABLE_CARD_HANDLE_METADATA}
-    ADD COLUMN IF NOT EXISTS cleanup_last_error TEXT NOT NULL DEFAULT '';
+{_add_missing_columns_sql(schema, TABLE_CARD_HANDLE_METADATA, _cleanup_columns())}
 
 {metadata_constraints}
 
+IF to_regclass('{schema}.connection_hub_card_handle_expiry_idx') IS NULL THEN
 CREATE INDEX IF NOT EXISTS connection_hub_card_handle_expiry_idx
     ON {schema}.{TABLE_CARD_HANDLE_METADATA} (expires_at)
     WHERE state = 'active';
+END IF;
 
+IF to_regclass('{schema}.connection_hub_card_handle_current_secret_ref_uidx') IS NULL THEN
 CREATE UNIQUE INDEX IF NOT EXISTS connection_hub_card_handle_current_secret_ref_uidx
     ON {schema}.{TABLE_CARD_HANDLE_METADATA} (resident_access_secret_ref)
     WHERE resident_access_secret_ref <> '';
+END IF;
 
+IF to_regclass('{schema}.connection_hub_card_handle_secret_cleanup_idx') IS NULL THEN
 CREATE INDEX IF NOT EXISTS connection_hub_card_handle_secret_cleanup_idx
     ON {schema}.{TABLE_CARD_HANDLE_METADATA} (retired_at, access_id)
     WHERE state <> 'active' AND resident_access_secret_ref <> '';
+END IF;
 
+IF to_regclass('{schema}.connection_hub_card_handle_cleanup_due_idx') IS NULL THEN
 CREATE INDEX IF NOT EXISTS connection_hub_card_handle_cleanup_due_idx
     ON {schema}.{TABLE_CARD_HANDLE_METADATA}
        (cleanup_next_attempt_at, retired_at, access_id)
     WHERE state <> 'active' AND resident_access_secret_ref <> '';
+END IF;
 
+IF to_regclass('{schema}.connection_hub_card_handle_retention_idx') IS NULL THEN
 CREATE INDEX IF NOT EXISTS connection_hub_card_handle_retention_idx
     ON {schema}.{TABLE_CARD_HANDLE_METADATA} (retired_at, access_id)
     WHERE state <> 'active' AND resident_access_secret_ref = '';
+END IF;
 
+IF to_regclass('{schema}.{TABLE_PREPARED_RESIDENT_SECRETS}') IS NULL THEN
 CREATE TABLE IF NOT EXISTS {schema}.{TABLE_PREPARED_RESIDENT_SECRETS} (
     secret_ref                      TEXT PRIMARY KEY,
     access_id                       TEXT NOT NULL,
@@ -214,29 +263,19 @@ CREATE TABLE IF NOT EXISTS {schema}.{TABLE_PREPARED_RESIDENT_SECRETS} (
     cleanup_last_error               TEXT NOT NULL DEFAULT '',
     CHECK (expires_at > envelope_created_at)
 );
+END IF;
 
-ALTER TABLE {schema}.{TABLE_PREPARED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS state TEXT NOT NULL DEFAULT 'installable';
-ALTER TABLE {schema}.{TABLE_PREPARED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_attempts BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE {schema}.{TABLE_PREPARED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_claim_token TEXT NOT NULL DEFAULT '';
-ALTER TABLE {schema}.{TABLE_PREPARED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_claimed_at TIMESTAMPTZ;
-ALTER TABLE {schema}.{TABLE_PREPARED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_claim_expires_at TIMESTAMPTZ;
-ALTER TABLE {schema}.{TABLE_PREPARED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_next_attempt_at TIMESTAMPTZ NOT NULL
-    DEFAULT now() + INTERVAL '5 minutes';
-ALTER TABLE {schema}.{TABLE_PREPARED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_last_error TEXT NOT NULL DEFAULT '';
+{_add_missing_columns_sql(schema, TABLE_PREPARED_RESIDENT_SECRETS, prepared_columns)}
 
 {prepared_constraints}
 
+IF to_regclass('{schema}.connection_hub_card_prepared_secret_cleanup_idx') IS NULL THEN
 CREATE INDEX IF NOT EXISTS connection_hub_card_prepared_secret_cleanup_idx
     ON {schema}.{TABLE_PREPARED_RESIDENT_SECRETS}
        (cleanup_next_attempt_at, prepared_at, access_id, secret_ref);
+END IF;
 
+IF to_regclass('{schema}.{TABLE_RETIRED_RESIDENT_SECRETS}') IS NULL THEN
 CREATE TABLE IF NOT EXISTS {schema}.{TABLE_RETIRED_RESIDENT_SECRETS} (
     secret_ref                      TEXT PRIMARY KEY,
     access_id                       TEXT NOT NULL
@@ -254,29 +293,25 @@ CREATE TABLE IF NOT EXISTS {schema}.{TABLE_RETIRED_RESIDENT_SECRETS} (
     cleanup_next_attempt_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     cleanup_last_error              TEXT NOT NULL DEFAULT ''
 );
+END IF;
 
-ALTER TABLE {schema}.{TABLE_RETIRED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_attempts BIGINT NOT NULL DEFAULT 0;
-ALTER TABLE {schema}.{TABLE_RETIRED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_claim_token TEXT NOT NULL DEFAULT '';
-ALTER TABLE {schema}.{TABLE_RETIRED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_claimed_at TIMESTAMPTZ;
-ALTER TABLE {schema}.{TABLE_RETIRED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_claim_expires_at TIMESTAMPTZ;
-ALTER TABLE {schema}.{TABLE_RETIRED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now();
-ALTER TABLE {schema}.{TABLE_RETIRED_RESIDENT_SECRETS}
-    ADD COLUMN IF NOT EXISTS cleanup_last_error TEXT NOT NULL DEFAULT '';
+{_add_missing_columns_sql(schema, TABLE_RETIRED_RESIDENT_SECRETS, _cleanup_columns())}
 
 {retired_constraints}
 
+IF to_regclass('{schema}.connection_hub_card_retired_secret_cleanup_idx') IS NULL THEN
 CREATE INDEX IF NOT EXISTS connection_hub_card_retired_secret_cleanup_idx
     ON {schema}.{TABLE_RETIRED_RESIDENT_SECRETS}
        (retired_at, access_id, secret_ref);
+END IF;
 
+IF to_regclass('{schema}.connection_hub_card_retired_secret_cleanup_due_idx') IS NULL THEN
 CREATE INDEX IF NOT EXISTS connection_hub_card_retired_secret_cleanup_due_idx
     ON {schema}.{TABLE_RETIRED_RESIDENT_SECRETS}
        (cleanup_next_attempt_at, retired_at, access_id, secret_ref);
+END IF;
+END
+$card_handle_schema$;
 """
 
 

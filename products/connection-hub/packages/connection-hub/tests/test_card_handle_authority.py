@@ -256,7 +256,8 @@ async def test_prepared_cleanup_claim_is_durable_bounded_and_irreversible() -> N
     )
 
     assert claims == [ResidentSecretCleanupClaim(**_cleanup_claim_row()).validated()]
-    _kind, sql, args, depth = connection.calls[0]
+    assert "pg_advisory_xact_lock_shared" in connection.calls[0][1]
+    _kind, sql, args, depth = connection.calls[1]
     assert depth == 1
     assert "FOR UPDATE SKIP LOCKED" in sql
     assert "SET state = 'cleanup'" in sql
@@ -289,7 +290,7 @@ async def test_install_refuses_a_prepared_reference_claimed_for_cleanup() -> Non
 
 @pytest.mark.asyncio
 async def test_cleanup_acknowledgement_is_fenced_by_claim_token() -> None:
-    connection = _Connection(execute_results=["OK", "DELETE 1"])
+    connection = _Connection(execute_results=["OK", "OK", "DELETE 1"])
     claim = ResidentSecretCleanupClaim(**_cleanup_claim_row()).validated()
 
     acknowledgement = await _store(
@@ -298,6 +299,7 @@ async def test_cleanup_acknowledgement_is_fenced_by_claim_token() -> None:
 
     assert acknowledgement.acknowledged
     assert acknowledgement.metadata is None
+    assert "pg_advisory_xact_lock_shared" in connection.calls[0][1]
     assert connection.calls[-1][2] == (
         claim.secret_ref,
         claim.access_id,
@@ -724,12 +726,13 @@ async def test_retired_secret_cleanup_is_claimed_and_token_acknowledged() -> Non
     )
     connection = _Connection(
         rows=[[claim_row]],
-        execute_results=["OK", "DELETE 1", "OK", "DELETE 0"],
+        execute_results=["OK", "OK", "OK", "DELETE 1", "OK", "OK", "DELETE 0"],
     )
     store = _store(connection)
 
     claims = await store.claim_retired_secret_cleanup(now=2_100, limit=3)
 
+    assert "pg_advisory_xact_lock_shared" in connection.calls[0][1]
     assert claims == [ResidentSecretCleanupClaim(**claim_row).validated()]
     assert (await store.acknowledge_resident_secret_cleanup(claims[0])).acknowledged
     assert not (
