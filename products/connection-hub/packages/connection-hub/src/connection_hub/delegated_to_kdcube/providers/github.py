@@ -19,12 +19,16 @@ the App for install links.
 
 from __future__ import annotations
 
+import asyncio
+import copy
+import re
 import time
 from typing import Any, Mapping
 
 import httpx
 
 from connection_hub.delegated_to_kdcube.adapters import (
+    AccessRefused,
     DelegatedToKdcubeAdapter,
     adapter,
 )
@@ -37,6 +41,11 @@ PAGE_SIZE = 100
 MAX_PAGES = 10
 # A person waits for the disconnect that asks for this.
 END_ACCESS_TIMEOUT_SECONDS = 5.0
+# Each of these two is for the whole, not for a single request. Who wasn't read by then is told as unread.
+REACH_TIMEOUT_SECONDS = 10.0
+REACH_AT_ONCE = 5
+# The sign-in's own window waits for it before it goes on.
+SETUP_TIMEOUT_SECONDS = 5.0
 
 REPOSITORY_COVERED = "covered"
 REPOSITORY_MISSING = "missing"
@@ -57,6 +66,8 @@ async def _get_json(client: httpx.AsyncClient, url: str, *, access_token: str, p
         response = await client.get(url, headers=_api_headers(access_token), params=dict(params or {}))
     except httpx.HTTPError as exc:
         raise RuntimeError(f"GitHub request failed: {exc}") from exc
+    if response.status_code == 401:
+        raise AccessRefused("GitHub request failed: HTTP 401")
     if response.status_code >= 400:
         raise RuntimeError(f"GitHub request failed: HTTP {response.status_code}")
     try:
@@ -113,24 +124,21 @@ async def list_user_installations(access_token: str, *, client: httpx.AsyncClien
         return await _run(http)
 
 
-async def list_installation_repositories(
-    access_token: str, installation_id: int | str, *, client: httpx.AsyncClient | None = None
-) -> list[str]:
-    """``owner/name`` of each repository the installation covers and this person can reach."""
+def _read_only(item: Mapping[str, Any]) -> bool:
+    """GitHub says that this person may read the repository and not save there; without its word nothing is claimed."""
 
-    async def _run(http: httpx.AsyncClient) -> list[str]:
-        raw = await _paged(
-            http,
-            f"{GITHUB_API}/user/installations/{installation_id}/repositories",
-            access_token=access_token,
-            field="repositories",
-        )
-        return [as_str(item.get("full_name")) for item in raw if as_str(item.get("full_name"))]
+    permissions = item.get("permissions")
+    return isinstance(permissions, Mapping) and permissions.get("push") is False
 
-    if client is not None:
-        return await _run(client)
-    async with httpx.AsyncClient(timeout=30.0) as http:
-        return await _run(http)
+
+async def _installation_repositories(access_token: str, installation_id: int | str, *, client: httpx.AsyncClient) -> list[dict[str, Any]]:
+    raw = await _paged(
+        client,
+        f"{GITHUB_API}/user/installations/{installation_id}/repositories",
+        access_token=access_token,
+        field="repositories",
+    )
+    return [item for item in raw if as_str(item.get("full_name"))]
 
 
 def _split_repository(repository: str) -> tuple[str, str]:
@@ -185,16 +193,15 @@ async def repository_coverage(
                 )
                 continue
             try:
-                covered = {
-                    name.lower()
-                    for name in await list_installation_repositories(
-                        access_token, installation["installation_id"], client=http
-                    )
-                }
-                states = [
-                    {"repository": repo, "state": REPOSITORY_COVERED if repo.lower() in covered else REPOSITORY_MISSING}
-                    for repo in repos
-                ]
+                raw = await _installation_repositories(access_token, installation["installation_id"], client=http)
+                covered = {as_str(item.get("full_name")).lower(): item for item in raw}
+                # Past the last page that is read, a repository that wasn't seen isn't missing: nobody knows.
+                unseen = REPOSITORY_UNKNOWN if len(raw) >= PAGE_SIZE * MAX_PAGES else REPOSITORY_MISSING
+                states = []
+                for repo in repos:
+                    item = covered.get(repo.lower())
+                    state = {"repository": repo, "state": unseen if item is None else REPOSITORY_COVERED}
+                    states.append({**state, "read_only": True} if item is not None and _read_only(item) else state)
             except RuntimeError:
                 states = [{"repository": repo, "state": REPOSITORY_UNKNOWN} for repo in repos]
             owners.append(
@@ -215,6 +222,52 @@ async def repository_coverage(
         return await _run(http)
 
 
+def _settings_page(url: str) -> str:
+    return url if url.startswith(f"{GITHUB_WEB}/") else ""
+
+
+async def app_reach(access_token: str, *, app_slug: str, client: httpx.AsyncClient | None = None) -> dict[str, Any]:
+    """Each owner that installed the App, as far as this person sees it, with the repositories it may open there.
+
+    An owner whose repositories GitHub didn't tell carries ``unread``, one with more than were read ``more``: neither
+    ever looks like an owner with nothing, or with no more than these.
+    """
+
+    until = asyncio.get_running_loop().time() + REACH_TIMEOUT_SECONDS
+    places = asyncio.Semaphore(REACH_AT_ONCE)
+
+    async def _owner(http: httpx.AsyncClient, installation: Mapping[str, Any]) -> dict[str, Any]:
+        owner: dict[str, Any] = {
+            "owner": installation["owner"],
+            "settings_url": _settings_page(installation["settings_url"]),
+            "all": installation["repository_selection"] == "all",
+            "repositories": [],
+        }
+        try:
+            async with asyncio.timeout_at(until), places:
+                raw = await _installation_repositories(access_token, installation["installation_id"], client=http)
+        except AccessRefused:
+            raise
+        except (RuntimeError, TimeoutError):
+            return {**owner, "unread": True}
+        owner["repositories"] = [
+            {"name": as_str(item.get("full_name")), "private": bool(item.get("private")), **({"read_only": True} if _read_only(item) else {})}
+            for item in raw
+        ]
+        return {**owner, "more": True} if len(raw) >= PAGE_SIZE * MAX_PAGES else owner
+
+    async def _run(http: httpx.AsyncClient) -> dict[str, Any]:
+        async with asyncio.timeout_at(until):
+            installations = await list_user_installations(access_token, client=http)
+        owners = await asyncio.gather(*(_owner(http, one) for one in installations))
+        return {"setup_url": install_url(app_slug), "owners": owners}
+
+    if client is not None:
+        return await _run(client)
+    async with httpx.AsyncClient(timeout=REACH_TIMEOUT_SECONDS) as http:
+        return await _run(http)
+
+
 @adapter("github.app")
 class GitHubAppAdapter(DelegatedToKdcubeAdapter):
     label = "GitHub"
@@ -222,6 +275,29 @@ class GitHubAppAdapter(DelegatedToKdcubeAdapter):
     authorize_url = f"{GITHUB_WEB}/login/oauth/authorize"
     token_url = f"{GITHUB_WEB}/login/oauth/access_token"
     access_settings_url = f"{GITHUB_WEB}/settings/apps/authorizations"
+    app_slug = ""
+
+    def bind(self, *, provider: Any = None, connector_app: Any = None) -> "GitHubAppAdapter":
+        del connector_app
+        bound = copy.copy(self)
+        bound.app_slug = app_slug_for(provider)
+        return bound
+
+    def choose_account_params(self) -> dict[str, Any]:
+        return {"prompt": "select_account"}
+
+    def same_account_params(self, account_name: str) -> dict[str, Any]:
+        return {"login": account_name} if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]*", account_name) else {}
+
+    async def reach(self, *, access_token: str) -> dict[str, Any]:
+        return await app_reach(access_token, app_slug=self.app_slug)
+
+    async def setup_page(self, *, access_token: str) -> str:
+        page = install_url(self.app_slug)
+        if not page:
+            return ""
+        async with asyncio.timeout(SETUP_TIMEOUT_SECONDS), httpx.AsyncClient(timeout=SETUP_TIMEOUT_SECONDS) as client:
+            return "" if await list_user_installations(access_token, client=client) else page
 
     async def end_access(self, credential: dict[str, Any], *, client_id: str, client_secret: str) -> bool:
         """End the user access token at GitHub; a refresh has already ended each older one.
@@ -312,9 +388,9 @@ __all__ = [
     "REPOSITORY_MISSING",
     "REPOSITORY_NOT_INSTALLED",
     "REPOSITORY_UNKNOWN",
+    "app_reach",
     "app_slug_for",
     "install_url",
-    "list_installation_repositories",
     "list_user_installations",
     "repository_coverage",
 ]
