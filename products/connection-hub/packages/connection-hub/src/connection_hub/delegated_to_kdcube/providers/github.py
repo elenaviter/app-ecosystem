@@ -19,6 +19,7 @@ the App for install links.
 
 from __future__ import annotations
 
+import asyncio
 import copy
 import re
 import time
@@ -27,6 +28,7 @@ from typing import Any, Mapping
 import httpx
 
 from connection_hub.delegated_to_kdcube.adapters import (
+    AccessRefused,
     DelegatedToKdcubeAdapter,
     adapter,
 )
@@ -39,7 +41,9 @@ PAGE_SIZE = 100
 MAX_PAGES = 10
 # A person waits for the disconnect that asks for this.
 END_ACCESS_TIMEOUT_SECONDS = 5.0
+# Each of these two is for the whole, not for a single request. Who wasn't read by then is told as unread.
 REACH_TIMEOUT_SECONDS = 10.0
+REACH_AT_ONCE = 5
 # The sign-in's own window waits for it before it goes on.
 SETUP_TIMEOUT_SECONDS = 5.0
 
@@ -62,6 +66,8 @@ async def _get_json(client: httpx.AsyncClient, url: str, *, access_token: str, p
         response = await client.get(url, headers=_api_headers(access_token), params=dict(params or {}))
     except httpx.HTTPError as exc:
         raise RuntimeError(f"GitHub request failed: {exc}") from exc
+    if response.status_code == 401:
+        raise AccessRefused("GitHub request failed: HTTP 401")
     if response.status_code >= 400:
         raise RuntimeError(f"GitHub request failed: HTTP {response.status_code}")
     try:
@@ -231,30 +237,36 @@ async def app_reach(access_token: str, *, app_slug: str, client: httpx.AsyncClie
     ever looks like an owner with nothing, or with no more than these.
     """
 
-    async def _run(http: httpx.AsyncClient) -> dict[str, Any]:
-        owners: list[dict[str, Any]] = []
-        for installation in await list_user_installations(access_token, client=http):
-            owner: dict[str, Any] = {
-                "owner": installation["owner"],
-                "settings_url": _settings_page(installation["settings_url"]),
-                "all": installation["repository_selection"] == "all",
-                "repositories": [],
-            }
-            owners.append(owner)
-            try:
+    until = asyncio.get_running_loop().time() + REACH_TIMEOUT_SECONDS
+    places = asyncio.Semaphore(REACH_AT_ONCE)
+
+    async def _owner(http: httpx.AsyncClient, installation: Mapping[str, Any]) -> dict[str, Any]:
+        owner: dict[str, Any] = {
+            "owner": installation["owner"],
+            "settings_url": _settings_page(installation["settings_url"]),
+            "all": installation["repository_selection"] == "all",
+            "repositories": [],
+        }
+        try:
+            async with asyncio.timeout_at(until), places:
                 raw = await _paged(
                     http, f"{GITHUB_API}/user/installations/{installation['installation_id']}/repositories",
                     access_token=access_token, field="repositories",
                 )
-            except RuntimeError:
-                owner["unread"] = True
-                continue
-            owner["repositories"] = [
-                {"name": as_str(item.get("full_name")), "private": bool(item.get("private"))}
-                for item in raw if as_str(item.get("full_name"))
-            ]
-            if len(raw) >= PAGE_SIZE * MAX_PAGES:
-                owner["more"] = True
+        except AccessRefused:
+            raise
+        except (RuntimeError, TimeoutError):
+            return {**owner, "unread": True}
+        owner["repositories"] = [
+            {"name": as_str(item.get("full_name")), "private": bool(item.get("private"))}
+            for item in raw if as_str(item.get("full_name"))
+        ]
+        return {**owner, "more": True} if len(raw) >= PAGE_SIZE * MAX_PAGES else owner
+
+    async def _run(http: httpx.AsyncClient) -> dict[str, Any]:
+        async with asyncio.timeout_at(until):
+            installations = await list_user_installations(access_token, client=http)
+        owners = await asyncio.gather(*(_owner(http, one) for one in installations))
         return {"setup_url": install_url(app_slug), "owners": owners}
 
     if client is not None:
@@ -291,7 +303,7 @@ class GitHubAppAdapter(DelegatedToKdcubeAdapter):
         page = install_url(self.app_slug)
         if not page:
             return ""
-        async with httpx.AsyncClient(timeout=SETUP_TIMEOUT_SECONDS) as client:
+        async with asyncio.timeout(SETUP_TIMEOUT_SECONDS), httpx.AsyncClient(timeout=SETUP_TIMEOUT_SECONDS) as client:
             return "" if await list_user_installations(access_token, client=client) else page
 
     async def end_access(self, credential: dict[str, Any], *, client_id: str, client_secret: str) -> bool:

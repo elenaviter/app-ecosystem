@@ -15,6 +15,10 @@ import time
 import httpx
 
 
+class AccessRefused(RuntimeError):
+    """The provider no longer takes this key, though its times still look valid: the person took the access away there."""
+
+
 class DelegatedToKdcubeAdapter(ABC):
     adapter_id: str = ""
     label: str = ""
@@ -267,6 +271,7 @@ def list_adapters() -> list[DelegatedToKdcubeAdapter]:
 
 
 __all__ = [
+    "AccessRefused",
     "DelegatedToKdcubeAdapter",
     "adapter",
     "list_adapters",

@@ -17,10 +17,11 @@ import time
 from typing import Any, Callable, Mapping
 from urllib.parse import urlencode
 
-from connection_hub.delegated_to_kdcube.adapters import resolve_adapter
+from connection_hub.delegated_to_kdcube.adapters import AccessRefused, resolve_adapter
 from connection_hub.delegated_to_kdcube.broker import DelegatedToKdcubeBroker
 from connection_hub.delegated_to_kdcube.models import (
     CONNECTION_HUB_BUNDLE_ID,
+    REASON_RECONNECT_REQUIRED,
     ConnectedAccount,
     IntegrationProvider,
     DelegatedToKdcubeConfig,
@@ -701,20 +702,26 @@ class DelegatedToKdcubeOperations:
         broker = DelegatedToKdcubeBroker(
             config=self.config, store=self.store, client_secret_resolver=client_secret_resolver, refresh_lock=refresh_lock,
         )
-        verdict = await broker.ensure_claim(
-            provider_id=account.provider_id, claim=account.claims[0],
-            connector_app_id=account.connector_app_id, account_id=account.account_id,
-        )
-        if not verdict.ok:
-            return {"ok": False, "error": verdict.error or "account_unavailable", "status": 409,
-                    "message": "Connect this account again."}
-        credential = verdict.credential.credential if verdict.credential else {}
-        try:
-            reach = await adapter.reach(access_token=as_str(credential.get("access_token")))
-        except Exception as exc:  # noqa: BLE001 - the provider's own text can name internals
-            LOGGER.warning("[delegated.ops] reach unread provider=%s error=%s", account.provider_id, type(exc).__name__)
-            return {"ok": False, "error": "provider_unreachable", "retryable": True, "status": 503,
-                    "message": f"{adapter.label or 'The service'} didn't answer. Try again."}
+        reach = None
+        for again in (False, True):
+            # A key the provider refuses although its times look valid is renewed once. Is it refused then too, the person connects again.
+            verdict = await broker.ensure_claim(
+                provider_id=account.provider_id, claim=account.claims[0], force_refresh=again,
+                connector_app_id=account.connector_app_id, account_id=account.account_id,
+            )
+            credential = verdict.credential.credential if verdict.ok and verdict.credential else None
+            if credential is None:
+                return {"ok": False, "error": verdict.error or REASON_RECONNECT_REQUIRED, "message": "Connect this account again.", "status": 409}
+            try:
+                reach = await adapter.reach(access_token=as_str(credential.get("access_token")))
+                break
+            except AccessRefused:
+                if again:
+                    return {"ok": False, "error": REASON_RECONNECT_REQUIRED, "message": "Connect this account again.", "status": 409}
+            except Exception as exc:  # noqa: BLE001 - the provider's own text can name internals
+                LOGGER.warning("[delegated.ops] reach unread provider=%s error=%s", account.provider_id, type(exc).__name__)
+                return {"ok": False, "error": "provider_unreachable", "retryable": True, "status": 503,
+                        "message": f"{adapter.label or 'The service'} didn't answer. Try again."}
         if reach is None:
             return {"ok": False, "error": "reach_not_available", "message": "This service can't be asked for it.", "status": 409}
         return {"ok": True, "account_id": account.account_id, "login": account.display_name, **reach}

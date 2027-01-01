@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import time
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -11,8 +12,10 @@ import httpx
 import pytest
 
 from connection_hub.delegated_to_kdcube import adapters as adapters_module
+from connection_hub.delegated_to_kdcube.models import REASON_RECONNECT_REQUIRED
 from connection_hub.delegated_to_kdcube.oauth import verify_state
 from connection_hub.delegated_to_kdcube.operations import DelegatedToKdcubeOperations
+from connection_hub.delegated_to_kdcube.providers import github as github_module
 from connection_hub.delegated_to_kdcube.providers.github import GitHubAppAdapter
 from connection_hub.delegated_to_kdcube.refresh_lock import LocalRefreshLock
 from connection_hub.delegated_to_kdcube.store import DelegatedToKdcubeStore
@@ -124,6 +127,76 @@ async def test_no_answer_from_github_is_an_error_and_never_an_empty_reach(monkey
     answer = await _reach(ops, await _connected(ops.store, _valid()))
     assert answer["ok"] is False and answer["error"] == "provider_unreachable" and "owners" not in answer
     assert answer["message"] == "GitHub didn't answer. Try again."
+
+
+class _Refusing(_GitHub):
+    """Refuses these keys with a 401, though their times look valid."""
+
+    def __init__(self, *refused: str, renews: bool = True) -> None:
+        super().__init__([_installation(1, "person")], {1: [{"full_name": "person/seeds", "private": True}]})
+        self.refused, self.renews, self.renewed = {f"Bearer {one}" for one in refused}, renews, 0
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/login/oauth/access_token":
+            self.renewed += 1
+            if not self.renews:
+                return httpx.Response(200, json={"error": "bad_refresh_token"})
+        elif request.headers.get("authorization", "") in self.refused:
+            return httpx.Response(401, json={"message": "Bad credentials"})
+        return super().__call__(request)
+
+
+@pytest.mark.asyncio
+async def test_a_refused_key_is_renewed_once(monkeypatch):
+    github = _Refusing("ghu_0")
+    ops = _ops(monkeypatch, github)
+    answer = await _reach(ops, await _connected(ops.store, _valid()))
+    assert answer["ok"] is True and github.renewed == 1
+    assert answer["owners"][0]["repositories"] == [{"name": "person/seeds", "private": True}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("github", [_Refusing("ghu_0", renews=False), _Refusing("ghu_0", "ghu_new")], ids=["no renewal", "renewed and refused again"])
+async def test_access_taken_away_at_github_says_connect_again_and_never_try_again(monkeypatch, github):
+    ops = _ops(monkeypatch, github)
+    answer = await _reach(ops, await _connected(ops.store, _valid()))
+    assert answer["ok"] is False and answer["error"] == REASON_RECONNECT_REQUIRED and "retryable" not in answer
+    assert answer["message"] == "Connect this account again." and github.renewed == 1
+
+
+class _Slow:
+    """Answers about these paths only after the time is over."""
+
+    def __init__(self, github: _GitHub, *slow: str) -> None:
+        self.github, self.slow = github, slow
+
+    async def __call__(self, request: httpx.Request) -> httpx.Response:
+        if any(one in request.url.path for one in self.slow):
+            await asyncio.sleep(5)
+        return self.github(request)
+
+
+@pytest.mark.asyncio
+async def test_the_time_is_for_the_whole_and_who_was_read_by_then_stays(monkeypatch):
+    monkeypatch.setattr(github_module, "REACH_TIMEOUT_SECONDS", 0.3)
+    owners = [_installation(number, f"owner-{number}") for number in range(1, 13)]
+    github = _GitHub(owners, {number: [{"full_name": f"owner-{number}/r", "private": True}] for number in range(1, 13)})
+    ops = _ops(monkeypatch, _Slow(github, "/installations/2/", "/installations/3/"))
+    account_id = await _connected(ops.store, _valid())
+    begun = time.monotonic()
+    answer = await _reach(ops, account_id)
+    assert time.monotonic() - begun < 1.5
+    assert [one["owner"] for one in answer["owners"]] == [f"owner-{number}" for number in range(1, 13)], "in GitHub's order"
+    assert [one["owner"] for one in answer["owners"] if one.get("unread")] == ["owner-2", "owner-3"]
+
+
+@pytest.mark.asyncio
+async def test_the_sign_ins_window_never_waits_longer_than_its_time(monkeypatch):
+    monkeypatch.setattr(github_module, "SETUP_TIMEOUT_SECONDS", 0.2)
+    ops = _ops(monkeypatch, _Slow(_GitHub([]), "/user/installations"))
+    begun = time.monotonic()
+    _, done, _ = await _sign_in(ops, then_setup=True)
+    assert done["ok"] is True and done["setup_url"] == "" and time.monotonic() - begun < 1.5
 
 
 @pytest.mark.asyncio
