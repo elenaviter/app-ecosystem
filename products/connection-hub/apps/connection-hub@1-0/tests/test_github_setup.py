@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import time
 from types import SimpleNamespace
 from typing import Any
@@ -443,3 +444,96 @@ async def test_a_repository_the_person_may_only_read_says_so(monkeypatch):
     reach = await _reach(ops, await _connected(ops.store, _valid()))
     assert [(row["name"], row.get("read_only")) for row in reach["owners"][0]["repositories"]] == [
         ("person/seeds", None), ("person/plan", True), ("person/old", None)]
+
+
+class _Creating(_GitHub):
+    """Answers a new repository with this status, or breaks off."""
+
+    def __init__(self, status: int = 201, *, refused: str = "", breaks: bool = False, private: bool = True, headers: dict[str, str] | None = None) -> None:
+        super().__init__([_installation(1, "person")], {1: []})
+        self.headers = headers
+        self.status, self.refused, self.breaks, self.private = status, refused, breaks, private
+        self.asked: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.url.path != "/user/repos":
+            return super().__call__(request)
+        self.asked.append(json.loads(request.content))
+        if self.breaks:
+            raise httpx.ReadTimeout("too late", request=request)
+        if request.headers["authorization"] == f"Bearer {self.refused}":
+            return httpx.Response(401)
+        return httpx.Response(self.status, headers=self.headers, json={"full_name": "person/garden", "private": self.private} if self.status == 201 else {"message": "internal words"})
+
+
+async def _create(monkeypatch: pytest.MonkeyPatch, github: _Creating, name: str = "garden") -> dict[str, Any]:
+    ops = _ops(monkeypatch, github)
+    return await _step(ops).create(await _connected(ops.store, _valid()), name)
+
+
+@pytest.mark.asyncio
+async def test_a_new_repository_is_private_empty_and_asked_for_once(monkeypatch):
+    github = _Creating()
+    answer = await _create(monkeypatch, github)
+    assert answer["ok"] is True and answer["repository"] == {"name": "person/garden", "private": True}
+    assert github.asked == [{"name": "garden", "private": True}] and "ghu_" not in json.dumps(answer)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "error"), [(403, "creation_not_allowed"), (404, "creation_not_allowed"), (422, "name_refused"), (500, "outcome_unknown")])
+async def test_a_no_says_which_and_is_never_asked_twice(monkeypatch, status, error):
+    github = _Creating(status)
+    answer = await _create(monkeypatch, github)
+    assert answer["ok"] is False and answer["error"] == error and len(github.asked) == 1
+    assert "internal words" not in json.dumps(answer) and "retryable" not in answer
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status", "headers"), [(429, {}), (403, {"retry-after": "60"}), (403, {"x-ratelimit-remaining": "0"})])
+async def test_the_limit_for_calls_is_no_missing_right(monkeypatch, status, headers):
+    github = _Creating(status, headers=headers)
+    assert (await _create(monkeypatch, github))["error"] == "try_later" and len(github.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_lost_answer_says_that_it_may_be_there(monkeypatch):
+    github = _Creating(breaks=True)
+    answer = await _create(monkeypatch, github)
+    assert answer["error"] == "outcome_unknown" and len(github.asked) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_repository_that_is_not_private_is_no_success(monkeypatch):
+    assert (await _create(monkeypatch, _Creating(private=False)))["error"] == "outcome_unknown"
+
+
+@pytest.mark.asyncio
+async def test_a_refused_key_is_renewed_and_makes_one_repository(monkeypatch):
+    github = _Creating(refused="ghu_0")
+    answer = await _create(monkeypatch, github)
+    assert answer["ok"] is True and len(github.asked) == 2   # the first was refused at the door
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["", "..", "a/b", "garden plan", "x" * 101, "garden\n"])
+async def test_a_name_github_would_change_never_goes_there(monkeypatch, name):
+    github = _Creating()
+    assert (await _create(monkeypatch, github, name))["error"] == "name_invalid" and github.asked == []
+
+
+@pytest.mark.asyncio
+async def test_nobody_creates_with_somebody_elses_account(monkeypatch):
+    github = _Creating()
+    ops = _ops(monkeypatch, github)
+    account = await _connected(ops.store, _valid())
+    other = _ops(monkeypatch, github, user="person-2")
+    assert (await _step(other).create(account, "garden"))["error"] == "account_not_found" and github.asked == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("rights", "creates"), [({"repository_creation": "write"}, True), ({"repository_creation": "read"}, False), ({"contents": "write"}, False), (None, False)])
+async def test_reach_says_where_the_app_may_create(monkeypatch, rights, creates):
+    ops = _ops(monkeypatch, _GitHub([{**_installation(1, "person"), "permissions": rights}], {1: []}))
+    answer = await _reach(ops, await _connected(ops.store, _valid()))
+    assert answer["owners"][0].get("creates", False) is creates
+
