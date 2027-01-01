@@ -11,6 +11,7 @@ import json
 import re
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
+from functools import lru_cache, partial
 from typing import Any
 
 from connection_hub.delegated_gateway import (
@@ -66,6 +67,62 @@ def _fixed_gateway_failure() -> dict[str, Any]:
     }
 
 
+@lru_cache(maxsize=1)
+def _gateway_tool() -> tuple[type[Any], Any]:
+    """The class of every tool here, and how its call is read: the same for each tool, so made once and not at every request."""
+    try:
+        from mcp.server.mcpserver.tools.base import Tool
+    except Exception as exc:  # pragma: no cover - runtime dependency
+        raise ImportError("MCP server SDK v2 is not installed") from exc
+
+    async def _placeholder() -> dict[str, Any]:
+        return {}
+
+    class BoundDelegatedGatewayTool(Tool):
+        async def run(self, arguments, context, convert_result=False):
+            del context, convert_result
+            return await self.fn(arguments)
+
+    return BoundDelegatedGatewayTool, Tool.from_function(_placeholder, name="placeholder", description="").fn_metadata
+
+
+async def _call(
+    arguments: Any, *, tool: GatewayTool, gateway: DelegatedMCPGateway, caller: GatewayCaller, invocation_id: str
+) -> Any:
+    from mcp_types import CallToolResult, TextContent
+
+    try:
+        gateway_result = await gateway.call_tool(
+            caller,
+            tool_name=tool.name,
+            arguments=dict(arguments or {}),
+            invocation_id=invocation_id,
+        )
+        value = gateway_result.to_public_dict()
+        blocks = list(gateway_result.result.content)
+        if not blocks:
+            blocks = [
+                TextContent(
+                    type="text",
+                    text=json.dumps(value, ensure_ascii=False),
+                )
+            ]
+        return CallToolResult(
+            content=blocks,
+            structuredContent=value,
+            isError=gateway_result.result.is_error,
+        )
+    except DelegatedGatewayError as exc:
+        value = exc.to_dict()
+    except Exception:  # noqa: BLE001 - public MCP failures are fixed
+        value = _fixed_gateway_failure()
+    return CallToolResult(
+        content=[TextContent(type="text", text=json.dumps(value, ensure_ascii=False))],
+        structuredContent=value,
+        isError=True,
+    )
+
+
 def _bound_tool(
     *,
     tool: GatewayTool,
@@ -73,57 +130,7 @@ def _bound_tool(
     caller: GatewayCaller,
     invocation_id: str,
 ) -> Any:
-    try:
-        from mcp.server.mcpserver.tools.base import Tool
-        from mcp_types import CallToolResult, TextContent
-    except Exception as exc:  # pragma: no cover - runtime dependency
-        raise ImportError("MCP server SDK v2 is not installed") from exc
-
-    async def _placeholder() -> dict[str, Any]:
-        return {}
-
-    base = Tool.from_function(
-        _placeholder,
-        name=tool.name,
-        description=tool.description or tool.title,
-    )
-
-    class BoundDelegatedGatewayTool(Tool):
-        async def run(self, arguments, context, convert_result=False):
-            del context, convert_result
-            try:
-                gateway_result = await gateway.call_tool(
-                    caller,
-                    tool_name=tool.name,
-                    arguments=dict(arguments or {}),
-                    invocation_id=invocation_id,
-                )
-                value = gateway_result.to_public_dict()
-                blocks = list(gateway_result.result.content)
-                if not blocks:
-                    blocks = [
-                        TextContent(
-                            type="text",
-                            text=json.dumps(value, ensure_ascii=False),
-                        )
-                    ]
-                return CallToolResult(
-                    content=blocks,
-                    structuredContent=value,
-                    isError=gateway_result.result.is_error,
-                )
-            except DelegatedGatewayError as exc:
-                value = exc.to_dict()
-            except Exception:  # noqa: BLE001 - public MCP failures are fixed
-                value = _fixed_gateway_failure()
-            return CallToolResult(
-                content=[
-                    TextContent(type="text", text=json.dumps(value, ensure_ascii=False))
-                ],
-                structuredContent=value,
-                isError=True,
-            )
-
+    of_gateway, call_form = _gateway_tool()
     route_meta = {}
     if tool.route is not None:
         route_meta = {
@@ -131,13 +138,13 @@ def _bound_tool(
             "resource_kind": tool.route.resource_kind,
             "operation": tool.route.operation,
         }
-    return BoundDelegatedGatewayTool(
-        fn=base.fn,
+    return of_gateway(
+        fn=partial(_call, tool=tool, gateway=gateway, caller=caller, invocation_id=invocation_id),
         name=tool.name,
         title=tool.title,
         description=tool.description or tool.title,
         parameters=dict(tool.input_schema),
-        fn_metadata=base.fn_metadata,
+        fn_metadata=call_form,
         is_async=True,
         meta={"connection_hub": route_meta},
     )
