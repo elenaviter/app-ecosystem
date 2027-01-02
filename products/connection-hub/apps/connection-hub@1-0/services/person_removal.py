@@ -102,6 +102,7 @@ class HubFiles:
     edges: ConnectionEdgeRuntimeCache
     name: str = "connection_hub_files"
     why: str = "their Cards, connectors and linked sign-ins"
+    mentioned_why: str = "closed records of changes: other people's Cards still lean on them"
 
     def _folders(self, person: PersonIdentities) -> list[Path]:
         places = [self.cards_root / "grantors", self.cards_root / "grantees",
