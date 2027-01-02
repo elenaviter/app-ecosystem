@@ -5,8 +5,10 @@ package caller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
+	"time"
 )
 
 // Until the person has their link, nothing of a sign-in exists that a second
@@ -36,7 +38,9 @@ type signInWait struct {
 }
 
 func newSignInWait(clock deviceClock, told func(status int, seconds float64)) *signInWait {
-	return &signInWait{clock: clock, deadline: clock.monotonic() + signInWaitAtMost, told: told}
+	started := clock.monotonic()
+	return &signInWait{clock: clock, deadline: started + signInWaitAtMost,
+		rateLimitDeadline: started + rateLimitAtMost, told: told}
 }
 
 // nextSignInWait is sign_in_wait.next_wait: the seconds until the next try
@@ -53,10 +57,12 @@ func nextSignInWait(status int, retryAfter *int, tries int, remaining float64) (
 }
 
 // serverAwayError is sign_in_wait.server_away.
-func serverAwayError(status int, retryAfter *int, details map[string]any) *Error {
-	message := fmt.Sprintf("The server doesn't answer right now (HTTP %d). Nothing was changed. ", status)
-	if status == 429 {
-		message = "The server is still busy (HTTP 429). Nothing was changed. "
+func serverAwayError(status int, retryAfter *int, details map[string]any, uncertain bool) *Error {
+	message := fmt.Sprintf("The server doesn't answer right now (HTTP %d). ", status)
+	if uncertain {
+		message = fmt.Sprintf("The server didn't confirm the sign-in request (HTTP %d). ", status)
+	} else if status == 429 {
+		message = "The server is still busy (HTTP 429). "
 	}
 	if retryAfter != nil && *retryAfter > 0 {
 		message += fmt.Sprintf("Run the same command again in %d seconds.", *retryAfter)
@@ -77,12 +83,28 @@ func serverAwayError(status int, retryAfter *int, details map[string]any) *Error
 }
 
 // askPatiently is SignInWait.ask: the step, repeated while the server is away.
-func askPatiently[T any](ctx context.Context, wait *signInWait, step func() (T, error)) (T, error) {
+func askPatiently[T any](ctx context.Context, wait *signInWait, retryGateway bool, step func(context.Context) (T, error)) (T, error) {
 	if wait == nil {
-		return step()
+		return step(ctx)
 	}
+	deadline := wait.rateLimitDeadline
+	var last *Error
 	for tries := 1; ; tries++ {
-		result, err := step()
+		remaining := deadline - wait.clock.monotonic()
+		if remaining <= 0 {
+			var zero T
+			return zero, signInWaitExpired(last)
+		}
+		stepContext, cancel := context.WithTimeout(ctx, time.Duration(remaining*float64(time.Second)))
+		result, err := step(stepContext)
+		expired := errors.Is(stepContext.Err(), context.DeadlineExceeded) || wait.clock.monotonic() >= deadline
+		cancel()
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
+		if expired {
+			return result, serverAwayError(504, nil, nil, !retryGateway)
+		}
 		if err == nil {
 			return result, nil
 		}
@@ -90,17 +112,16 @@ func askPatiently[T any](ctx context.Context, wait *signInWait, step func() (T, 
 		if !ok || !awayStatus(refused.HTTPStatus) {
 			return result, err
 		}
-		now := wait.clock.monotonic()
-		deadline := wait.deadline
+		last = refused
+		deadline = wait.deadline
 		if refused.HTTPStatus == 429 {
-			if wait.rateLimitDeadline == 0 {
-				wait.rateLimitDeadline = now + rateLimitAtMost
-			}
 			deadline = wait.rateLimitDeadline
+		} else if !retryGateway {
+			return result, serverAwayError(refused.HTTPStatus, refused.RetryAfterSeconds, refused.Details, true).withCause(err)
 		}
-		seconds, again := nextSignInWait(refused.HTTPStatus, refused.RetryAfterSeconds, tries, deadline-now)
+		seconds, again := nextSignInWait(refused.HTTPStatus, refused.RetryAfterSeconds, tries, deadline-wait.clock.monotonic())
 		if !again {
-			return result, serverAwayError(refused.HTTPStatus, refused.RetryAfterSeconds, refused.Details).withCause(err)
+			return result, serverAwayError(refused.HTTPStatus, refused.RetryAfterSeconds, refused.Details, false).withCause(err)
 		}
 		if wait.told != nil {
 			wait.told(refused.HTTPStatus, seconds)
@@ -109,4 +130,11 @@ func askPatiently[T any](ctx context.Context, wait *signInWait, step func() (T, 
 			return result, err
 		}
 	}
+}
+
+func signInWaitExpired(last *Error) *Error {
+	if last != nil {
+		return serverAwayError(last.HTTPStatus, last.RetryAfterSeconds, last.Details, false)
+	}
+	return serverAwayError(504, nil, nil, false)
 }

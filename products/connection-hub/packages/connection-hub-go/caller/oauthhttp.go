@@ -215,7 +215,7 @@ func oauthRetryAfterSeconds(header string, body []byte, now time.Time) *int {
 		if decoded, err := decodeJSON(body); err == nil {
 			if payload, ok := decoded.(map[string]any); ok {
 				if number, ok := payload["retry_after"].(json.Number); ok {
-					if value, err := number.Float64(); err == nil {
+					if value, err := number.Float64(); err == nil || errors.Is(err, strconv.ErrRange) {
 						seconds = &value
 					}
 				}

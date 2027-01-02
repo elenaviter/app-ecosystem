@@ -586,7 +586,8 @@ func TestSigninDevicePolling(t *testing.T) {
 			return OAuthTokenSet{}, requestError(failure)
 		}
 		clock := &fakeDeviceClock{now: 1000}
-		token, err := pollDeviceToken(context.Background(), clock.clock(), prompt, c.Timeout, exchange)
+		deviceClock := clock.clock()
+		token, err := pollDeviceToken(context.Background(), deviceClock, prompt, deviceClock.monotonic(), c.Timeout, exchange)
 		var got any
 		if err == nil {
 			got = tokenView(t, token)

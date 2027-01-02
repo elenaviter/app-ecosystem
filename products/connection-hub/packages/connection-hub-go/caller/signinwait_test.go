@@ -6,7 +6,46 @@ package caller
 import (
 	"context"
 	"testing"
+	"time"
 )
+
+func TestSignInRetryRequestUsesTheRemainingBudget(t *testing.T) {
+	clock := &fakeDeviceClock{}
+	wait := newSignInWait(clock.clock(), nil)
+	retryAfter := 65
+	calls := 0
+	_, err := askPatiently(context.Background(), wait, true, func(ctx context.Context) (string, error) {
+		calls++
+		if calls == 1 {
+			return "", serverAwayError(429, &retryAfter, nil, false)
+		}
+		deadline, ok := ctx.Deadline()
+		if !ok || time.Until(deadline) > 55*time.Second {
+			t.Fatalf("retry exceeded the remaining budget: %v", deadline)
+		}
+		clock.now += 56
+		return "late", nil
+	})
+	if refused, ok := AsError(err); !ok || refused.Code != codeServerAway || calls != 2 {
+		t.Fatalf("a response after the deadline was accepted: %v after %d calls", err, calls)
+	}
+}
+
+func TestDevicePollCannotFinishAfterTheCodeExpires(t *testing.T) {
+	clock := &fakeDeviceClock{}
+	_, err := pollDeviceToken(context.Background(), clock.clock(), DeviceAuthorizationPrompt{Interval: 5, ExpiresIn: 6},
+		0, -1, func(ctx context.Context) (OAuthTokenSet, error) {
+			deadline, ok := ctx.Deadline()
+			if !ok || time.Until(deadline) > time.Second {
+				t.Fatalf("poll exceeded the code lifetime: %v", deadline)
+			}
+			clock.now += 2
+			return OAuthTokenSet{}, nil
+		})
+	if refused, ok := AsError(err); !ok || refused.Code != "oauth_device_expired" {
+		t.Fatalf("a token received after expiry was accepted: %v", err)
+	}
+}
 
 // The caller hears of each wait before it begins, and a cancelled sign-in
 // doesn't wait on. What is asked again, when, and what is said at the end is

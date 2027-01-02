@@ -10,7 +10,7 @@ from connection_hub.caller.authorization.discovery import (
     McpOAuthEndpointDiscovery,
     clear_discovery_cache,
 )
-from connection_hub.caller.authorization.sign_in_wait import SignInWait, next_wait
+from connection_hub.caller.authorization.sign_in_wait import SignInWait, next_wait, server_away
 from connection_hub.caller.errors import AuthorizationError
 
 ENDPOINT = "https://hub.example.test/mcp"
@@ -125,3 +125,22 @@ async def test_all_steps_share_one_minute() -> None:
 def test_the_waits_without_a_hint_grow_to_ten_seconds() -> None:
     assert [next_wait(503, None, tries, 60) for tries in (1, 2, 3, 4, 5)] == [2, 4, 8, 10, 10]
     assert next_wait(503, 5, 1, 4.9) is None and next_wait(503, 0, 1, 60) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_reply_after_the_remaining_budget_is_refused() -> None:
+    clock = Clock()
+    wait = SignInWait(sleep=clock.sleep, monotonic=clock)
+    calls = 0
+
+    async def ask():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            raise server_away(429, 65)
+        clock.now += 56
+        return "late"
+
+    with pytest.raises(AuthorizationError, match="Run the same command again"):
+        await wait.ask(ask)
+    assert calls == 2 and clock.slept == [65]

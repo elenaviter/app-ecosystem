@@ -357,7 +357,7 @@ func (d *oauthDiscovery) discoverResource(ctx context.Context, metadataURL, expe
 	var serverPayload map[string]any
 	var away error
 	for _, candidate := range candidates {
-		serverPayload, err = askPatiently(ctx, wait, func() (map[string]any, error) {
+		serverPayload, err = askPatiently(ctx, wait, true, func(ctx context.Context) (map[string]any, error) {
 			return d.transport.getJSON(ctx, candidate)
 		})
 		if err == nil {
@@ -545,7 +545,7 @@ func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope
 	if err != nil {
 		return none, err
 	}
-	challenge, err := askPatiently(ctx, wait, func() (string, error) { return d.probe(ctx, target) })
+	challenge, err := askPatiently(ctx, wait, true, func(ctx context.Context) (string, error) { return d.probe(ctx, target) })
 	if err != nil {
 		return none, err
 	}
@@ -553,7 +553,7 @@ func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope
 	challengeScope := pyStrip(wwwAuthField(challenge, "scope"))
 	var unanswered error
 	for _, candidate := range protectedResourceDiscoveryURLs(challengeMetadata, target) {
-		payload, err := askPatiently(ctx, wait, func() (map[string]any, error) {
+		payload, err := askPatiently(ctx, wait, true, func(ctx context.Context) (map[string]any, error) {
 			return d.transport.getJSON(ctx, candidate)
 		})
 		if err != nil {
@@ -654,7 +654,7 @@ func (d *endpointDiscovery) probe(ctx context.Context, target string) (string, e
 	}
 	if awayStatus(response.StatusCode) {
 		return "", serverAwayError(response.StatusCode, oauthRetryAfterSeconds(response.Header.Get("Retry-After"), payload, time.Now()),
-			map[string]any{"phase": "mcp_probe", "method": "POST", "url": safeRequestURL(target, ""), "request_id": requestID})
+			map[string]any{"phase": "mcp_probe", "method": "POST", "url": safeRequestURL(target, ""), "request_id": requestID}, false)
 	}
 	if response.StatusCode != 401 {
 		return "", authorizationError("oauth_challenge_not_advertised", "The MCP endpoint did not advertise OAuth authorization.")

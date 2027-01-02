@@ -209,7 +209,7 @@ class BrowserAuthorizationFlow:
                 client_metadata=client_metadata,
                 provisioned_client_id=provisioned_client_id,
                 client_metadata_url=client_metadata_url,
-            ))
+            ), retry_gateway=False)
             authorization_url = self._client.authorization_url(
                 metadata=server,
                 client=registration,

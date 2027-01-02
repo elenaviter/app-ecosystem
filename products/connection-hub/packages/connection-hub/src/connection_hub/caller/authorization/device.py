@@ -175,7 +175,7 @@ class DeviceAuthorizationFlow:
             client_metadata=client_metadata,
             provisioned_client_id=provisioned_client_id,
             client_metadata_url=client_metadata_url,
-        ))
+        ), retry_gateway=False)
         prompt = await patiently(wait_for_server, lambda: self._client.request_device_authorization(
             metadata=server,
             client=registration,
@@ -184,10 +184,10 @@ class DeviceAuthorizationFlow:
             requested_access_id=requested_access_id,
             expected_card_revision=expected_card_revision,
             continuity_refresh_token=continuity_refresh_token,
-        ))
+        ), retry_gateway=False)
+        started = self._monotonic()
         presenter(prompt)
         interval = prompt.interval
-        started = self._monotonic()
 
         def pace() -> float:
             patient = self._monotonic() - started >= PATIENT_AFTER_SECONDS
@@ -210,13 +210,21 @@ class DeviceAuthorizationFlow:
                     "oauth_device_expired",
                     "The device authorization request expired before approval.",
                 )
+            budget = asyncio.timeout(deadline - self._monotonic())
             try:
-                token = await self._client.exchange_device_code(
-                    metadata=server,
-                    client=registration,
-                    device_code=prompt.device_code,
-                    scope=scope,
-                )
+                async with budget:
+                    token = await self._client.exchange_device_code(
+                        metadata=server,
+                        client=registration,
+                        device_code=prompt.device_code,
+                        scope=scope,
+                    )
+            except TimeoutError:
+                if not budget.expired():
+                    raise
+                raise AuthorizationError(
+                    "oauth_device_expired", "The device authorization request expired before approval."
+                ) from None
             except AuthorizationError as exc:
                 details = getattr(exc, "details", {})
                 oauth_error = str(details.get("oauth_error") or "")
@@ -255,6 +263,10 @@ class DeviceAuthorizationFlow:
                         ),
                     ) from None
                 raise
+            if self._monotonic() >= deadline:
+                raise AuthorizationError(
+                    "oauth_device_expired", "The device authorization request expired before approval."
+                )
             return DeviceAuthorizationGrant(
                 protected_resource_metadata_url=protected_resource_metadata_url,
                 discovered=discovered,

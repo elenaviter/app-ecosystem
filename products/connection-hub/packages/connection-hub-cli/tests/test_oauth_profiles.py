@@ -174,7 +174,7 @@ class _EndpointDiscovery:
     # default_scope is what a caller's own operations need. The real discovery
     # yields it to a server challenge and otherwise prefers it over the whole
     # advertised set, so the stub accepts it to stay call-compatible.
-    async def discover(self, endpoint: str, *, default_scope: str = ""):
+    async def discover(self, endpoint: str, *, default_scope: str = "", wait=None):
         assert endpoint == ENDPOINT
         return _located()
 

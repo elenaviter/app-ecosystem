@@ -501,7 +501,8 @@ def mcp_error_cases() -> list[dict]:
 def retry_after_cases() -> dict:
     oauth_values = ["30", " 30 ", "2.5", "-4", "100000", "", "soon", "inf", "nan", "Thu, 01 Jan 1970 00:00:00 GMT"]
     body_values = [b'{"retry_after": 3600}', b'{"retry_after": "3600"}', b'{"retry_after": true}', b"not json",
-                   b'{"retry_after": 1.9}']
+                   b'{"retry_after": 1.9}', b'{"retry_after": 1e1000}',
+                   b'{"retry_after": ' + b'9' * 400 + b'}', b'{"retry_after": -' + b'9' * 400 + b'}']
     oauth = [{"header": value, "body": "", "value": oauth_discovery._retry_after_seconds({"retry-after": value}, b"")}
              for value in oauth_values]
     oauth += [{"header": "", "body": body.decode(), "value": oauth_discovery._retry_after_seconds({}, body)}

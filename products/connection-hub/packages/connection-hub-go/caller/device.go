@@ -5,6 +5,7 @@ package caller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
@@ -202,10 +203,9 @@ func serverAway(e *Error) bool {
 // longer on slow_down, and less and less often while the server is away, until
 // a token, a refusal or the deadline. timeout < 0 means none (Python's
 // timeout_seconds=None).
-func pollDeviceToken(ctx context.Context, clock deviceClock, prompt DeviceAuthorizationPrompt, timeoutSeconds float64,
+func pollDeviceToken(ctx context.Context, clock deviceClock, prompt DeviceAuthorizationPrompt, started, timeoutSeconds float64,
 	exchange func(context.Context) (OAuthTokenSet, error)) (OAuthTokenSet, error) {
 	interval := float64(prompt.Interval)
-	started := clock.monotonic()
 	pace := func() float64 {
 		if clock.monotonic()-started >= patientAfterSeconds {
 			return math.Max(interval, patientIntervalSeconds)
@@ -228,7 +228,16 @@ func pollDeviceToken(ctx context.Context, clock deviceClock, prompt DeviceAuthor
 		if clock.monotonic() >= deadline {
 			return OAuthTokenSet{}, deviceExpired()
 		}
-		token, err := exchange(ctx)
+		pollContext, cancel := context.WithTimeout(ctx, time.Duration((deadline-clock.monotonic())*float64(time.Second)))
+		token, err := exchange(pollContext)
+		expired := errors.Is(pollContext.Err(), context.DeadlineExceeded) || clock.monotonic() >= deadline
+		cancel()
+		if ctx.Err() != nil {
+			return OAuthTokenSet{}, ctx.Err()
+		}
+		if expired {
+			return OAuthTokenSet{}, deviceExpired()
+		}
 		if err == nil {
 			return token, nil
 		}
@@ -296,13 +305,13 @@ func (c *oauthClient) authorizeDevice(ctx context.Context, clock deviceClock, re
 	if !server.SupportsDeviceAuthorization || server.DeviceAuthorizationEndpoint == "" {
 		return oauthGrant{}, authorizationError("oauth_device_authorization_unsupported", "The authorization server does not support device login.")
 	}
-	registration, err := askPatiently(ctx, request.wait, func() (oauthClientRegistration, error) {
+	registration, err := askPatiently(ctx, request.wait, false, func(ctx context.Context) (oauthClientRegistration, error) {
 		return c.registerDeviceClient(ctx, server, request.registration)
 	})
 	if err != nil {
 		return oauthGrant{}, err
 	}
-	prompt, err := askPatiently(ctx, request.wait, func() (DeviceAuthorizationPrompt, error) {
+	prompt, err := askPatiently(ctx, request.wait, false, func(ctx context.Context) (DeviceAuthorizationPrompt, error) {
 		return c.requestDeviceAuthorization(ctx, server, registration, deviceAuthorizationRequest{
 			resource: request.authorizationResource, scope: request.scope,
 			requestedAccessID: request.requestedAccessID, continuityRefreshToken: request.continuityRefreshToken,
@@ -312,10 +321,11 @@ func (c *oauthClient) authorizeDevice(ctx context.Context, clock deviceClock, re
 	if err != nil {
 		return oauthGrant{}, err
 	}
+	started := clock.monotonic()
 	if err := request.presenter(prompt); err != nil {
 		return oauthGrant{}, err
 	}
-	token, err := pollDeviceToken(ctx, clock, prompt, request.timeoutSeconds, func(ctx context.Context) (OAuthTokenSet, error) {
+	token, err := pollDeviceToken(ctx, clock, prompt, started, request.timeoutSeconds, func(ctx context.Context) (OAuthTokenSet, error) {
 		return c.exchangeDeviceCode(ctx, server, registration, prompt.deviceCode, request.scope)
 	})
 	if err != nil {

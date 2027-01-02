@@ -101,7 +101,7 @@ func (c *oauthClient) authorizeBrowser(ctx context.Context, request browserAutho
 	defer callback.Close()
 	registration := request.registration
 	registration.redirectURI = callback.RedirectURI()
-	client, err := askPatiently(ctx, request.wait, func() (oauthClientRegistration, error) {
+	client, err := askPatiently(ctx, request.wait, false, func(ctx context.Context) (oauthClientRegistration, error) {
 		return c.registerNativeClient(ctx, server, registration)
 	})
 	if err != nil {

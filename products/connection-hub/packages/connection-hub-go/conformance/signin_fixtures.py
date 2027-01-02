@@ -835,8 +835,11 @@ AUTHORIZE_SCENARIOS = [
     {"name": "profile_exists", "authorize": {"whole_card": True}, "existing": True},
     # The server restarts or asks for fewer calls before the person has their link.
     {"name": "device_server_restarts", "authorize": {"whole_card": True, "device": True},
-     "away": {"/mcp": ["503:2", "502"], "/.well-known/oauth-protected-resource/mcp": ["503"],
-              "/oauth/register": ["504"], "/oauth/device": ["503:3"]}},
+     "away": {"/mcp": ["503:2", "502"], "/.well-known/oauth-protected-resource/mcp": ["503"]}},
+    {"name": "registration_not_confirmed", "authorize": {"whole_card": True},
+     "away": {"/oauth/register": ["504"]}},
+    {"name": "device_request_not_confirmed", "authorize": {"whole_card": True, "device": True},
+     "away": {"/oauth/device": ["503:3"]}},
     {"name": "device_too_many_requests", "authorize": {"whole_card": True, "device": True},
      "away": {"/mcp": ["429:5"], "/.well-known/oauth-protected-resource/mcp": ["429:5"],
               "/.well-known/oauth-authorization-server": ["429:5"], "/oauth/register": ["429:5"], "/oauth/device": ["429:5"]}},
@@ -845,6 +848,8 @@ AUTHORIZE_SCENARIOS = [
      "away": {"/.well-known/oauth-authorization-server": ["429:65"]}},
     {"name": "all_steps_share_the_rate_limit_budget", "authorize": {"whole_card": True, "device": True},
      "away": {"/mcp": ["429:65"], "/oauth/device": ["429:60"]}},
+    {"name": "late_rate_limit_uses_the_original_deadline", "authorize": {"whole_card": True, "device": True},
+     "away": {"/mcp": ["503:59"], "/.well-known/oauth-authorization-server": ["429:65"]}},
     {"name": "server_offers_no_sign_in", "authorize": {"whole_card": True, "device": True},
      "away": {"/mcp": ["200"]}},
     {"name": "server_stays_away", "authorize": {"whole_card": True, "device": True}, "away": {"/mcp": ["503:2"] * 40}},
@@ -852,7 +857,7 @@ AUTHORIZE_SCENARIOS = [
     {"name": "server_asks_for_an_hour", "authorize": {"whole_card": True, "device": True},
      "away": {"/oauth/register": ["429:3600"]}},
     {"name": "all_steps_share_one_minute", "authorize": {"whole_card": True, "device": True},
-     "away": {"/mcp": ["503:40"], "/oauth/device": ["503:40"]}},
+     "away": {"/mcp": ["503:40"], "/.well-known/oauth-authorization-server": ["503:40"]}},
 ]
 
 RECONNECT_SCENARIOS = [

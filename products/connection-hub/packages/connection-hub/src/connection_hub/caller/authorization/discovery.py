@@ -211,7 +211,7 @@ def _retry_after_seconds(headers: Mapping[str, Any], body: bytes) -> int | None:
                 seconds = None
     if seconds is None:
         try:
-            payload = json.loads(body)
+            payload = json.loads(body, parse_int=float)
         except (UnicodeError, ValueError):
             payload = None
         if isinstance(payload, Mapping):

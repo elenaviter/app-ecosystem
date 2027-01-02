@@ -1305,34 +1305,6 @@
      "path": "/oauth/register"
     },
     {
-     "json": {
-      "application_type": "native",
-      "client_name": "Connection Hub CLI",
-      "grant_types": [
-       "authorization_code",
-       "refresh_token",
-       "urn:ietf:params:oauth:grant-type:device_code"
-      ],
-      "redirect_uris": [
-       "http://127.0.0.1/callback"
-      ],
-      "response_types": [
-       "code"
-      ],
-      "token_endpoint_auth_method": "none"
-     },
-     "method": "POST",
-     "path": "/oauth/register"
-    },
-    {
-     "form": {
-      "client_id": "client-dcr-1",
-      "scope": "mcp:tools"
-     },
-     "method": "POST",
-     "path": "/oauth/device"
-    },
-    {
      "form": {
       "client_id": "client-dcr-1",
       "scope": "mcp:tools"
@@ -1362,12 +1334,6 @@
      "/mcp": [
       "503:2",
       "502"
-     ],
-     "/oauth/device": [
-      "503:3"
-     ],
-     "/oauth/register": [
-      "504"
      ]
     }
    },
@@ -1375,10 +1341,141 @@
     2.0,
     4.0,
     2.0,
-    2.0,
-    3.0,
     5.0
    ]
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [],
+   "name": "registration_not_confirmed",
+   "outcome": {
+    "details": {
+     "method": "POST",
+     "status": 504,
+     "url": "http://hub.localhost:8000/oauth/register"
+    },
+    "error": "oauth_server_away",
+    "message": "The server didn't confirm the sign-in request (HTTP 504). Run the same command again."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1:PORT/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "whole_card": true
+    },
+    "away": {
+     "/oauth/register": [
+      "504"
+     ]
+    }
+   },
+   "sleeps": []
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [],
+   "name": "device_request_not_confirmed",
+   "outcome": {
+    "details": {
+     "method": "POST",
+     "retry_after_seconds": 3,
+     "status": 503,
+     "url": "http://hub.localhost:8000/oauth/device"
+    },
+    "error": "oauth_server_away",
+    "message": "The server didn't confirm the sign-in request (HTTP 503). Run the same command again in 3 seconds."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token",
+       "urn:ietf:params:oauth:grant-type:device_code"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "scope": "mcp:tools"
+     },
+     "method": "POST",
+     "path": "/oauth/device"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "device": true,
+     "whole_card": true
+    },
+    "away": {
+     "/oauth/device": [
+      "503:3"
+     ]
+    }
+   },
+   "sleeps": []
   },
   {
    "authorization_urls": [],
@@ -1842,7 +1939,7 @@
      "url": "http://hub.localhost:8000/oauth/device"
     },
     "error": "oauth_server_away",
-    "message": "The server is still busy (HTTP 429). Nothing was changed. Run the same command again in 60 seconds."
+    "message": "The server is still busy (HTTP 429). Run the same command again in 60 seconds."
    },
    "presented": [],
    "profiles_json": "",
@@ -1914,6 +2011,60 @@
   {
    "authorization_urls": [],
    "keyring": [],
+   "name": "late_rate_limit_uses_the_original_deadline",
+   "outcome": {
+    "details": {
+     "method": "GET",
+     "retry_after_seconds": 65,
+     "server_reason": "Too Many Requests",
+     "status": 429,
+     "url": "http://hub.localhost:8000/.well-known/oauth-authorization-server"
+    },
+    "error": "oauth_server_away",
+    "message": "The server is still busy (HTTP 429). Run the same command again in 65 seconds."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "device": true,
+     "whole_card": true
+    },
+    "away": {
+     "/.well-known/oauth-authorization-server": [
+      "429:65"
+     ],
+     "/mcp": [
+      "503:59"
+     ]
+    }
+   },
+   "sleeps": [
+    59.0
+   ]
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [],
    "name": "server_offers_no_sign_in",
    "outcome": {
     "details": {},
@@ -1955,16 +2106,12 @@
      "url": "http://hub.localhost:8000/mcp"
     },
     "error": "oauth_server_away",
-    "message": "The server doesn't answer right now (HTTP 503). Nothing was changed. Run the same command again in 2 seconds."
+    "message": "The server doesn't answer right now (HTTP 503). Run the same command again in 2 seconds."
    },
    "presented": [],
    "profiles_json": "",
    "reconnect": false,
    "requests": [
-    {
-     "method": "POST",
-     "path": "/mcp"
-    },
     {
      "method": "POST",
      "path": "/mcp"
@@ -2181,7 +2328,7 @@
      "url": "http://hub.localhost:8000/mcp"
     },
     "error": "oauth_server_away",
-    "message": "The server doesn't answer right now (HTTP 502). Nothing was changed. Run the same command again."
+    "message": "The server doesn't answer right now (HTTP 502). Run the same command again."
    },
    "presented": [],
    "profiles_json": "",
@@ -2291,7 +2438,7 @@
      "url": "http://hub.localhost:8000/oauth/register"
     },
     "error": "oauth_server_away",
-    "message": "The server is still busy (HTTP 429). Nothing was changed. Run the same command again in 3600 seconds."
+    "message": "The server is still busy (HTTP 429). Run the same command again in 3600 seconds."
    },
    "presented": [],
    "profiles_json": "",
@@ -2349,13 +2496,14 @@
    "name": "all_steps_share_one_minute",
    "outcome": {
     "details": {
-     "method": "POST",
+     "method": "GET",
      "retry_after_seconds": 40,
+     "server_reason": "Service Unavailable",
      "status": 503,
-     "url": "http://hub.localhost:8000/oauth/device"
+     "url": "http://hub.localhost:8000/.well-known/oauth-authorization-server"
     },
     "error": "oauth_server_away",
-    "message": "The server doesn't answer right now (HTTP 503). Nothing was changed. Run the same command again in 40 seconds."
+    "message": "The server doesn't answer right now (HTTP 503). Run the same command again in 40 seconds."
    },
    "presented": [],
    "profiles_json": "",
@@ -2376,34 +2524,6 @@
     {
      "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
-    },
-    {
-     "json": {
-      "application_type": "native",
-      "client_name": "Connection Hub CLI",
-      "grant_types": [
-       "authorization_code",
-       "refresh_token",
-       "urn:ietf:params:oauth:grant-type:device_code"
-      ],
-      "redirect_uris": [
-       "http://127.0.0.1/callback"
-      ],
-      "response_types": [
-       "code"
-      ],
-      "token_endpoint_auth_method": "none"
-     },
-     "method": "POST",
-     "path": "/oauth/register"
-    },
-    {
-     "form": {
-      "client_id": "client-dcr-1",
-      "scope": "mcp:tools"
-     },
-     "method": "POST",
-     "path": "/oauth/device"
     }
    ],
    "scenario": {
@@ -2412,10 +2532,10 @@
      "whole_card": true
     },
     "away": {
-     "/mcp": [
+     "/.well-known/oauth-authorization-server": [
       "503:40"
      ],
-     "/oauth/device": [
+     "/mcp": [
       "503:40"
      ]
     }
