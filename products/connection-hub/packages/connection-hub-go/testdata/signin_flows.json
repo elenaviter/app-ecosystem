@@ -71,10 +71,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -186,10 +182,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -319,10 +311,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -424,10 +412,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -522,10 +506,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -640,10 +620,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -731,10 +707,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     }
    ],
@@ -783,10 +755,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -893,10 +861,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -989,10 +953,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -1100,10 +1060,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -1190,10 +1146,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -1330,10 +1282,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -1427,6 +1375,7 @@
     2.0,
     4.0,
     2.0,
+    2.0,
     3.0,
     5.0
    ]
@@ -1494,32 +1443,12 @@
      "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
-     "method": "POST",
-     "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
      "method": "GET",
      "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
-    },
-    {
-     "method": "POST",
-     "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -1694,10 +1623,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -1781,9 +1706,241 @@
     }
    },
    "sleeps": [
-    2.0,
+    5.0,
     1.0
    ]
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [
+    {
+     "account": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "service": "tech.kdcube.connection-hub.oauth-profile",
+     "value": "{\"access_id\":\"acc_42\",\"access_token\":\"access-1\",\"card_kind\":\"agent\",\"expires_at\":1800003600,\"refresh_token\":\"refresh-1\",\"schema\":\"connection_hub_cli.oauth_token.v1\",\"scope\":\"mcp:tools\",\"token_type\":\"Bearer\"}"
+    }
+   ],
+   "name": "rate_limit_recovers_after_a_minute",
+   "outcome": {
+    "probe": {
+     "server_name": "connection-hub",
+     "server_version": "9.9",
+     "tool_count": 1
+    },
+    "profile": {
+     "access_id": "acc_42",
+     "auth_type": "oauth",
+     "created_at": "2026-12-12T09:30:00+00:00",
+     "credential_ref": "0f1e2d3c4b5a49788796a5b4c3d2e1f0",
+     "endpoint": "http://hub.localhost:8000/mcp",
+     "name": "relay",
+     "oauth": {
+      "card_kind": "agent",
+      "client_id": "client-dcr-1",
+      "client_metadata_url": null,
+      "client_source": "dcr",
+      "issuer": "http://hub.localhost:8000",
+      "revocation_endpoint": "http://hub.localhost:8000/oauth/revoke",
+      "scope": "mcp:tools",
+      "token_endpoint": "http://hub.localhost:8000/oauth/token"
+     },
+     "record_version": 3,
+     "updated_at": "2026-12-12T09:30:00+00:00"
+    }
+   },
+   "presented": [
+    {
+     "device_code": "device-code-1",
+     "expires_in": 600,
+     "interval": 5,
+     "user_code": "ABCD-EFGH",
+     "verification_uri": "http://hub.localhost:8000/device",
+     "verification_uri_complete": "http://hub.localhost:8000/device?user_code=ABCD-EFGH"
+    }
+   ],
+   "profiles_json": "{\n  \"profiles\": {\n    \"relay\": {\n      \"access_id\": \"acc_42\",\n      \"auth_type\": \"oauth\",\n      \"created_at\": \"2026-12-12T09:30:00+00:00\",\n      \"credential_ref\": \"0f1e2d3c4b5a49788796a5b4c3d2e1f0\",\n      \"endpoint\": \"http://hub.localhost:8000/mcp\",\n      \"name\": \"relay\",\n      \"oauth\": {\n        \"card_kind\": \"agent\",\n        \"client_id\": \"client-dcr-1\",\n        \"client_metadata_url\": null,\n        \"client_source\": \"dcr\",\n        \"issuer\": \"http://hub.localhost:8000\",\n        \"revocation_endpoint\": \"http://hub.localhost:8000/oauth/revoke\",\n        \"scope\": \"mcp:tools\",\n        \"token_endpoint\": \"http://hub.localhost:8000/oauth/token\"\n      },\n      \"record_version\": 3,\n      \"updated_at\": \"2026-12-12T09:30:00+00:00\"\n    }\n  },\n  \"schema\": \"connection_hub_cli.profiles.v1\"\n}\n",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token",
+       "urn:ietf:params:oauth:grant-type:device_code"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "scope": "mcp:tools"
+     },
+     "method": "POST",
+     "path": "/oauth/device"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "device_code": "device-code-1",
+      "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
+     },
+     "method": "POST",
+     "path": "/oauth/token"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "device": true,
+     "whole_card": true
+    },
+    "away": {
+     "/.well-known/oauth-authorization-server": [
+      "429:65"
+     ]
+    }
+   },
+   "sleeps": [
+    65.0,
+    5.0
+   ]
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [],
+   "name": "all_steps_share_the_rate_limit_budget",
+   "outcome": {
+    "details": {
+     "method": "POST",
+     "retry_after_seconds": 60,
+     "status": 429,
+     "url": "http://hub.localhost:8000/oauth/device"
+    },
+    "error": "oauth_server_away",
+    "message": "The server is still busy (HTTP 429). Nothing was changed. Run the same command again in 60 seconds."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "POST",
+     "path": "/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-protected-resource/mcp"
+    },
+    {
+     "method": "GET",
+     "path": "/.well-known/oauth-authorization-server"
+    },
+    {
+     "json": {
+      "application_type": "native",
+      "client_name": "Connection Hub CLI",
+      "grant_types": [
+       "authorization_code",
+       "refresh_token",
+       "urn:ietf:params:oauth:grant-type:device_code"
+      ],
+      "redirect_uris": [
+       "http://127.0.0.1/callback"
+      ],
+      "response_types": [
+       "code"
+      ],
+      "token_endpoint_auth_method": "none"
+     },
+     "method": "POST",
+     "path": "/oauth/register"
+    },
+    {
+     "form": {
+      "client_id": "client-dcr-1",
+      "scope": "mcp:tools"
+     },
+     "method": "POST",
+     "path": "/oauth/device"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "device": true,
+     "whole_card": true
+    },
+    "away": {
+     "/mcp": [
+      "429:65"
+     ],
+     "/oauth/device": [
+      "429:60"
+     ]
+    }
+   },
+   "sleeps": [
+    65.0
+   ]
+  },
+  {
+   "authorization_urls": [],
+   "keyring": [],
+   "name": "server_offers_no_sign_in",
+   "outcome": {
+    "details": {},
+    "error": "oauth_challenge_not_advertised",
+    "message": "The MCP endpoint did not advertise OAuth authorization."
+   },
+   "presented": [],
+   "profiles_json": "",
+   "reconnect": false,
+   "requests": [
+    {
+     "method": "POST",
+     "path": "/mcp"
+    }
+   ],
+   "scenario": {
+    "authorize": {
+     "device": true,
+     "whole_card": true
+    },
+    "away": {
+     "/mcp": [
+      "200"
+     ]
+    }
+   },
+   "sleeps": []
   },
   {
    "authorization_urls": [],
@@ -2134,7 +2291,7 @@
      "url": "http://hub.localhost:8000/oauth/register"
     },
     "error": "oauth_server_away",
-    "message": "The server doesn't answer right now (HTTP 429). Nothing was changed. Run the same command again in 3600 seconds."
+    "message": "The server is still busy (HTTP 429). Nothing was changed. Run the same command again in 3600 seconds."
    },
    "presented": [],
    "profiles_json": "",
@@ -2143,10 +2300,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -2215,10 +2368,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -2707,10 +2856,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -2836,10 +2981,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -2923,10 +3064,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -3031,10 +3168,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -3102,10 +3235,6 @@
     },
     {
      "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
-    },
-    {
-     "method": "GET",
      "path": "/.well-known/oauth-authorization-server"
     },
     {
@@ -3152,10 +3281,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",
@@ -3232,10 +3357,6 @@
     {
      "method": "POST",
      "path": "/mcp"
-    },
-    {
-     "method": "GET",
-     "path": "/.well-known/oauth-protected-resource/mcp"
     },
     {
      "method": "GET",

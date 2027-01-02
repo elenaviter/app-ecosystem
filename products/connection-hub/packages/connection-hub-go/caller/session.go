@@ -479,7 +479,7 @@ func (s *OAuthProfileSessions) discoverServer(ctx context.Context, profile Calle
 		_, server, err = s.discovery.discover(ctx, *metadata.ProtectedResourceMetadataURL, *metadata.Resource)
 	} else {
 		var located mcpOAuthDiscoveryResult
-		located, err = s.endpointDiscovery.discover(ctx, profile.Endpoint, metadata.Scope)
+		located, err = s.endpointDiscovery.discover(ctx, profile.Endpoint, metadata.Scope, nil)
 		server = located.AuthorizationServer
 	}
 	if err != nil {

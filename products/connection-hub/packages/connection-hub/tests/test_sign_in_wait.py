@@ -57,7 +57,8 @@ async def _discover(server: Server, clock: Clock):
     transport = httpx2.MockTransport(server)
     oauth = HttpxOAuthTransport(transport=transport)
     discovery = McpOAuthEndpointDiscovery(transport=oauth, http_transport=transport)
-    return await SignInWait(sleep=clock.sleep, monotonic=clock).ask(lambda: discovery.discover(ENDPOINT))
+    wait = SignInWait(sleep=clock.sleep, monotonic=clock)
+    return await discovery.discover(ENDPOINT, wait=wait)
 
 
 @pytest.mark.asyncio
@@ -65,9 +66,13 @@ async def _discover(server: Server, clock: Clock):
 @pytest.mark.parametrize("status", [429, 502, 503, 504])
 async def test_each_step_is_asked_again_when_the_server_says(step, status) -> None:
     clock = Clock()
-    located = await _discover(Server(**{step: [(status, 7), (status, 0)] if step != "server" else [(status, 7)] * 2}), clock)
+    server = Server(**{step: [(status, 7), (status, 0)]})
+    located = await _discover(server, clock)
     assert located.authorization_server.issuer == "https://hub.example.test"
-    assert clock.slept[0] == 7
+    assert clock.slept == [7, 10 if status == 429 else 4]
+    assert server.asked == [
+        request for name in ("probe", "resource", "server") for request in [name] * (3 if name == step else 1)
+    ]
 
 
 @pytest.mark.asyncio
@@ -80,7 +85,7 @@ async def test_after_a_minute_it_says_that_the_server_is_away() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_longer_wait_than_a_minute_is_told_at_once() -> None:
+async def test_a_wait_longer_than_the_budget_is_told_at_once() -> None:
     clock = Clock()
     with pytest.raises(AuthorizationError, match="in 3600 seconds"):
         await _discover(Server(probe=[(429, 3600)]), clock)
@@ -118,5 +123,5 @@ async def test_all_steps_share_one_minute() -> None:
 
 
 def test_the_waits_without_a_hint_grow_to_ten_seconds() -> None:
-    assert [next_wait(None, tries, 60) for tries in (1, 2, 3, 4, 5)] == [2, 4, 8, 10, 10]
-    assert next_wait(5, 1, 4.9) is None and next_wait(0, 1, 60) == 2
+    assert [next_wait(503, None, tries, 60) for tries in (1, 2, 3, 4, 5)] == [2, 4, 8, 10, 10]
+    assert next_wait(503, 5, 1, 4.9) is None and next_wait(503, 0, 1, 60) == 2

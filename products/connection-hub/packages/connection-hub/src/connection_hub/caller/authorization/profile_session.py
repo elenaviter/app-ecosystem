@@ -361,8 +361,8 @@ class OAuthProfileSessionService:
         async with self._authorization_slot(profile_name):
             self.verify_credential_store()
             wait_for_server = self._new_sign_in_wait(told=on_server_away)
-            located = await wait_for_server.ask(
-                lambda: self._endpoint_discovery.discover(target, default_scope=default_scope)
+            located = await self._endpoint_discovery.discover(
+                target, default_scope=default_scope, wait=wait_for_server,
             )
             # An explicit scope is the caller overriding everything, including
             # the server's challenge. default_scope is the weaker statement
@@ -504,8 +504,8 @@ class OAuthProfileSessionService:
                 )
 
             wait_for_server = self._new_sign_in_wait(told=on_server_away)
-            located = await wait_for_server.ask(
-                lambda: self._endpoint_discovery.discover(profile.endpoint, default_scope=metadata.scope)
+            located = await self._endpoint_discovery.discover(
+                profile.endpoint, default_scope=metadata.scope, wait=wait_for_server,
             )
             use_whole_card = metadata.card_kind in _WHOLE_CARD_KINDS
             self._verify_reconnect_endpoint(

@@ -211,7 +211,8 @@ def _print_manual_authorization_url(url: str) -> bool:
 
 
 def _print_server_away(status: int, seconds: float) -> None:
-    sys.stderr.write(f"The server doesn't answer right now (HTTP {status}). Asking again in {seconds:g} seconds.\n")
+    message = "The server is busy for a moment." if status == 429 else f"The server doesn't answer right now (HTTP {status})."
+    sys.stderr.write(f"{message} Asking again in {seconds:g} seconds.\n")
     sys.stderr.flush()
 
 

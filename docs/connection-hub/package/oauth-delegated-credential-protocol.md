@@ -268,12 +268,14 @@ one atomic consumer receives the approved authority
   | the common issuer mints the normal Card-bound token set
 ```
 
-Before the person has the link, a sign-in only finds the server, registers its
-client and asks for the link. When a gateway answers one of these with 429, 502,
-503 or 504, the CLI asks again, after the time the answer names or after 2 to 10
-seconds, for at most a minute over all of them, and says that it waits. After that
-it ends with `oauth_server_away`: nothing was changed, and the same command can be
-run again.
+Before the person has the link, a sign-in finds the server, registers its client
+and asks for the link. When a gateway answers with 429, 502, 503 or 504, the CLI
+waits and repeats that request. It uses `Retry-After` when supplied and an
+increasing delay otherwise. Gateway errors share a one-minute retry budget.
+Rate limiting has a separate two-minute budget that starts with the first 429.
+If the next retry would exceed the budget, the CLI reports `oauth_server_away`
+and tells the person to run the same command again. It includes the server's
+wait time when the response supplied one.
 
 The CLI waits for the advertised interval and applies RFC 8628 `slow_down`
 increments. When the server gives no answer of its own (the connection fails, or a

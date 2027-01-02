@@ -151,9 +151,7 @@ func (s *OAuthProfileSessions) Authorize(ctx context.Context, options AuthorizeO
 		return none, err
 	}
 	wait := newSignInWait(s.deviceClock, options.OnServerAway)
-	located, err := askPatiently(ctx, wait, func() (mcpOAuthDiscoveryResult, error) {
-		return s.endpointDiscovery.discover(ctx, target, options.DefaultScope)
-	})
+	located, err := s.endpointDiscovery.discover(ctx, target, options.DefaultScope, wait)
 	if err != nil {
 		return none, err
 	}
@@ -540,9 +538,7 @@ func (s *OAuthProfileSessions) Reconnect(ctx context.Context, profileName string
 			"The OAuth profile needs its recorded client identifier before it can reconnect.")
 	}
 	wait := newSignInWait(s.deviceClock, options.OnServerAway)
-	located, err := askPatiently(ctx, wait, func() (mcpOAuthDiscoveryResult, error) {
-		return s.endpointDiscovery.discover(ctx, profile.Endpoint, metadata.Scope)
-	})
+	located, err := s.endpointDiscovery.discover(ctx, profile.Endpoint, metadata.Scope, wait)
 	if err != nil {
 		return none, err
 	}
