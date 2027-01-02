@@ -37,6 +37,19 @@ SETUP_TIMEOUT_SECONDS = 5.0
 
 THEN_SETUP = "then_setup"
 
+# GitHub's documentation calls the right "Repository creation"; an installation names it with this key. Is it not given, then
+# ``creates`` is missing and the page opens GitHub's own form, as it does without the right.
+CREATION = "repository_creation"
+NOT_ALLOWED = "creation_not_allowed"
+NAME_REFUSED = "name_refused"
+TRY_LATER = "try_later"
+_NAME = re.compile(r"[A-Za-z0-9._-]{1,100}")
+_NO = {
+    NOT_ALLOWED: "GitHub doesn't let this app create a repository there. Create it at GitHub.",
+    NAME_REFUSED: "GitHub didn't take this name. Perhaps you have a repository with it already.",
+    TRY_LATER: "GitHub takes no more for now. Try again in a few minutes.",
+}
+
 _KEYS: set[asyncio.Task[Any]] = set()
 
 
@@ -107,6 +120,37 @@ async def _page(client: httpx.AsyncClient, path: str, *, access_token: str, page
         raise RuntimeError("GitHub returned a response that is not JSON") from exc
 
 
+class NotCreated(RuntimeError):
+    """GitHub said no, and nothing was made. ``code`` says which no."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(f"GitHub made no repository: {code}")
+        self.code = code
+
+
+async def _create(client: httpx.AsyncClient, name: str, *, access_token: str) -> dict[str, Any]:
+    """One private, empty repository of the person the key belongs to. Asked once: a lost answer may have made it."""
+    response = await client.post(
+        f"{GITHUB_API}/user/repos", json={"name": name, "private": True},
+        headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {access_token}", "X-GitHub-Api-Version": API_VERSION},
+    )
+    if response.status_code == 401:
+        raise AccessRefused("GitHub request failed: HTTP 401")
+    if response.status_code == 429 or (response.status_code == 403 and (
+            "retry-after" in response.headers or response.headers.get("x-ratelimit-remaining") == "0")):
+        raise NotCreated(TRY_LATER)   # GitHub's limit for calls says nothing of the app's rights
+    if response.status_code in (403, 404):
+        raise NotCreated(NOT_ALLOWED)
+    if response.status_code == 422:
+        raise NotCreated(NAME_REFUSED)
+    if response.status_code != 201:
+        raise RuntimeError(f"GitHub request failed: HTTP {response.status_code}")
+    made = response.json()
+    if not isinstance(made, Mapping) or not made.get("full_name") or made.get("private") is not True:
+        raise RuntimeError("GitHub returned a repository that is none")
+    return _repository(made)
+
+
 async def _all(client: httpx.AsyncClient, path: str, *, access_token: str, field: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
     for page in range(1, MAX_PAGES + 1):
@@ -149,10 +193,12 @@ async def app_reach(access_token: str, *, app_slug: str, until: float | None = N
     async def _owner(http: httpx.AsyncClient, installation: Mapping[str, Any]) -> dict[str, Any]:
         account = installation.get("account")
         settings = str(installation.get("html_url") or "")
+        rights = installation.get("permissions")
         owner: dict[str, Any] = {
             "owner": str(account.get("login") or "") if isinstance(account, Mapping) else "",
             "settings_url": settings if settings.startswith(f"{GITHUB_WEB}/") else "",
             "all": installation.get("repository_selection") == "all",
+            **({"creates": True} if isinstance(rights, Mapping) and rights.get(CREATION) == "write" else {}),
             "repositories": [],
         }
         try:
@@ -231,6 +277,39 @@ class GitHubSetup:
                 LOGGER.warning("[connection-hub.github_setup] reach unread error=%s", type(exc).__name__)
                 return {"ok": False, "error": "provider_unreachable", "retryable": True, "status": 503,
                         "message": "GitHub didn't answer. Try again."}
+        return {"ok": False, "error": REASON_RECONNECT_REQUIRED, "message": "Connect this account again.", "status": 409}
+
+    async def create(self, account_id: str, name: str) -> dict[str, Any]:
+        """A new private, empty repository in the person's own GitHub account, at their press. The App reaches what it made."""
+        if not _NAME.fullmatch(name) or name in (".", ".."):
+            return {"ok": False, "error": "name_invalid", "message": "Use letters, numbers, dots, dashes and underscores.", "status": 400}
+        until = _in(REACH_TIMEOUT_SECONDS)
+        asked = False
+        try:
+            async with asyncio.timeout_at(until):
+                account = await self._store.get_account(account_id) if account_id else None
+            if account is None:
+                return {"ok": False, "error": "account_not_found", "message": "This account is no longer connected.", "status": 404}
+            if _github(self._config, account.provider_id) is None or not account.claims:
+                return {"ok": False, "error": "create_not_available", "message": "This service can't be asked for it.", "status": 409}
+            for renew in (False, True):
+                key, missing = await self._key(account, until, renew=renew)
+                if not key:
+                    return {"ok": False, "error": missing, "message": "Connect this account again.", "status": 409}
+                try:
+                    async with asyncio.timeout_at(until), httpx.AsyncClient(timeout=REACH_TIMEOUT_SECONDS) as client:
+                        asked = True
+                        return {"ok": True, "account_id": account.account_id, "repository": await _create(client, name, access_token=key)}
+                except AccessRefused:   # refused at the door: nothing was made, so it may be asked with a renewed key
+                    asked = False
+        except NotCreated as no:
+            return {"ok": False, "error": no.code, "message": _NO[no.code], "status": 409}
+        except Exception as exc:  # noqa: BLE001 - the provider's own text can name internals
+            LOGGER.warning("[connection-hub.github_setup] repository not created error=%s", type(exc).__name__)
+            if asked:
+                return {"ok": False, "error": "outcome_unknown", "status": 503,
+                        "message": "GitHub didn't answer. The repository may be there already: look before you try again."}
+            return {"ok": False, "error": "provider_unreachable", "status": 503, "message": "GitHub didn't answer. Try again."}
         return {"ok": False, "error": REASON_RECONNECT_REQUIRED, "message": "Connect this account again.", "status": 409}
 
     async def next_page(self, state: Mapping[str, Any], account_id: str) -> str:

@@ -219,6 +219,13 @@ async def test_reach_refuses_anonymous_requests_before_looking_up_an_account(hub
 
 
 @pytest.mark.asyncio
+async def test_create_refuses_anonymous_requests_before_looking_up_an_account(hub):
+    answer = await hub.session("anonymous").delegated_to_kdcube_create_repository(data={"account_id": "example-account", "name": "garden"})
+    assert answer == {"ok": False, "error": "delegated_to_kdcube_requires_authenticated_user"}
+    assert hub.stores == {} and hub.remote.requests == []
+
+
+@pytest.mark.asyncio
 async def test_concurrent_reach_calls_use_each_callers_account(hub):
     for login, installation in (("alice", 41), ("bob", 42)):
         hub.remote.installations[login] = installation

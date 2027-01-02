@@ -448,6 +448,7 @@ CSRF_PROTECTED_OPERATION_ALIASES = frozenset({
     "mailbox_connect",
     "delegated_to_kdcube_disconnect",
     "delegated_to_kdcube_reach",
+    "delegated_to_kdcube_create_repository",
     "delegated_to_kdcube_start_oauth",
     "email_connect_app_password",
     "email_disconnect_account",
@@ -6085,6 +6086,7 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                             "delegated_to_kdcube_connect_credential": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_disconnect": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_reach": {"visibility": {"user_types": []}},
+                            "delegated_to_kdcube_create_repository": {"visibility": {"user_types": []}},
                             "delegated_to_kdcube_resolve": {"visibility": {"user_types": []}},
                             "identity_resolve": {"visibility": {"user_types": []}},
                             "authenticators_list": {"visibility": {"user_types": []}},
@@ -11967,6 +11969,30 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         if not platform_user_id:
             return {"ok": False, "error": "delegated_to_kdcube_requires_authenticated_user"}
         return await _github_setup(self, platform_user_id).reach(str(_payload(data, **kwargs).get("account_id") or "").strip())
+
+    @api(
+        method="POST",
+        alias="delegated_to_kdcube_create_repository",
+        route="operations",
+        csrf=True,
+        **_api_visibility("delegated_to_kdcube_create_repository"),
+    )
+    async def delegated_to_kdcube_create_repository(
+        self,
+        data: Optional[Dict[str, Any]] = None,
+        user_id: Optional[str] = None,
+        fingerprint: Optional[str] = None,
+        request: Any = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        del fingerprint, request
+        platform_user_id = _platform_user_id(self, user_id=user_id)
+        if not platform_user_id:
+            return {"ok": False, "error": "delegated_to_kdcube_requires_authenticated_user"}
+        payload = _payload(data, **kwargs)
+        return await _github_setup(self, platform_user_id).create(
+            str(payload.get("account_id") or "").strip(), str(payload.get("name") or "").strip(),
+        )
 
     @api(
         method="POST",
