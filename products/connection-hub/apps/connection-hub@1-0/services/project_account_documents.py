@@ -16,6 +16,8 @@ from typing import Any
 
 import httpx
 
+from connection_hub.delegated_to_kdcube.models import REASON_TEMPORARILY_UNAVAILABLE
+
 from .google_document_text import FIELDS, text_of
 from .project_account_tools import ToolRefused
 from .project_account_use import ProjectAccountDoor, ProjectAccountRefused
@@ -65,6 +67,8 @@ class GoogleDocumentTool:
             client = self._client_of(used.lender_subject)
             opened = await client.ensure_claim(provider_id=used.provider_id, claim=used.claim,
                                                account_id=used.account_id, force_refresh=again)
+            if opened.error == REASON_TEMPORARILY_UNAVAILABLE:
+                raise ToolRefused(opened.error, opened.message, retryable=opened.retryable)
             key = str((opened.credential.credential if opened.ok and opened.credential else {}).get("access_token") or "")
             if not key:
                 raise ProjectAccountRefused("lender_must_sign_in_again")

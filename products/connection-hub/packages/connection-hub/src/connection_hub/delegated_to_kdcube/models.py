@@ -39,6 +39,12 @@ REASON_AGENT_ACCOUNT_BINDING_REQUIRED = "agent_account_binding_required"
                                                       # Same card as agent_grant_required, its
                                                       # account picker; the connection is fine.
 
+# The account's sign-in could not be read or renewed for a reason of ours. The
+# account is fine and keeps its state; there is nothing for the person to do in
+# Connection Hub, so this is no user-actionable reason.
+REASON_TEMPORARILY_UNAVAILABLE = "temporarily_unavailable"
+TEMPORARILY_UNAVAILABLE_MESSAGE = "This account can't be read just now. Try again in a moment."
+
 # Reasons a USER can fix in Connection Hub (retryable after the fix). Operator
 # config errors (claim_not_configured, connector_app_not_configured,
 # claim_outside_connector_app) are deliberately not in this set.
@@ -559,6 +565,9 @@ class ClaimResolution:
     # connectors (IMAP app passwords) need it beside the secret, and it is an
     # account attribute, not a credential field, so the verdict carries it.
     account_email: str = ""
+    # Only with REASON_TEMPORARILY_UNAVAILABLE: whether the same call can succeed
+    # by itself a moment later. False when the storage refuses us the read.
+    retryable: bool = False
 
     @property
     def consent_required(self) -> bool:
@@ -585,6 +594,8 @@ class ClaimResolution:
         if self.candidates:
             data["candidates"] = [dict(item) for item in self.candidates]
         data["retry_hint"] = self.retry_hint
+        if self.error == REASON_TEMPORARILY_UNAVAILABLE:
+            data["retryable"] = self.retryable
         return data
 
 
@@ -595,6 +606,8 @@ __all__ = [
     "REASON_CONNECT_REQUIRED",
     "REASON_CLAIM_UPGRADE_REQUIRED",
     "REASON_RECONNECT_REQUIRED",
+    "REASON_TEMPORARILY_UNAVAILABLE",
+    "TEMPORARILY_UNAVAILABLE_MESSAGE",
     "REASON_ACCOUNT_REQUIRED",
     "REASON_AGENT_GRANT_REQUIRED",
     "REASON_AGENT_ACCOUNT_BINDING_REQUIRED",

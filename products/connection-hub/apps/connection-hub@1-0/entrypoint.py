@@ -251,6 +251,7 @@ from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore, consume_oa
 from connection_hub.remote_mcp.oauth_state import BundleStorageRemoteMCPOAuthStateStore
 from connection_hub.connect_return import ConnectReturnRefused, require_person_who_started
 from connection_hub.delegated_to_kdcube.operations import NothingGranted
+from connection_hub.delegated_to_kdcube.store import CredentialUnreadable
 from connection_hub.one_time_state import OneTimeStateError
 from connection_hub.delegated_to_kdcube.refresh_lock import RedisRefreshLock
 from connection_hub.delegated_credentials.credential_view import DelegatedCredentialView
@@ -3032,7 +3033,8 @@ _PASSWORD_CHECK_ANSWERS = {
 
 
 def _mailbox_refusal(refusal: other_mailbox.MailboxRefused) -> Dict[str, Any]:
-    status = {"mailbox_too_many_tries": 429, "mailbox_busy": 429, "mailbox_unavailable": 503}.get(refusal.code, 409)
+    status = {"mailbox_too_many_tries": 429, "mailbox_busy": 429, "mailbox_unavailable": 503,
+              "temporarily_unavailable": 503}.get(refusal.code, 409)
     return {"ok": False, "error": refusal.code, "status": status}
 
 
@@ -11908,6 +11910,13 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             return _delegated_to_kdcube_html_done(
                 title="Connection failed",
                 body=f"{exc.reason} Reason code: {exc.code}.",
+                link=_request_origin(request),
+            )
+        except CredentialUnreadable:
+            # The account as it stands couldn't be read, so nothing was written over it. The store has logged why.
+            return _delegated_to_kdcube_html_done(
+                title="Not connected yet",
+                body="This account can't be read just now, so nothing was changed. Start the connection again in a moment.",
                 link=_request_origin(request),
             )
         except Exception as exc:

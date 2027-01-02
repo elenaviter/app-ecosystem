@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import httpx
 
 from connection_hub.delegated_to_kdcube.broker import DelegatedToKdcubeBroker
-from connection_hub.delegated_to_kdcube.models import REASON_RECONNECT_REQUIRED
+from connection_hub.delegated_to_kdcube.models import REASON_RECONNECT_REQUIRED, REASON_TEMPORARILY_UNAVAILABLE
 from connection_hub.delegated_to_kdcube.oauth import OAuthStateStore
 from connection_hub.delegated_to_kdcube.providers.github import app_slug_for, install_url
 
@@ -186,8 +186,8 @@ class GitHubSetup:
             config=config, store=store, client_secret_resolver=client_secret_resolver, refresh_lock=refresh_lock,
         )
 
-    async def _key(self, account: Any, until: float, *, renew: bool = False) -> tuple[str, str]:
-        """The account's key, or the reason why there is none. Whoever asks waits no longer than ``until``, but a renewal that
+    async def _key(self, account: Any, until: float, *, renew: bool = False) -> tuple[str, dict[str, Any]]:
+        """The account's key, or the answer that says why there is none. Whoever asks waits no longer than ``until``, but a renewal that
         has begun is never cut off: GitHub ends the old key with it, and the new one has to be kept."""
         task = asyncio.create_task(self._ask_for_key(account, renew=renew))
         _KEYS.add(task)
@@ -195,14 +195,19 @@ class GitHubSetup:
         async with asyncio.timeout_at(until):
             return await asyncio.shield(task)
 
-    async def _ask_for_key(self, account: Any, *, renew: bool) -> tuple[str, str]:
+    async def _ask_for_key(self, account: Any, *, renew: bool) -> tuple[str, dict[str, Any]]:
         verdict = await self._broker.ensure_claim(
             provider_id=account.provider_id, claim=account.claims[0], force_refresh=renew,
             connector_app_id=account.connector_app_id, account_id=account.account_id,
         )
         credential = verdict.credential.credential if verdict.ok and verdict.credential else None
         key = str(credential.get("access_token") or "") if credential else ""
-        return key, "" if key else str(verdict.error or REASON_RECONNECT_REQUIRED)
+        if key:
+            return key, {}
+        if verdict.error == REASON_TEMPORARILY_UNAVAILABLE:
+            return "", {"ok": False, "error": verdict.error, "message": verdict.message, "retryable": verdict.retryable, "status": 503}
+        return "", {"ok": False, "error": str(verdict.error or REASON_RECONNECT_REQUIRED),
+                    "message": "Connect this account again.", "status": 409}
 
     async def reach(self, account_id: str) -> dict[str, Any]:
         """What the App may open with one account of this person. Names only, never a credential."""
@@ -220,9 +225,9 @@ class GitHubSetup:
         for renew in (False, True):
             # A key GitHub refuses although its times look valid is renewed once. Is it refused then too, the person connects again.
             try:
-                key, missing = await self._key(account, until, renew=renew)
+                key, refusal = await self._key(account, until, renew=renew)
                 if not key:
-                    return {"ok": False, "error": missing, "message": "Connect this account again.", "status": 409}
+                    return refusal
                 reached = await app_reach(key, app_slug=app_slug_for(provider), until=until)
                 return {"ok": True, "account_id": account.account_id, "login": account.display_name, **reached}
             except AccessRefused:

@@ -22,6 +22,8 @@ from connection_hub.delegated_to_kdcube.adapters import resolve_adapter
 from connection_hub.delegated_to_kdcube.broker import DelegatedToKdcubeBroker
 from connection_hub.delegated_to_kdcube.models import (
     CONNECTION_HUB_BUNDLE_ID,
+    REASON_TEMPORARILY_UNAVAILABLE,
+    TEMPORARILY_UNAVAILABLE_MESSAGE,
     ConnectedAccount,
     IntegrationProvider,
     DelegatedToKdcubeConfig,
@@ -38,6 +40,7 @@ from connection_hub.delegated_to_kdcube.oauth import (
 from connection_hub.delegated_to_kdcube.refresh_lock import RefreshLock, default_refresh_lock
 from connection_hub.delegated_to_kdcube.store import (
     AccountLockUnavailable,
+    CredentialUnreadable,
     DelegatedToKdcubeStore,
     account_id_for,
     credential_id_for,
@@ -203,8 +206,19 @@ class DelegatedToKdcubeOperations:
 
     async def _public_account(self, account: ConnectedAccount) -> dict[str, Any]:
         data = account.public_dict()
-        credential = await self.store.get_credential(account.credential_id)
-        health = self._credential_health(account, credential)
+        try:
+            credential = await self.store.get_credential(account.credential_id)
+        except CredentialUnreadable:
+            health = {
+                "credential_status": REASON_TEMPORARILY_UNAVAILABLE,
+                "credential_kind": "unknown",
+                "credential_refreshable": False,
+                "credential_expires_at": 0,
+                "reconnect_required": False,
+                "credential_message": TEMPORARILY_UNAVAILABLE_MESSAGE,
+            }
+        else:
+            health = self._credential_health(account, credential)
         data.update(health)
         # A persisted live rejection outranks timestamp-derived health: a
         # provider may refuse a token whose stored expiry still looks valid.
@@ -772,7 +786,12 @@ class DelegatedToKdcubeOperations:
         adapter, _ = self._access_adapter(account)
         credential_id = account.credential_id or credential_id_for(account.account_id)
         async with refresh_lock.hold(f"{self.store.user_id}:{credential_id}"):
-            credential = await self.store.get_credential(credential_id)
+            try:
+                credential = await self.store.get_credential(credential_id)
+            except CredentialUnreadable as exc:
+                if exc.retryable:
+                    return self.disconnect_not_now()  # nothing was removed; a moment later the access can be ended too
+                credential = {}  # no waiting helps: it ends here, and the person is told to end it at the provider
             try:
                 result = dict(await remove())
             except AccountLockUnavailable:

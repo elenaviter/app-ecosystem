@@ -57,7 +57,7 @@ class MailWorld(World):
             self.opened.append((provider_id, claim, account_id, force_refresh))
             handle = SimpleNamespace(provider_id=provider_id, account_id=account_id, claims=(claim,),
                                      credential={"access_token": "fixture-key"})
-            return SimpleNamespace(ok=True, credential=handle, account_email=self.accounts[account_id].email)
+            return SimpleNamespace(ok=True, error="", credential=handle, account_email=self.accounts[account_id].email)
         return SimpleNamespace(ensure_claim=open_account)
 
     def invoke(self, operation, **arguments):

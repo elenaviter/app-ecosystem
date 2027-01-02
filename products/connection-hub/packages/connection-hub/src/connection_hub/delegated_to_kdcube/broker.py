@@ -22,6 +22,8 @@ from connection_hub.delegated_to_kdcube.models import (
     REASON_CLAIM_UPGRADE_REQUIRED,
     REASON_CONNECT_REQUIRED,
     REASON_RECONNECT_REQUIRED,
+    REASON_TEMPORARILY_UNAVAILABLE,
+    TEMPORARILY_UNAVAILABLE_MESSAGE,
     ClaimResolution,
     CredentialHandle,
     DelegatedToKdcubeConfig,
@@ -34,7 +36,7 @@ from connection_hub.delegated_to_kdcube.refresh_lock import (
     RefreshLock,
     default_refresh_lock,
 )
-from connection_hub.delegated_to_kdcube.store import AccountLockUnavailable, DelegatedToKdcubeStore
+from connection_hub.delegated_to_kdcube.store import AccountLockUnavailable, CredentialUnreadable, DelegatedToKdcubeStore
 
 
 LOGGER = logging.getLogger("kdcube.connections.delegated_to_kdcube")
@@ -60,6 +62,8 @@ STORE_REFRESHED_SECONDS = 20.0
 
 class _CredentialNotReadable(Exception):
     """The renewal could not begin or be stored for a reason of ours; the account keeps its state."""
+
+    retryable = True
 
 
 class DelegatedToKdcubeBroker:
@@ -316,10 +320,23 @@ class DelegatedToKdcubeBroker:
                 message=f"Grant this agent {claim_key} on account {account_choice(account).get('label') or account.account_id}.",
                 candidates=(account_choice(account),),
             )
-        credential = await self.store.get_credential(account.credential_id)
+
+        def not_now(exc: Any) -> ClaimResolution:
+            return self._temporarily_unavailable(
+                provider_id=provider_key,
+                claim=claim_key,
+                connector_app_id=account.connector_app_id or connector_key,
+                account_id=account.account_id,
+                retryable=exc.retryable,
+            )
+
+        try:
+            credential = await self.store.get_credential(account.credential_id)
+        except CredentialUnreadable as exc:
+            return not_now(exc)
         if not credential:
-            # Nothing is written on the account: an empty read can also be a
-            # passing storage failure, and the next read answers by itself.
+            # Nothing is written on the account: a store without a strict read
+            # answers a passing failure like this too, and the next read answers by itself.
             return self._needs_user_action(
                 reason=REASON_RECONNECT_REQUIRED,
                 provider_id=provider_key,
@@ -338,15 +355,8 @@ class DelegatedToKdcubeBroker:
                 credential=credential,
                 force=force_refresh,
             )
-        except _CredentialNotReadable:
-            return self._needs_user_action(
-                reason=REASON_RECONNECT_REQUIRED,
-                provider_id=provider_key,
-                claim=claim_key,
-                connector_app_id=account.connector_app_id or connector_key,
-                account_id=account.account_id,
-                message="The connected account credential is missing. Reconnect the account in Connection Hub.",
-            )
+        except (_CredentialNotReadable, CredentialUnreadable) as exc:
+            return not_now(exc)
         if credential is None:
             # Health transition is user-visible: Connection Hub must stop
             # showing this account as healthy.
@@ -654,6 +664,25 @@ class DelegatedToKdcubeBroker:
             "requirements": [item.to_dict() for item in policy.connected_accounts],
             "resolved": resolved,
         }
+
+    def _temporarily_unavailable(
+        self, *, provider_id: str, claim: str, connector_app_id: str, account_id: str, retryable: bool
+    ) -> ClaimResolution:
+        """A failure of ours: the account keeps its state, and the person is asked for nothing."""
+        LOGGER.warning(
+            "[delegated.broker] verdict=%s claim=%s provider=%s connector=%s account=%s retryable=%s",
+            REASON_TEMPORARILY_UNAVAILABLE, claim, provider_id, connector_app_id or "-", account_id or "-", retryable,
+        )
+        return ClaimResolution(
+            ok=False,
+            provider_id=provider_id,
+            claim=claim,
+            connector_app_id=connector_app_id,
+            account_id=account_id,
+            error=REASON_TEMPORARILY_UNAVAILABLE,
+            message=TEMPORARILY_UNAVAILABLE_MESSAGE,
+            retryable=retryable,
+        )
 
     def _needs_user_action(
         self,

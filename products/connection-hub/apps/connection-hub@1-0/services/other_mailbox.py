@@ -19,8 +19,13 @@ from email.parser import BytesParser
 from typing import Any
 
 from app_foundation.net.policy import OutboundEndpointDenied, OutboundEndpointPolicy
-from connection_hub.delegated_to_kdcube.models import ConnectedAccount, IntegrationProvider
-from connection_hub.delegated_to_kdcube.store import account_id_for
+from connection_hub.delegated_to_kdcube.models import (
+    REASON_TEMPORARILY_UNAVAILABLE,
+    TEMPORARILY_UNAVAILABLE_MESSAGE,
+    ConnectedAccount,
+    IntegrationProvider,
+)
+from connection_hub.delegated_to_kdcube.store import CredentialUnreadable, account_id_for
 from kdcube_ai_app.apps.chat.sdk.integrations.email.icloud import (
     ICLOUD_IMAP_HOST,
     _decode_header_value, _imap_search_criteria, _plain_text_from_message,
@@ -75,9 +80,9 @@ return 1
 class MailboxRefused(ValueError):
     """Only our stable error code can leave this transport."""
 
-    def __init__(self, code: str, message: str = "") -> None:
+    def __init__(self, code: str, message: str = "", *, retryable: bool = False) -> None:
         super().__init__(code)
-        self.code, self.message = code, message
+        self.code, self.message, self.retryable = code, message, retryable
 
 
 def hostname(value: Any) -> str:
@@ -232,7 +237,11 @@ class OtherMailboxes:
             if (account is None or account.provider_id != PROVIDER or not account.connected or not account.allows(CLAIM)
                     or (account.metadata or {}).get("credential_status") == "reconnect_required"):
                 raise MailboxRefused("lender_must_sign_in_again")
-            credential = await store.get_credential(account.credential_id)
+            try:
+                credential = await store.get_credential(account.credential_id)
+            except CredentialUnreadable as exc:
+                raise MailboxRefused(REASON_TEMPORARILY_UNAVAILABLE, TEMPORARILY_UNAVAILABLE_MESSAGE,
+                                     retryable=exc.retryable) from None
             if (credential.get("provider_id") != PROVIDER or credential.get("host") != account.workspace
                     or credential.get("username") != account.email or not isinstance(credential.get("password"), str)):
                 raise MailboxRefused("lender_must_sign_in_again")

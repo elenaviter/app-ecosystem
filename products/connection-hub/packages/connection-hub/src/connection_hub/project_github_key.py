@@ -28,6 +28,7 @@ from connection_hub.delegated_credentials.project_identity_lifecycle import (
 from connection_hub.delegated_to_kdcube.broker import DelegatedToKdcubeBroker
 from connection_hub.delegated_to_kdcube.models import (
     REASON_RECONNECT_REQUIRED,
+    REASON_TEMPORARILY_UNAVAILABLE,
     DelegatedToKdcubeConfig,
     IntegrationProvider,
     as_str,
@@ -268,6 +269,10 @@ class ProjectGitHubKey:
         )
         base.update({"account_id": account.account_id, "login": as_str(account.display_name)})
         if not verdict.ok:
+            if verdict.error == REASON_TEMPORARILY_UNAVAILABLE:
+                # Connected as before, and nothing to press: only its key couldn't be read just now.
+                return {**base, "connection_state": CONNECTED, "reason": verdict.error, "message": verdict.message,
+                        "retryable": verdict.retryable}
             state = NEEDS_RECONNECT if verdict.error == REASON_RECONNECT_REQUIRED else NOT_CONNECTED
             return {**base, "connection_state": state, "reason": verdict.error, "connect": self._connect_hint(provider)}
         credential = verdict.credential.credential if verdict.credential else {}
@@ -315,9 +320,9 @@ class AgentGitHubTokenIssuer:
         self.refresh_lock = refresh_lock
         self.audit = audit or (lambda event: None)
 
-    def _refused(self, event: dict[str, Any], error: str, message: str, *, status: int = 409) -> dict[str, Any]:
+    def _refused(self, event: dict[str, Any], error: str, message: str, *, status: int = 409, **extra: Any) -> dict[str, Any]:
         self.audit({**event, "outcome": "refused", "reason": error})
-        return _refusal(error, message, status=status)
+        return _refusal(error, message, status=status, **extra)
 
     async def issue(
         self,
@@ -391,6 +396,12 @@ class AgentGitHubTokenIssuer:
             connector_app_id=account.connector_app_id or _connector_app_id(provider),
             account_id=account.account_id,
         )
+        if verdict.error == REASON_TEMPORARILY_UNAVAILABLE:
+            return self._refused(
+                event, "github_temporarily_unavailable",
+                "Your owner's GitHub connection can't be read just now. Try again in a moment.",
+                status=503, retryable=verdict.retryable,
+            )
         if not verdict.ok or verdict.credential is None:
             return self._refused(
                 event, "github_reconnect_required", "Your owner's GitHub connection needs reconnecting in Connection Hub."

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import logging
 
-from typing import Any, Awaitable, Callable, Iterable
+from typing import Any, Awaitable, Callable, Iterable, Mapping
 from urllib.parse import quote, urlencode
 
 from connection_hub.connection_edges import DEFAULT_CONNECTION_HUB_BUNDLE_ID
@@ -18,6 +18,8 @@ from connection_hub.delegated_to_kdcube.models import (
     REASON_CLAIM_UPGRADE_REQUIRED,
     REASON_CONNECT_REQUIRED,
     REASON_RECONNECT_REQUIRED,
+    REASON_TEMPORARILY_UNAVAILABLE,
+    TEMPORARILY_UNAVAILABLE_MESSAGE,
     ToolClaimPolicy,
     as_str,
 )
@@ -100,17 +102,23 @@ def _connection_hub_widget_url(
     return connection_hub_public_url(path)
 
 
+def _reason_of(failure: Mapping[str, Any]) -> str:
+    return as_str(failure.get("reason") or failure.get("error"))
+
+
 def _first_failure(missing: list[dict[str, Any]]) -> dict[str, Any]:
+    """The first failure the person can do something about; only without one, the first that is ours."""
+    ours: dict[str, Any] = {}
     for tool_result in missing:
         failures = tool_result.get("failures")
         if isinstance(failures, list):
             for failure in failures:
                 if isinstance(failure, dict):
-                    return {
-                        "tool_name": as_str(tool_result.get("tool_name")),
-                        **failure,
-                    }
-    return {}
+                    named = {"tool_name": as_str(tool_result.get("tool_name")), **failure}
+                    if _reason_of(failure) != REASON_TEMPORARILY_UNAVAILABLE:
+                        return named
+                    ours = ours or named
+    return ours
 
 
 def _bare_tool_label(tool_name: str) -> str:
@@ -236,6 +244,24 @@ def connected_account_consent_payload(
 ) -> dict[str, Any]:
     failure = _first_failure(missing)
     tool_names = _clean_list(item.get("tool_name") for item in missing)
+    if _reason_of(failure) == REASON_TEMPORARILY_UNAVAILABLE:
+        # Nothing to approve: no consent block and no link, so nobody is sent to connect a working account.
+        return {
+            "ok": False,
+            "schema": PREFLIGHT_SCHEMA,
+            "error": {
+                "code": REASON_TEMPORARILY_UNAVAILABLE,
+                "message": TEMPORARILY_UNAVAILABLE_MESSAGE,
+                "retryable": all(
+                    item.get("retryable") is True
+                    for tool_result in missing
+                    for item in tool_result.get("failures") or []
+                    if isinstance(item, dict)
+                ),
+            },
+            "tools": tool_names,
+            "missing": missing,
+        }
     provider_id = as_str(failure.get("provider_id"))
     connector_app_id = as_str(failure.get("connector_app_id"))
     tool_name = as_str(failure.get("tool_name"))

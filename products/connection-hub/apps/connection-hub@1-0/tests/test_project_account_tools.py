@@ -99,7 +99,7 @@ class World:
             self.claims.append(claim)
             key = self.keys[1 if force_refresh else 0]
             handle = SimpleNamespace(credential={"access_token": key} if key else {})
-            return SimpleNamespace(ok=bool(key), credential=handle)
+            return SimpleNamespace(ok=bool(key), error="" if key else "reconnect_required", credential=handle)
 
         async def mark(account_id):
             self.marked.append(account_id)

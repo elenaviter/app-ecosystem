@@ -609,7 +609,8 @@ class PlatformLoans:
         except MailboxRefused as refusal:
             if refusal.code in ("mailbox_password_refused", "lender_must_sign_in_again"):
                 raise ProjectAccountRefused("lender_must_sign_in_again") from None
-            return {"ok": False, "error": {"code": refusal.code, "message": refusal.message or "The mailbox gave no mail for this call."},
+            return {"ok": False, "error": {"code": refusal.code, "message": refusal.message or "The mailbox gave no mail for this call.",
+                                           **({"retryable": True} if refusal.retryable else {})},
                     "ret": None}
 
     async def _with_card(self, loan: Mapping[str, Any], entry: PlatformEntry,

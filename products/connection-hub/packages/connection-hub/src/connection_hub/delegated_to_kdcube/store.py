@@ -49,6 +49,17 @@ class AccountStorageUnavailable(AccountLockUnavailable):
     """
 
 
+class CredentialUnreadable(AccountStorageUnavailable):
+    """An account's sign-in could not be read: whether one is stored is not known, so it is never taken for none.
+
+    ``retryable`` is False when the storage refused this process the read: a fault of ours that no repeat repairs.
+    """
+
+    def __init__(self, *, retryable: bool = True) -> None:
+        super().__init__("account_storage_unavailable")
+        self.retryable = retryable
+
+
 class AccountDisconnectPending(RuntimeError):
     """A reconnect while a staged disconnect holds this account's incarnation; retry after its decision."""
 
@@ -575,6 +586,10 @@ class DelegatedToKdcubeStore:
             return True
 
     async def get_credential(self, credential_id: str) -> dict[str, Any]:
+        """The stored sign-in, or ``{}`` when there is none. Storage that can't be read raises ``CredentialUnreadable``.
+
+        A backend without ``get_secret_strict`` answers with its ordinary read, which can't tell the two apart.
+        """
         if not credential_id:
             return {}
         # Consent (connect / claim upgrade / reconnect) rewrites this secret,
@@ -592,11 +607,23 @@ class DelegatedToKdcubeStore:
             )
         except Exception:
             LOGGER.debug("delegated credential cache clear unavailable", exc_info=True)
-        raw = await self._backend.get_secret(
-            f"u:{self.credential_secret_key(credential_id)}",
-            user_id=self.user_id,
-            bundle_id=self.bundle_id,
-        )
+        secret_key = f"u:{self.credential_secret_key(credential_id)}"
+        read = getattr(self._backend, "get_secret_strict", None)
+        if callable(read):
+            try:
+                raw = await read(secret_key, user_id=self.user_id, bundle_id=self.bundle_id)
+            except Exception as exc:
+                # An error may say by itself that no repeat helps; any other failure can pass.
+                retryable = getattr(exc, "retryable", True) is not False
+                LOGGER.log(
+                    logging.WARNING if retryable else logging.ERROR,
+                    "[delegated.store] credential unreadable: credential_id=%s user=%s error=%s%s",
+                    credential_id, self.user_id, type(exc).__name__,
+                    "" if retryable else " (the secret storage refuses us the read: a fault of the deployment)",
+                )
+                raise CredentialUnreadable(retryable=retryable) from None
+        else:
+            raw = await self._backend.get_secret(secret_key, user_id=self.user_id, bundle_id=self.bundle_id)
         if not raw:
             LOGGER.info(
                 "[delegated.store] credential read: credential_id=%s present=False user=%s",
@@ -636,6 +663,7 @@ __all__ = [
     "AccountStorageUnavailable",
     "ACCOUNT_KEY_PREFIX",
     "CREDENTIAL_KEY_PREFIX",
+    "CredentialUnreadable",
     "DelegatedToKdcubeStore",
     "UserConfigurationStore",
     "account_id_for",

@@ -139,6 +139,13 @@ function accountStatus(account: DelegatedToKdcubeAccount): { label: string; tone
       detail: account.credential_message || 'Reconnect this account before KDCube can use it.',
     };
   }
+  if (status === 'temporarily_unavailable') {
+    return {
+      label: "can't be read just now",
+      tone: 'warn',
+      detail: account.credential_message || "This account can't be read just now. Try again in a moment.",
+    };
+  }
   if (status === 'refreshable') {
     return {
       label: 'refreshes automatically',

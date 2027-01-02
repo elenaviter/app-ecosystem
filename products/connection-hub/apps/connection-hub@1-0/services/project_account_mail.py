@@ -11,6 +11,7 @@ from typing import Any
 import httpx
 
 from connection_hub.delegated_credentials.admission import MIN_SERVICE_SECRET_BYTES
+from connection_hub.delegated_to_kdcube.models import REASON_TEMPORARILY_UNAVAILABLE
 from kdcube_ai_app.apps.chat.sdk.integrations.connected_accounts import ConnectedAccountCredential, _auth_failure_of
 from kdcube_ai_app.apps.chat.sdk.integrations.email.imap_smtp_tools import ImapSmtpMailTools
 from kdcube_ai_app.apps.chat.sdk.integrations.google.gmail_tools import GmailTools
@@ -135,10 +136,13 @@ class _MailTool:
                 except other_mailbox.MailboxRefused as exc:
                     if exc.code in ("mailbox_password_refused", "lender_must_sign_in_again"):
                         raise ProjectAccountRefused("lender_must_sign_in_again") from None
-                    raise ToolRefused(exc.code, exc.message or "The mailbox did not return mail for this call.") from None
+                    raise ToolRefused(exc.code, exc.message or "The mailbox did not return mail for this call.",
+                                      retryable=exc.retryable) from None
             client = self._client_of(used.lender_subject)
             opened = await client.ensure_claim(provider_id=used.provider_id, claim=used.claim,
                                                account_id=used.account_id, force_refresh=refresh)
+            if opened.error == REASON_TEMPORARILY_UNAVAILABLE:
+                raise ToolRefused(opened.error, opened.message, retryable=opened.retryable)
             handle = opened.credential if opened.ok else None
             if (not handle or handle.account_id != used.account_id or handle.provider_id != used.provider_id
                     or used.claim not in handle.claims):
