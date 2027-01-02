@@ -28,6 +28,8 @@ It also keeps the shared Go build cache under its cap (below). Docker's build ca
 
 A check that could not be made (for example no `curl`) is unknown, never read as down.
 
+The Board probe uses the URL in `devmain_watch/board-url.txt` by default. To use another deployment's public endpoint, pass `--board-url` to `install.py` or to `python -m devmain_watch.run` for a single pass.
+
 ### Who fills the disk (W335)
 
 While `disk_low` or `vm_disk_low` is raised, the watch also reads, at most every 10 minutes, the largest temporary

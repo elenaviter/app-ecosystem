@@ -34,6 +34,12 @@ class InstallTest(unittest.TestCase):
         self.assertEqual(self.run_with(0, "--apply", "--live"), (0, ["list", "bootout", "bootstrap"], True))
         self.assertEqual(self.run_with(0, "--remove"), (0, ["list", "bootout"], False))
 
+    def test_custom_probe_is_passed_to_the_watch(self):
+        url = "https://service.example/ready"
+        default = install.plist(False, sys.executable, Path("/watch"))
+        with_probe = install.plist(False, sys.executable, Path("/watch"), board_url=url)
+        self.assertEqual(with_probe["ProgramArguments"], [*default["ProgramArguments"], "--board-url", url])
+
     def test_the_question_changes_nothing(self):
         asked = []
         for rc, may in ((0, True), (1, False)):

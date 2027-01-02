@@ -22,10 +22,12 @@ LABEL = "tech.kdcube.devmain-watch"
 HERE = Path(__file__).resolve().parent
 
 
-def plist(live: bool, python: str, home: Path) -> dict:
+def plist(live: bool, python: str, home: Path, board_url: str | None = None) -> dict:
     args = [python, "-m", "devmain_watch.run", "--home", str(home)]
     if not live:
         args.append("--dry-run")
+    if board_url is not None:
+        args.extend(("--board-url", board_url))
     # `go` is for the Go build cache reading and its cap: without it on the agent's PATH the cap never acts.
     path_dirs = [str(Path(p).parent) for p in (shutil.which("docker"), shutil.which("kdcube"),
                                                shutil.which("pb"), shutil.which("openssl"), shutil.which("go")) if p]
@@ -54,6 +56,7 @@ def main(argv=None) -> int:
     group.add_argument("--remove", action="store_true")
     parser.add_argument("--live", action="store_true", help="allow the safe actions (default: dry-run passes)")
     parser.add_argument("--home", type=Path, default=Path.home() / ".kdcube/devmain-watch")
+    parser.add_argument("--board-url", help="public health probe URL (defaults to the runtime's bundled setting)")
     args = parser.parse_args(argv)
     target = Path.home() / "Library/LaunchAgents" / f"{LABEL}.plist"
     domain = f"gui/{os.getuid()}"
@@ -69,7 +72,7 @@ def main(argv=None) -> int:
         print(f"removed {target}; {args.home} kept")
         return 0
 
-    content = plist(args.live, sys.executable, args.home)
+    content = plist(args.live, sys.executable, args.home, args.board_url)
     print(f"{'installing' if args.apply else 'would install'} {target}")
     print(plistlib.dumps(content).decode())
     if not args.apply:
