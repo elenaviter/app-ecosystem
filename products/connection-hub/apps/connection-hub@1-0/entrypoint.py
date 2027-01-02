@@ -5927,6 +5927,22 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             result.created,
         )
 
+    async def person_data(self, context: Any) -> Any:
+        """What Connection Hub keeps of one person, for the platform's command that deletes it."""
+        from .services import person_removal
+
+        # This process didn't load the Hub as a server does, and without the rows it would change the Cards' files only.
+        if not await _activate_card_rows(self, context.pool):
+            raise RuntimeError("Connection Hub's Cards have no rows here (card_rows), so nothing leads from a person to "
+                               "their Cards' secrets")
+        config = _delegated_authority_config(self)
+        persistence = await _delegated_card_persistence(self, context.redis)
+        if persistence is None or not config.uses_postgresql:
+            raise RuntimeError("Connection Hub's Cards can't be reached, so nobody knows what it keeps of the person")
+        return person_removal.part(context, persistence=persistence, root=self.bundle_storage_root(),
+                                   secrets=_durable_authority(self).card_handles.resident_secrets,
+                                   edges=_edge_runtime_cache(self))
+
     async def on_bundle_load(self, **kwargs: Any) -> None:
         # BaseEntrypoint.on_bundle_load (via super) publishes named-service
         # discovery from _named_service_providers().
