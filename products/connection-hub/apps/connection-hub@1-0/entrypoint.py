@@ -11912,11 +11912,16 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
                 body=f"{exc.reason} Reason code: {exc.code}.",
                 link=_request_origin(request),
             )
-        except CredentialUnreadable:
+        except CredentialUnreadable as exc:
             # The account as it stands couldn't be read, so nothing was written over it. The store has logged why.
             return _delegated_to_kdcube_html_done(
-                title="Not connected yet",
-                body="This account can't be read just now, so nothing was changed. Start the connection again in a moment.",
+                title="Not connected yet" if exc.retryable else "Connection failed",
+                body=" ".join((
+                    "This account can't be read just now. Nothing was saved here.",
+                    *(("The service you signed in to may already show your approval.",) if exc.approved_at_provider else ()),
+                    "Start the connection again in a moment." if exc.retryable
+                    else "Starting again won't help: whoever runs this server has to repair it first.",
+                )),
                 link=_request_origin(request),
             )
         except Exception as exc:

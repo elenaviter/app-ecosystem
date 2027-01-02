@@ -106,6 +106,23 @@ def _reason_of(failure: Mapping[str, Any]) -> str:
     return as_str(failure.get("reason") or failure.get("error"))
 
 
+def _for_the_person(missing: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The results without the failures that are ours, and without a tool that has no other: a consent names none of them."""
+    kept: list[dict[str, Any]] = []
+    for tool_result in missing:
+        failures = tool_result.get("failures")
+        if not isinstance(failures, list) or not failures:
+            kept.append(tool_result)
+            continue
+        theirs = [
+            item for item in failures
+            if not (isinstance(item, dict) and _reason_of(item) == REASON_TEMPORARILY_UNAVAILABLE)
+        ]
+        if theirs:
+            kept.append({**tool_result, "failures": theirs})
+    return kept
+
+
 def _first_failure(missing: list[dict[str, Any]]) -> dict[str, Any]:
     """The first failure the person can do something about; only without one, the first that is ours."""
     ours: dict[str, Any] = {}
@@ -262,6 +279,7 @@ def connected_account_consent_payload(
             "tools": tool_names,
             "missing": missing,
         }
+    asked = _for_the_person(missing)
     provider_id = as_str(failure.get("provider_id"))
     connector_app_id = as_str(failure.get("connector_app_id"))
     tool_name = as_str(failure.get("tool_name"))
@@ -270,7 +288,7 @@ def connected_account_consent_payload(
     # banner text and the Hub deep-link's OAuth claim selection).
     claims = _clean_list(
         item.get("claim")
-        for tool_result in missing
+        for tool_result in asked
         for item in (tool_result.get("failures") if isinstance(tool_result.get("failures"), list) else [])
         if isinstance(item, dict)
         and as_str(item.get("provider_id")) == provider_id
@@ -280,7 +298,7 @@ def connected_account_consent_payload(
     # ("turn off the tools that need it") lists exactly these.
     provider_tools = _clean_list(
         tool_result.get("tool_name")
-        for tool_result in missing
+        for tool_result in asked
         if any(
             isinstance(item, dict)
             and as_str(item.get("provider_id")) == provider_id
@@ -346,7 +364,7 @@ def connected_account_consent_payload(
             account_label=account_label,
         )
         or as_str(failure.get("message"))
-        or unavailable_tools_message(missing)
+        or unavailable_tools_message(asked)
     )
     return {
         "ok": False,

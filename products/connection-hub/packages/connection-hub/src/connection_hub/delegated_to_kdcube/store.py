@@ -53,7 +53,10 @@ class CredentialUnreadable(AccountStorageUnavailable):
     """An account's sign-in could not be read: whether one is stored is not known, so it is never taken for none.
 
     ``retryable`` is False when the storage refused this process the read: a fault of ours that no repeat repairs.
+    ``approved_at_provider`` is True when it ended a sign-in whose approval the provider may have recorded already.
     """
+
+    approved_at_provider = False
 
     def __init__(self, *, retryable: bool = True) -> None:
         super().__init__("account_storage_unavailable")

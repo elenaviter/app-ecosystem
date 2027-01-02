@@ -126,11 +126,14 @@ async def test_the_list_of_accounts_asks_for_no_new_sign_in(failure, retryable):
     assert (await world.ops.catalog())["accounts"][0]["credential_status"] == "missing"
 
 
-async def _sign_in_again(monkeypatch, world):
+async def _sign_in_again(monkeypatch, world, *, named=False, exchanged=None):
     async def state(*_, **__):
-        return {"user_id": "person-1", "provider_id": "github", "connector_app_id": "app", "claims": [CLAIM]}
+        return {"user_id": "person-1", "provider_id": "github", "connector_app_id": "app", "claims": [CLAIM],
+                **({"account_id": world.account_id} if named else {})}
 
     async def exchange(self, **_):
+        if exchanged is not None:
+            exchanged.append("ghu_2")
         return {"access_token": "ghu_2"}
 
     async def profile(self, **_):
@@ -157,9 +160,17 @@ async def test_a_new_sign_in_is_not_written_over_one_that_cannot_be_read(monkeyp
     monkeypatch.setattr(DelegatedToKdcubeOperations, "_end_access", end)
     before = _kept(world)
     world.backend.failures = [failure]
-    with pytest.raises(CredentialUnreadable):
+    with pytest.raises(CredentialUnreadable) as caught:
         await _sign_in_again(monkeypatch, world)
+    assert caught.value.approved_at_provider and caught.value.retryable is retryable
     assert _kept(world) == before and ended == []
+    # Is the account named already, the failure is met before the provider is asked; a later one is still met.
+    for failures, asked in (([failure], []), ([None, failure], ["ghu_2"])):
+        world.backend.failures, exchanged = failures, []
+        with pytest.raises(CredentialUnreadable) as caught:
+            await _sign_in_again(monkeypatch, world, named=True, exchanged=exchanged)
+        assert exchanged == asked and caught.value.approved_at_provider is bool(asked)
+        assert _kept(world) == before and ended == []
     assert (await _sign_in_again(monkeypatch, world))["ok"] and ended == ["ghu_1"]
 
 
@@ -196,6 +207,24 @@ def test_a_tools_answer_has_no_consent_and_a_question_for_the_person_goes_first(
     assert _payload(ours, {**ours, "retryable": False})["error"]["retryable"] is False
     asked = _payload(ours, {"provider_id": "google", "claim": "docs", "error": "connect_required", "retry_hint": True})
     assert asked["consent"]["reason"] == "connect_required" and asked["consent"]["provider_id"] == "google"
+
+
+def test_a_consent_names_only_what_the_person_can_allow():
+    """One account of one provider: reading mail can't be told just now, writing files was never allowed."""
+    google = {"provider_id": "google", "connector_app_id": "app", "account_id": "acc-1"}
+    missing = [
+        {"ok": False, "tool_name": "mail.read", "failures": [
+            {**google, "claim": "gmail:read", "error": CODE, "message": SAID, "retryable": True}]},
+        {"ok": False, "tool_name": "files.save", "failures": [
+            {**google, "claim": "drive:write", "error": "claim_upgrade_required", "retry_hint": True},
+            {**google, "claim": "drive:read", "error": CODE, "message": SAID, "retryable": True}]},
+    ]
+    answer = connected_account_consent_payload(
+        tenant="t", project="p", connection_hub_bundle_id="connection-hub@1-0", missing=missing)
+    consent = answer["consent"]
+    assert (consent["reason"], consent["claims"], consent["tools"]) == ("claim_upgrade_required", ["drive:write"], ["files.save"])
+    assert "gmail" not in consent["url"] and "gmail" not in answer["error"]["message"] and "drive:read" not in consent["url"]
+    assert answer["missing"] == missing and answer["tools"] == ["mail.read", "files.save"]
 
 
 @pytest.mark.asyncio

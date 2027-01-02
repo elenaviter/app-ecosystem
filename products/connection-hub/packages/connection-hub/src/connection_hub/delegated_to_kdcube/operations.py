@@ -634,6 +634,12 @@ class DelegatedToKdcubeOperations:
             connector_app=connector_app,
         )
         redirect_uri = connector_app.redirect_uri or as_str(callback_url)
+        if account_id and adapter.access_settings_url:
+            # The sign-in this one replaces has to be read below. Known already, it is tried before the
+            # exchange, so that a read that fails leaves nothing at the provider either.
+            known = await self.store.get_account(account_id)
+            if known is not None:
+                await self.store.get_credential(known.credential_id or credential_id_for(account_id))
         token = await adapter.exchange_code(
             code=code,
             redirect_uri=redirect_uri,
@@ -701,7 +707,13 @@ class DelegatedToKdcubeOperations:
         replaced = await self.store.get_account(replaced_id) if adapter.access_settings_url else None
         credential_id = (replaced.credential_id if replaced is not None else "") or credential_id_for(replaced_id)
         async with (refresh_lock or default_refresh_lock()).hold(f"{self.store.user_id}:{credential_id}"):
-            replaced_credential = await self.store.get_credential(credential_id) if replaced is not None else {}
+            try:
+                replaced_credential = await self.store.get_credential(credential_id) if replaced is not None else {}
+            except CredentialUnreadable as exc:
+                # Nothing is saved here. What the provider gave is not ended: that can end the whole approval,
+                # and with it the connection in use.
+                exc.approved_at_provider = True
+                raise
             connected = await self.connect_credential(
                 {
                     "provider_id": provider_id,
