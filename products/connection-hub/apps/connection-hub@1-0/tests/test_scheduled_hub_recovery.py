@@ -293,6 +293,32 @@ async def test_the_scheduled_recover_cron_finishes_the_hubs_own_transaction_with
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("credentials_in_postgresql", [True, False], ids=["postgresql", "shipped-default"])
+async def test_w1010_with_card_transactions_off_the_cron_still_finishes_a_cut_save_and_nothing_else(
+        tmp_path, monkeypatch, credentials_in_postgresql):
+    world = await _world(tmp_path, monkeypatch)
+    try:
+        world.entry.bundle_props = {"connections": {}}
+        monkeypatch.setattr(world.module, "_delegated_authority_config", lambda entrypoint: SimpleNamespace(
+            uses_postgresql=credentials_in_postgresql))
+        report = await world.entry.recover_card_transactions_cron()
+        assert report["enabled"] is False and report["ok"] is True and report["finished"] >= 1, report
+        assert "candidate_sets" not in report and "resident_originals" not in report
+        assert await _current(world, world.before) == world.after
+        assert world.authority.calls == []
+    finally:
+        await world.drop()
+
+
+@pytest.mark.asyncio
+async def test_w1010_without_a_database_and_with_card_transactions_off_the_cron_has_nothing_to_do(monkeypatch):
+    module = _entrypoint_module()
+    entry = module.ConnectionHubEntrypoint.__new__(module.ConnectionHubEntrypoint)
+    entry.bundle_props, entry.pg_pool = {"connections": {}}, None
+    assert await entry.recover_card_transactions_cron() == {"ok": True, "enabled": False}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("decision", ["committed", "aborted"])
 async def test_a_scheduled_job_pulls_the_peer_decision_through_the_real_bridge(tmp_path, monkeypatch, decision):
     """Inside ONE scheduled job: the real cron composes the store, then a read of the peer-staged Card

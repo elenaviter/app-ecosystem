@@ -22,7 +22,7 @@ hold before it is switched on. Everything here is **off by default**:
 | Plan authorization | `cards/lifecycle_plan_authorization.py` | Before planning, the Hub asks the calling application's own host (`project_lifecycle_plan_authorize` on its authority bundle) for one decision per step. The body is `actor_subject`, `project_ref`, `request_id`, the plan's `request_digest` and the ordered `steps`, signed with the descriptor's authority request signer under protocol `card-lifecycle-plan-authorize.v1`. A missing, extra, repeated or mismatched step, or a step decision for another plan's digest, refuses the plan. |
 | Managed Card edit forward | `managed_card_edit_forward.py` | A managed edit a direct writer refuses is forwarded, signed, to the project host that plans its scope (`project_card_edit`), which makes it in its own transaction. |
 | Decision routing | `RoutedDecisionPort` | A Card staged by another application's transaction reads its decision from that application's authority. |
-| Recovery | cron `card-transaction-recover` | Finishes or presumes-aborts in-doubt Hub transactions, page by page, with the cursor kept in Redis. |
+| Recovery | cron `card-transaction-recover` | Finishes or presumes-aborts in-doubt Hub transactions, page by page, with the cursor kept in Redis. With Card transactions off it does only this, for a Save by hand. |
 
 ### Calls made while a Card is reserved
 
@@ -214,8 +214,14 @@ rename in the same next revision. Non-settings properties are retained; settings
 audits are rebuilt from authenticated STAGE time, never browser audit fields.
 The existing settings-only API remains a closed, separate legacy request shape.
 
-An unmanaged owner's Save uses the already-bound local one-participant Card
-coordinator. Its policy choices are effects of that one durable decision, with
+A Save by hand that no project plans uses the Hub's own one-participant Card
+coordinator, on every install with a PostgreSQL database: with
+`connections.card_transactions.enabled` on it is the bound one; with it off
+the Hub builds one for a changed Save only. The switch turns on only what
+concerns other applications (participant routes, managed plan scopes, the guard
+against direct writes), so with it off every other writer stays as it was, and a
+project's Card is saved by the same local step. Where credentials are kept
+(`delegated_credentials.authority.backend`) makes no difference. Its policy choices are effects of that one durable decision, with
 no direct-write fallback. Current, history and ready-cache reads remain fenced
 until every effect is recorded; internal FINISH re-drives the same COMMIT.
 Credential issuance's internal candidate check is bound to the exact committed
@@ -223,7 +229,8 @@ receipt, transaction pointer and immutable hash, not a public pending-revision
 read. Effect bindings omit mutable state and reason; FINISH loads the durable
 receipt, matches all sealed immutable fields, and checks its committed state.
 Without the coordinator, a changed Save refuses
-`whole_card_save_transaction_unavailable` and keeps the draft.
+`whole_card_save_transaction_unavailable` and keeps the draft. Without a
+database the answer also carries the reason `postgresql_required`.
 
 A descriptor-issued hosted Agent Card's owner edit is decided in the Hub.
 The Hub verifies the resident id and client, grantor partition, deployment,
@@ -1231,7 +1238,7 @@ Secret values are referenced by secret path; they are never inlined.
 ```yaml
 connections:
   card_transactions:
-    enabled: false                     # true only in an approved activation window
+    enabled: false                     # other applications take part; true only in an approved activation window
     callers:
       <peer service id>:               # the admission proof's service_id, e.g. the project app's
         request_secret_ref: <secret path>     # verifies the peer's admission proof
