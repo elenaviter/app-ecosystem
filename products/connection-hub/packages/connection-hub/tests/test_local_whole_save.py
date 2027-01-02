@@ -136,12 +136,9 @@ async def test_partial_prepare_aborts_and_releases_every_policy_without_advancin
         assert await policies.get(owner_subject=before.grantor_subject, authority=authority) is None
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("add_policies", [False, True])
-async def test_screen_whole_save_uses_existing_local_transaction_without_direct_fallback(tmp_path, add_policies):
-    # Keep catalog/resolution ports explicit stand-ins; writes, policy hooks
-    # and the single decision are the production implementations above.
-    host, store, decisions, before, after, policies, effects = await _world(tmp_path)
+def _screen(host, before):
+    """Keep catalog/resolution ports explicit stand-ins; writes, policy hooks
+    and the single decision are the production implementations above."""
     from test_whole_card_diff import Catalog
     from connection_hub.delegated_credentials.catalog.models import CatalogDocument
     class LocalCatalog(Catalog):
@@ -171,12 +168,39 @@ async def test_screen_whole_save_uses_existing_local_transaction_without_direct_
 
     host._active_catalog, host._catalog_config = active, config
     host._resolve_card_authority, host.notify_change = resolve, notify
-    selection = after.resource_operations if add_policies else before.resource_operations
-    answer = await host.update_access({"user_id": before.grantor_subject}, access_id=before.access_id,
-        resource_grants=before.resource_grants, resource_operations=selection,
+
+
+def _card_transactions_off(host):
+    """Card transactions with other applications are off; the Hub's own coordinator is offered to a whole Save only."""
+    coordinator, intents, decisions, ttl = host._card_coordinator
+    host._card_coordinator, built = None, []
+
+    async def build():
+        built.append(True)
+        return coordinator, intents, decisions
+
+    host.bind_local_card_save(build, intent_ttl_seconds=ttl)
+    return coordinator, built
+
+
+async def _save(host, before, after, *, add_policies=True, label="One local whole Save"):
+    return await host.update_access({"user_id": before.grantor_subject}, access_id=before.access_id,
+        resource_grants=before.resource_grants,
+        resource_operations=after.resource_operations if add_policies else before.resource_operations,
         expected_card_revision=before.card_revision, expected_catalog_version=before.catalog_version,
-        label="One local whole Save", _screen_save=True,
-        invocation_modes={RESOURCE: CHOICES} if add_policies else {})
+        label=label, _screen_save=True, invocation_modes={RESOURCE: CHOICES} if add_policies else {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("card_transactions", [True, False])
+@pytest.mark.parametrize("add_policies", [False, True])
+async def test_screen_whole_save_uses_existing_local_transaction_without_direct_fallback(
+        tmp_path, add_policies, card_transactions):
+    host, store, decisions, before, after, policies, effects = await _world(tmp_path)
+    _screen(host, before)
+    if not card_transactions:
+        _card_transactions_off(host)
+    answer = await _save(host, before, after, add_policies=add_policies)
     assert answer["ok"] is True, answer
     assert decisions.decisions == ["committed"] and host._persistence.direct == []
     assert (await store.read_current_authority(subject_hash=SUBJECT_HASH, access_id=before.access_id))[1].label == "One local whole Save"
@@ -184,3 +208,57 @@ async def test_screen_whole_save_uses_existing_local_transaction_without_direct_
         for operation, mode in CHOICES.items():
             policy = await policies.get(owner_subject=before.grantor_subject, authority=_authority(after, operation))
             assert (policy.mode, policy.revision) == (mode, 1)
+
+
+@pytest.mark.asyncio
+async def test_w1010_with_card_transactions_off_only_the_whole_save_has_a_coordinator(tmp_path):
+    host, store, decisions, before, after, policies, effects = await _world(tmp_path)
+    _screen(host, before)
+    _, built = _card_transactions_off(host)
+    assert host._managed_direct_write_refused() is None   # the cross-application mode is not on
+    unchanged = await _save(host, before, after, add_policies=False, label=before.label)
+    assert unchanged == {"ok": True, "unchanged": True} and built == []   # nothing to decide, nothing built
+    await host._persist_record(record_from_card(after), expected_revision=before.card_revision)
+    assert host._persistence.direct and decisions.decisions == [] and built == []   # another writer: as before
+
+
+@pytest.mark.asyncio
+async def test_w1010_a_cut_save_reads_as_undecided_until_recovery_finishes_all_of_it(tmp_path, monkeypatch):
+    host, store, decisions, before, after, policies, effects = await _world(tmp_path)
+    _screen(host, before)
+    coordinator, _ = _card_transactions_off(host)
+    commit = policies.commit_policy_change
+
+    async def cut(**kwargs):
+        raise OSError("the server stopped after the decision")
+
+    monkeypatch.setattr(policies, "commit_policy_change", cut)
+    await _save(host, before, after)
+    assert decisions.decisions == ["committed"] and host._persistence.direct == []
+    with pytest.raises(CardStorageError, match="card_effects_pending"):
+        await store.read_current_authority(subject_hash=SUBJECT_HASH, access_id=before.access_id)
+    monkeypatch.setattr(policies, "commit_policy_change", commit)
+    await coordinator.finish(next(iter(decisions.rows.values())).transaction_id)   # what the minute job does
+    saved = (await store.read_current_authority(subject_hash=SUBJECT_HASH, access_id=before.access_id))[1]
+    assert saved.label == "One local whole Save"
+    for operation, mode in CHOICES.items():
+        policy = await policies.get(owner_subject=before.grantor_subject, authority=_authority(after, operation))
+        assert (policy.mode, policy.revision) == (mode, 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("database", [False, True])
+async def test_w1010_without_a_coordinator_the_save_says_why_and_writes_nothing(tmp_path, database):
+    host, store, decisions, before, after, policies, effects = await _world(tmp_path)
+    _screen(host, before)
+    host._card_coordinator = None
+    if database:
+        async def build():
+            raise OSError("the database is away")
+
+        host.bind_local_card_save(build)
+    answer = await _save(host, before, after)
+    assert (answer["ok"], answer["error"], answer["status"]) == (False, "whole_card_save_transaction_unavailable", 503)
+    assert answer["retryable"] is database and ("PostgreSQL" in answer["message"]) is not database
+    assert host._persistence.direct == [] and decisions.decisions == []
+    assert (await store.read_current_authority(subject_hash=SUBJECT_HASH, access_id=before.access_id))[1] == before

@@ -2574,6 +2574,12 @@ async def _automation_access_service_for(
         actor_classification=classification, tenant=snapshot_tenant, project=snapshot_project)
     if card_transactions_enabled(connections):
         await _bind_card_transactions(entrypoint, service, persistence=card_persistence, grant_store=grant_store)
+    elif card_persistence is not None and pool is not None:
+        # A person's whole Save is one decision (Card and policies) on every install, not only where
+        # Card transactions with other applications are on. Its record needs the database alone, so
+        # it doesn't matter where this install keeps its credentials.
+        service.bind_local_card_save(
+            lambda: _local_card_save(entrypoint, persistence=card_persistence, grant_store=grant_store))
     # The Hub checks a conversation's owner and a turn's liveness in KDCube's records.
     pg_pool = getattr(entrypoint, "pg_pool", None)
     if pg_pool is not None:
@@ -2599,6 +2605,27 @@ async def _card_decision_store(entrypoint: Any, pg_pool: Any) -> Any:
                 decisions = await postgres_decision_store(pg_pool, tenant=tenant, project=project)
                 entrypoint._card_decision_store = decisions
     return decisions
+
+
+async def _local_card_save(entrypoint: Any, *, persistence: Any, grant_store: Any) -> tuple[Any, Any, Any]:
+    """The Hub's own coordinator, its intents and its decision store over this persistence.
+
+    One composition for the recovery cron and, while Card transactions are
+    off, a person's whole Save.
+    """
+    decisions = await _card_decision_store(entrypoint, entrypoint.pg_pool)
+    durable = _durable_authority(entrypoint) if _delegated_authority_config(entrypoint).uses_postgresql else None
+    coordinator, intents = card_transaction_coordinator(
+        persistence=persistence, decisions=decisions, grant_store=grant_store,
+        policies=_invocation_policy_service(entrypoint),
+        authorities=(await _card_participant_callers(entrypoint, persistence)).authorities,
+        catalog_store=_delegated_catalog_store(entrypoint),
+        accounts_for=lambda owner: _delegated_to_kdcube_store(entrypoint, owner),
+        # Credentials in Redis bind no Card revision, so there is no handle row to move.
+        issuance_store=getattr(durable, "oauth", None),
+        credential_handles=getattr(durable, "card_handles", None),
+        resident_credentials=_resident_credential_provider() if durable is not None else None)
+    return coordinator, intents, decisions
 
 
 async def _bind_card_transactions(entrypoint: Any, service: Any, *, persistence: Any, grant_store: Any) -> None:
@@ -6699,26 +6726,20 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
         Why: after a crash between prepare and finish the Card reads
         card_transaction_undecided until its transaction is finished or its
         expiry passes and recovery records the ABORT; nothing else drives
-        that. A no-op unless connections.card_transactions.enabled.
+        that. With connections.card_transactions.enabled off it still finishes
+        a person's whole Save; without PostgreSQL there is none, and it does nothing.
         """
-        if not card_transactions_enabled(_connections_config(self)):
-            return {"ok": True, "enabled": False}
+        enabled = card_transactions_enabled(_connections_config(self))
         config = _delegated_authority_config(self)
         pg_pool = getattr(self, "pg_pool", None)
+        if not enabled and pg_pool is None:
+            return {"ok": True, "enabled": False}
         redis = getattr(self, "redis", None) or get_async_redis_client(get_settings().REDIS_URL)
         persistence = await _delegated_card_persistence(self, redis)
-        if not config.uses_postgresql or pg_pool is None or persistence is None:
-            return {"ok": False, "enabled": True, "reason": "card_transactions_unavailable"}
-        decisions = await _card_decision_store(self, pg_pool)
-        coordinator, _ = card_transaction_coordinator(
-            persistence=persistence, decisions=decisions, grant_store=await _oauth_grant_store(self),
-            policies=_invocation_policy_service(self),
-            authorities=(await _card_participant_callers(self, persistence)).authorities,
-            catalog_store=_delegated_catalog_store(self),
-            accounts_for=lambda owner: _delegated_to_kdcube_store(self, owner),
-            issuance_store=_durable_authority(self).oauth,
-            credential_handles=_durable_authority(self).card_handles,
-            resident_credentials=_resident_credential_provider())
+        if (enabled and not config.uses_postgresql) or pg_pool is None or persistence is None:
+            return {"ok": False, "enabled": enabled, "reason": "card_transactions_unavailable"}
+        coordinator, _, _ = await _local_card_save(self, persistence=persistence,
+                                                   grant_store=await _oauth_grant_store(self))
         # The cron runs on one process per tick, not always the same one, so the
         # page cursor is shared in Redis; a missing or unreadable one restarts at "".
         tenant, project = _runtime_tenant_project(self)
@@ -6743,6 +6764,8 @@ class ConnectionHubEntrypoint(BaseEntrypoint):
             await redis.set(cursor_key, report["next_after"])
         except Exception:  # noqa: BLE001
             LOGGER.warning("[connection-hub.card-transactions] recovery cursor not saved")
+        if not enabled:
+            return {"enabled": False, **report}   # only whole Saves are decided here; the rest belongs to the mode
         # Resident originals can be prepared after BEGIN but before STAGE.
         # abort_unstaged has no effect release; authenticate their actual
         # ABORTs in one bounded plan page after the ordinary recovery pass.

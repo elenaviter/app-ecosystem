@@ -2883,6 +2883,44 @@ class AutomationAccessService:
         """
         self._card_coordinator = (coordinator, intents, decisions, max(1, int(intent_ttl_seconds)))
 
+    def bind_local_card_save(self, build: Callable[[], Awaitable[tuple[Any, Any, Any]]],
+                             intent_ttl_seconds: int = 60) -> None:
+        """The Hub's own one-participant coordinator for a whole Save, while Card transactions are off.
+
+        ``build`` gives ``(coordinator, intents, decisions)`` and is asked only
+        by a changed whole Save, so nothing else pays for it. It is held apart
+        from ``_card_coordinator``, whose presence means the cross-application
+        mode: with that off every other writer stays as it was.
+        """
+        self._local_card_save = (build, max(1, int(intent_ttl_seconds)))
+
+    async def _whole_save_coordinator(self) -> tuple[Any, Any, Any, int] | None:
+        """What decides a whole Save: the bound Card transactions, else the Hub's own, else None."""
+        bound = getattr(self, "_card_coordinator", None)
+        if bound is not None:
+            return bound
+        local = getattr(self, "_local_card_save", None)
+        if local is None:
+            return None
+        build, ttl = local
+        try:
+            coordinator, intents, decisions = await build()
+        except Exception:  # noqa: BLE001 - unavailable refuses this Save; never a direct write
+            _LOGGER.warning("[connection-hub.card-transactions] the whole Save's coordinator is unavailable",
+                            exc_info=True)
+            return None
+        return coordinator, intents, decisions, ttl
+
+    def _whole_save_unavailable(self) -> dict[str, Any]:
+        """Why a changed whole Save can't be made now; the draft stays with the person."""
+        refused = {"ok": False, "error": "whole_card_save_transaction_unavailable", "status": 503}
+        if getattr(self, "_card_coordinator", None) is None and getattr(self, "_local_card_save", None) is None:
+            return {**refused, "reason": "postgresql_required", "retryable": False,
+                    "message": ("Connection Hub needs a PostgreSQL database to save a Card, and it has none here. "
+                                "Ask whoever runs this installation to connect one. Your draft is kept.")}
+        return {**refused, "retryable": True,
+                "message": "This Card's whole-Save transaction is unavailable. Your draft is kept."}
+
     def _managed_direct_write_refused(self) -> dict[str, Any] | None:
         """With Card transactions enabled, a managed project Card write never takes a direct path.
 
@@ -3739,16 +3777,17 @@ class AutomationAccessService:
         effects: Sequence[Mapping[str, Any]] = (),
         reads: Sequence[Mapping[str, Any]] = (),
         catalog_version_digest: str = "",
+        coordinator: tuple[Any, Any, Any, int] | None = None,
     ) -> bool:
         """Run one existing-Card write as a one-participant transaction; False if not routable yet.
 
         Routable now: an existing Card whose credential handles do not change
         (update, extend, prune, reset, a fold's Card write). Writes that change
         handles, revokes and creation still take the direct path until their
-        handle changes are recorded effects; nothing binds the
-        coordinator in production yet.
+        handle changes are recorded effects. ``coordinator`` is the one a whole
+        Save resolved; every other write has only the bound Card transactions.
         """
-        bound = getattr(self, "_card_coordinator", None)
+        bound = coordinator or getattr(self, "_card_coordinator", None)
         if bound is None or expected_revision <= 0:
             return False
         from service_foundation.coordination.durable_decision_log import DecisionRefused, IntentDraft
@@ -3980,6 +4019,7 @@ class AutomationAccessService:
         pre_gate: tuple[Any, Any] | None = None,
         effects: Sequence[Mapping[str, Any]] = (),
         require_transaction: bool = False,
+        coordinator: tuple[Any, Any, Any, int] | None = None,
     ) -> None:
         persistence = self._cards()
         persist = persistence.persist
@@ -4017,7 +4057,7 @@ class AutomationAccessService:
         try:
             coordinated = await self._coordinated_write(
                 record, authority, expected_revision=expected_revision, caller_write=caller_write,
-                gate=guard.get("before_commit"), witness=witness, effects=effects)
+                gate=guard.get("before_commit"), witness=witness, effects=effects, coordinator=coordinator)
             if (effects or require_transaction) and not coordinated:
                 # Effects exist only inside the protocol: never dropped silently.
                 raise CardConflict("card_effects_unroutable")
@@ -7445,6 +7485,7 @@ class AutomationAccessService:
                 return {"ok": False, "error": "agent_capability_control_unavailable", "retryable": True,
                         "status": 503}
         local_whole_save = _screen_save or invocation_modes is not None
+        save_coordinator = None
         local_modes: dict[str, Any] = {}
         if local_whole_save:
             from .managed_card_edit_forward import ManagedCardEditError
@@ -7467,9 +7508,9 @@ class AutomationAccessService:
                 return refused
             if unchanged_save:
                 return {"ok": True, "unchanged": True}
-            if getattr(self, "_card_coordinator", None) is None:
-                return {"ok": False, "error": "whole_card_save_transaction_unavailable", "status": 503,
-                        "message": "This Card's whole-Save transaction is unavailable. Your draft is kept."}
+            save_coordinator = await self._whole_save_coordinator()
+            if save_coordinator is None:
+                return self._whole_save_unavailable()
             # Reuse the existing one-participant Card transaction and its
             # durable decision; never discard choices or use a direct fallback.
             resource_grants = selected.get("resource_grants", existing.resource_grants)
@@ -8076,7 +8117,8 @@ class AutomationAccessService:
                     effects=[*save_effects, *_slice_effects], **guard)
             else:
                 await self._persist_record(updated, expected_revision=existing.card_revision,
-                                           effects=save_effects, require_transaction=local_whole_save, **guard)
+                                           effects=save_effects, require_transaction=local_whole_save,
+                                           coordinator=save_coordinator, **guard)
         except (IssuerWriteRefused, CallerWriteRefused, DescriptorAgentCardRefused) as exc:
             outcome = await self._issuer_outcome(issuer_request, state="refused", card_revision=existing.card_revision)
             outcome.update(await caller_write_outcome(getattr(self, "_caller_writers", None), caller_request,
