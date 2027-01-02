@@ -14,7 +14,12 @@ from connection_hub.caller.authorization.models import (
     OAuthTokenSet,
     validate_web_url,
 )
-from connection_hub.caller.authorization.sign_in_wait import SignInWait, patiently
+from connection_hub.caller.authorization.sign_in_wait import (
+    RequestBudgetExpired,
+    SignInWait,
+    patiently,
+    within_budget,
+)
 from connection_hub.caller.errors import AuthorizationError
 
 
@@ -210,18 +215,17 @@ class DeviceAuthorizationFlow:
                     "oauth_device_expired",
                     "The device authorization request expired before approval.",
                 )
-            budget = asyncio.timeout(deadline - self._monotonic())
             try:
-                async with budget:
-                    token = await self._client.exchange_device_code(
+                token = await within_budget(
+                    self._client.exchange_device_code(
                         metadata=server,
                         client=registration,
                         device_code=prompt.device_code,
                         scope=scope,
-                    )
-            except TimeoutError:
-                if not budget.expired():
-                    raise
+                    ),
+                    deadline - self._monotonic(),
+                )
+            except RequestBudgetExpired:
                 raise AuthorizationError(
                     "oauth_device_expired", "The device authorization request expired before approval."
                 ) from None

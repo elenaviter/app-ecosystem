@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import httpx2
 import pytest
 
@@ -59,6 +61,16 @@ async def _discover(server: Server, clock: Clock):
     discovery = McpOAuthEndpointDiscovery(transport=oauth, http_transport=transport)
     wait = SignInWait(sleep=clock.sleep, monotonic=clock)
     return await discovery.discover(ENDPOINT, wait=wait)
+
+
+@pytest.mark.asyncio
+async def test_a_healthy_server_is_discovered_without_retries() -> None:
+    clock = Clock()
+    server = Server()
+    located = await _discover(server, clock)
+    assert located.authorization_server.issuer == "https://hub.example.test"
+    assert server.asked == ["probe", "resource", "server"]
+    assert clock.slept == []
 
 
 @pytest.mark.asyncio
@@ -144,3 +156,30 @@ async def test_a_reply_after_the_remaining_budget_is_refused() -> None:
     with pytest.raises(AuthorizationError, match="Run the same command again"):
         await wait.ask(ask)
     assert calls == 2 and clock.slept == [65]
+
+
+@pytest.mark.asyncio
+async def test_the_deadline_cancels_an_in_flight_step() -> None:
+    clock = Clock()
+    wait = SignInWait(sleep=clock.sleep, monotonic=clock)
+    clock.now = 119.99
+    cancelled = asyncio.Event()
+
+    async def ask():
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    with pytest.raises(AuthorizationError, match="Run the same command again"):
+        await wait.ask(ask)
+    assert cancelled.is_set()
+
+
+@pytest.mark.asyncio
+async def test_a_timeout_from_the_step_keeps_its_original_diagnosis() -> None:
+    async def ask():
+        raise asyncio.TimeoutError("the transport timed out")
+
+    with pytest.raises(asyncio.TimeoutError, match="the transport timed out"):
+        await SignInWait().ask(ask)

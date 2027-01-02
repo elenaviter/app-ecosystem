@@ -51,6 +51,20 @@ def server_away(
     return error
 
 
+class RequestBudgetExpired(Exception):
+    """The deadline canceled a request that had not finished."""
+
+
+async def within_budget(request: Awaitable[T], seconds: float) -> T:
+    task = asyncio.ensure_future(request)
+    try:
+        return await asyncio.wait_for(task, seconds)
+    except asyncio.TimeoutError:
+        if not task.cancelled():
+            raise
+        raise RequestBudgetExpired from None
+
+
 class SignInWait:
     """The deadlines all steps of one sign-in up to its link share."""
 
@@ -76,13 +90,9 @@ class SignInWait:
             remaining = deadline - self._monotonic()
             if remaining <= 0:
                 raise last if last is not None else server_away(504)
-            budget = asyncio.timeout(remaining)
             try:
-                async with budget:
-                    result = await step()
-            except TimeoutError:
-                if not budget.expired():
-                    raise
+                result = await within_budget(step(), remaining)
+            except RequestBudgetExpired:
                 raise server_away(504, uncertain=not retry_gateway) from None
             except AuthorizationError as error:
                 if self._monotonic() >= deadline:
