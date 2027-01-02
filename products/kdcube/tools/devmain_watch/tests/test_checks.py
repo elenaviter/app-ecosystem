@@ -5,6 +5,7 @@ import datetime as dt
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from devmain_watch import checks  # noqa: E402
@@ -105,13 +106,24 @@ class GatherTest(unittest.TestCase):
     def test_gather_degrades_to_failed_checks_without_raising(self):
         """No docker, no pb, no openssl on PATH: every check fails closed, nothing raises."""
         import os
-        from unittest import mock
         with mock.patch.dict(os.environ, {"PATH": "/nonexistent"}):
             c = checks.gather(checks.Config(docker_backend_log=Path("/nonexistent")), now=1_796_400_000.0)
         self.assertFalse(c.engine_answers)
         self.assertFalse(c.app_containers_running)
         self.assertIsNone(c.board_answers)        # no curl: unknown, never "down"
         self.assertIsNone(c.cert_days_left)
+
+    def test_missing_probe_setting_leaves_other_checks_running(self):
+        with (
+            mock.patch.object(checks, "DEFAULT_PROBE_URL", Path("/nonexistent/board-url.txt")),
+            mock.patch.object(checks, "_run", return_value=(checks.NOT_RUN, "")) as run,
+        ):
+            config = checks.Config(tunnel_config=Path("/nonexistent/tunnel"))
+            observed = checks.gather(config)
+        commands = [call.args[0][0] for call in run.call_args_list]
+        self.assertIn("docker", commands)
+        self.assertNotIn("curl", commands)
+        self.assertIsNone(observed.board_answers)
 
 
 class MemoryTest(unittest.TestCase):

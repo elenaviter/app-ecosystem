@@ -24,11 +24,18 @@ VM_HUNG_PATTERNS = (re.compile(r"virtio_net .*TX timeout"), re.compile(r"no rout
 DEFAULT_PROBE_URL = Path(__file__).with_name("board-url.txt")
 
 
+def _bundled_probe_url() -> str:
+    try:
+        return DEFAULT_PROBE_URL.read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
 @dataclass(frozen=True)
 class Config:
     compose_project: str = "custom-ui-managed-infra"
     workdir: Path = Path.home() / ".kdcube/kdcube-runtime/demo-tenant__demo-project"
-    board_url: str = field(default_factory=lambda: DEFAULT_PROBE_URL.read_text(encoding="utf-8").strip())
+    board_url: str = field(default_factory=_bundled_probe_url)
     vault_server_cert: Path = Path.home() / ".kdcube/host-vault/demo-functional/tls/server.crt"
     vault_client_cert: Path = Path.home() / ".kdcube/host-vault-identities/demo-tenant__demo-project/host-vault-client.crt"
     docker_backend_log: Path = Path.home() / "Library/Containers/com.docker.docker/Data/log/host/com.docker.backend.log"
@@ -288,9 +295,12 @@ def gather(cfg: Config, now: Optional[float] = None) -> Checks:
             engine, states, pool, vm_free_gb = False, {}, False, None
 
     # The board, asked without any credential or worker session (works under launchd).
-    _, code = _run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8", "--", cfg.board_url], timeout=12)
     # curl prints 000 when the connection fails (refused, timeout): that is "down". No curl at all: "unknown".
-    board_code = int(code.strip()) if code.strip().isdigit() else None
+    board_code = None
+    if board_url := cfg.board_url.strip():
+        _, code = _run(["curl", "-s", "-o", "/dev/null", "-w", "%{http_code}", "--max-time", "8", "--", board_url], timeout=12)
+        if code.strip().isdigit():
+            board_code = int(code.strip())
     _, procs = _run(["ps", "-axo", "command="], timeout=10)
 
     days = []
