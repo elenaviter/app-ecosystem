@@ -103,7 +103,7 @@ class Loans:
         self.rows, self.kept, self.away = {}, [], False
 
     async def allow(self, *, tools, expected_revision, marks, endpoint, own_agents=False, replaces="", named=(), several=False,
-                    purpose=None, access=None, ways=None, **row):
+                    purpose=None, access=None, ways=None, capacity_exclusions=None, **row):
         row["server_mark"] = marks.of(endpoint, row["incarnation"])
         twins = await self.would_end(**row, own_agents=own_agents, marks=marks, endpoint=endpoint, besides=[replaces],
                                      several=several)
@@ -132,11 +132,14 @@ class Loans:
             raise accounts_loan.ProjectAccountLoanError("project_server_unmarked")
         return {one["loan_id"] for one in rows if marks.same(one["server_mark"], marks.of(endpoint, ""))}
 
-    async def fits(self, *, project_ref, lender_subject, connector_id, own_agents, marks, endpoint, tools, besides=()):
+    async def fits(self, *, project_ref, lender_subject, connector_id, own_agents, marks, endpoint, tools, besides=(),
+                   capacity_exclusions=None):
         found = {(marks.of(endpoint, "").rsplit(":", 1)[-1], tool) for tool in tools}
+        excluded = capacity_exclusions or {}
         for one in await self.open_in_project(project_ref):
             if (one["own_agents"] == own_agents and (not own_agents or one["lender_subject"] == lender_subject)
-                    and one["loan_id"] not in besides and (one["lender_subject"], one["connector_id"]) != (lender_subject, connector_id)):
+                    and one["loan_id"] not in besides and excluded.get(one["loan_id"]) != one["revision"]
+                    and (one["lender_subject"], one["connector_id"]) != (lender_subject, connector_id)):
                 found |= {(one["server_mark"].rsplit(":", 1)[-1], tool) for tool in one["tools_allowed"]}
         return len(found) <= loans.MOST_TOOLS
 
@@ -2291,6 +2294,81 @@ def test_whoever_runs_the_server_sets_how_many_and_each_limit_has_its_own_refusa
         assert (await lower.room(LIBRARY))["services"] == {"used": 2, "most": 1}
         await refuses("project_server_limit_reached", lower.allow(project_ref=LIBRARY, tools={"search": D1}, **{
             **LOAN, "connector_id": "mcp_5", "endpoint": "https://n5.example/mcp"}), wrong)
+    run(test)
+
+
+@pytest.mark.parametrize("own_agents", [False, True])
+def test_a_yes_that_is_over_leaves_its_place_and_a_new_yes_counts_again(run, own_agents):
+    async def test(_records, where):
+        wrong = accounts_loan.ProjectAccountLoanError
+        records = loans.PostgresProjectServerLoans(**where, application="board", services=2, tools=5)
+
+        def allow(number, **more):
+            return records.allow(project_ref=LIBRARY, tools={"search": D1}, own_agents=own_agents, **{
+                **LOAN, "connector_id": f"mcp_{number}", "endpoint": f"https://n{number}.example/mcp", **more})
+
+        async def used():
+            return (await records.room(LIBRARY, own_of="ana" if own_agents else ""))["services"]["used"]
+        first = await allow(1)
+        await allow(2)
+        await refuses("project_server_limit_reached", allow(3), wrong)
+        await records.say_over(first, True)
+        assert await used() == 1
+        await allow(3)
+        assert await used() == 2
+        await refuses("project_server_limit_reached", allow(1, expected_revision=1, lender_term="term-2"), wrong)
+        third = (await records.open_of_lender("ana"))[-1]
+        await records.end(project_ref=LIBRARY, loan_id=third["loan_id"], ended_by="ana", reason=accounts_loan.END_LENDER)
+        again = await allow(1, expected_revision=1, lender_term="term-2")
+        assert (again["loan_id"], again["over_at"]) == (first["loan_id"], None) and await used() == 2
+    run(test)
+
+
+@pytest.mark.parametrize("own_agents", [False, True])
+@pytest.mark.parametrize("first_standing", ["resumed", "ended", "unavailable"])
+def test_admission_checks_marked_sharing_after_the_project_reopens(run, world, own_agents, first_standing):
+    async def test(_records, where):
+        world.records = loans.PostgresProjectServerLoans(**where, application="board", services=2)
+        first = await world.add("https://first.example/mcp")
+        second = await world.add("https://second.example/mcp")
+        third = await world.add("https://third.example/mcp")
+        if own_agents:
+            world.modes = {connector.endpoint: "own" for connector in (first, second, third)}
+        first_name = await world.people._name(first)
+
+        async def allow(connector):
+            tools = {tool.name: tool.descriptor_digest for tool in connector.tools if tool.name == "search"}
+            await world.people.open(owner="ana", session="s", project_ref=LIBRARY,
+                                    connector_id=connector.connector_id, tools=tools, own_agents=own_agents)
+            [loan_id] = (await world.yes())["loans"]
+            return await world.records.read(project_ref=LIBRARY, loan_id=loan_id)
+
+        old_first = await allow(first)
+        old_second = await allow(second)
+        default_standing = world.standing
+
+        async def completed(asked):
+            return [""] * len(asked)
+
+        world.standing = completed
+        assert (await world.people.mine(owner="ana", project_ref=LIBRARY))["loans"] == []
+
+        async def reopened(asked):
+            if first_standing == "unavailable":
+                raise ConnectionError("project host unavailable")
+            return ["" if first_standing == "ended" and one["service"] == first_name else term
+                    for one, term in zip(asked, await default_standing(asked), strict=True)]
+
+        world.standing = reopened
+        if first_standing == "ended":
+            assert (await allow(third))["over_at"] is None
+        else:
+            await refuses("project_server_limit_reached", allow(third), accounts_loan.ProjectAccountLoanError)
+        current = {row["loan_id"]: row for row in await world.records.open_in_project(LIBRARY)}
+        assert old_first["loan_id"] in current and old_second["loan_id"] in current
+        if first_standing == "resumed":
+            assert all(row["over_at"] is None for row in current.values())
+
     run(test)
 
 

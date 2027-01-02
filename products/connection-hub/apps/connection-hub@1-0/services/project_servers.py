@@ -345,6 +345,27 @@ class ProjectServers:
                 LOGGER.warning("[connection-hub.project-servers] a server can't be read: %s", type(exc).__name__)
         return found
 
+    async def _capacity_exclusions(self, project_ref: str, owner: str, connector: Any,
+                                   own_agents: bool, term: str) -> dict[str, int]:
+        """Check marked rows before counting, including the proposed share in the same project snapshot."""
+        marked = [loan for loan in await self._loans.open_in_project(project_ref) if loan.get("over_at")]
+        if not marked:
+            return {}
+        services = await self._services_of(marked)
+        known = [loan for loan in marked if loan["loan_id"] in services]
+        if not known:
+            return {}
+        proposed = {"loan_id": "", "project_ref": project_ref, "lender_subject": owner,
+                    "own_agents": own_agents, "lender_term": term}
+        services[""] = await self._name(connector)
+        given = await still_given(self._ask_standing, [*known, proposed], lambda loan: services[loan["loan_id"]])
+        if given is None or "" not in given:
+            return {}
+        for loan in known:
+            if loan["loan_id"] in given:
+                await self._say_over(loan, False)
+        return {loan["loan_id"]: loan["revision"] for loan in known if loan["loan_id"] not in given}
+
     async def for_agents_owner(self, *, project_ref: str) -> list[dict[str, Any]]:
         """What the project's agents may use, for a person who has one there: who allowed which server, which tools."""
         if not self._counts_for(project_ref):
@@ -654,12 +675,14 @@ class ProjectServers:
         ending = await self._loans.would_end(**about, besides=gone)
         if not ending <= {replaces, *named}:   # before anybody is told
             raise ProjectAccountLoanError("project_servers_moved")
+        capacity_exclusions = await self._capacity_exclusions(project_ref, owner, connector, own_agents, role["term"])
         # No yes makes an agent's list too long. The project's services and a person's own are counted apart, so a member's
         # never stand in an admin's way. Said here before anybody is told; ``allow`` counts again, under the lock.
         if not await self._loans.fits(
                 project_ref=project_ref, lender_subject=owner, connector_id=connector.connector_id, own_agents=own_agents,
                 marks=marks, endpoint=same_service(connector.endpoint), tools=tools,
-                besides={*ending, *gone, replaces, *(old["loan_id"] for old in over if old is not None)}):
+                besides={*ending, *gone, replaces, *(old["loan_id"] for old in over if old is not None)},
+                capacity_exclusions=capacity_exclusions):
             raise ProjectAccountLoanError("project_server_too_many_tools")
         if any(way["always"] and needs_a_list(connector, tool) for tool, way in (ways or {}).items()):   # the list they looked at
             if _listed_right(await self._list_now(over[0], connector, own_agents)) not in row["rights"]:
@@ -680,6 +703,7 @@ class ProjectServers:
         saved = await self._loans.allow(
             **about, incarnation=row["incarnation"], lender_term=role["term"], tools=tools,
             expected_revision=row["expected_revision"], replaces=replaces, named=named, ways=ways,
+            capacity_exclusions=capacity_exclusions,
             **({"purpose": row["purpose"]} if "purpose" in row else {}),
             **({"access": access_of(connector.entry, tools)} if isinstance(connector, PlatformConnector) else {}))
         await self._end_cards(over_now := [loan for loan in ended if loan["loan_id"] != saved["loan_id"]])
