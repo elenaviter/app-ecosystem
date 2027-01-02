@@ -18,6 +18,7 @@ from connection_hub.delegated_credentials.application_operation_policy import (
 from connection_hub.delegated_credentials.cards.cache import (
     CardCacheUnusable,
     DelegatedCardRuntimeCache,
+    GrantorHeld,
 )
 from connection_hub.delegated_credentials.cards.model import (
     CARD_KIND_AGENT,
@@ -51,6 +52,9 @@ from connection_hub.delegated_credentials.resource_operations import operations_
 from connection_hub.delegated_credentials.user_owned_resources import is_user_connector_resource
 
 ACCESS_SOURCES = ("manual", "oauth", "agent")
+
+# The person may not use the deployment now (``cards/holds.py``). Never "revoked": the Card works again after the lift.
+GRANTOR_HELD = GrantorHeld.reason
 
 
 # The reasons that
@@ -122,10 +126,13 @@ class _ChainSnapshot:
     @classmethod
     async def read(
         cls, cache: DelegatedCardRuntimeCache, access_id: str, *, card_store: Any, asked: Iterable[str] | None = None,
+        call_of: str = "",
     ) -> "_ChainSnapshot | None":
         try:
             in_run, entries = await cache.read_chain_in_current_run(
-                access_id, max_cards=MAX_CONTROL_DEPTH + 1, asked=asked)
+                access_id, max_cards=MAX_CONTROL_DEPTH + 1, asked=asked, call_of=call_of)
+        except GrantorHeld:
+            raise
         except Exception:
             return None
         if not in_run:
@@ -137,7 +144,7 @@ class _ChainSnapshot:
                 return None
             cards[card_id] = entry.checked
         if asked is not None and _limits_its_tools(cards[access_id], cards.values()):
-            return await cls.read(cache, access_id, card_store=card_store)
+            return await cls.read(cache, access_id, card_store=card_store, call_of=call_of)
         return cls(cards, card_store)
 
     async def load(self, access_id: str, *, grantor_subject: str) -> CheckedCard:
@@ -210,8 +217,11 @@ async def _resolve_composition(
     record = None
     # A store without the grantor fences the Controls but not the Card; that
     # mixed case keeps the step-by-step path.
-    snapshot = (await _ChainSnapshot.read(cache, pointer, card_store=card_store, asked=asked)
-                if card_store is None or subject_hash else None)
+    try:
+        snapshot = (await _ChainSnapshot.read(cache, pointer, card_store=card_store, asked=asked, call_of=subject_hash)
+                    if card_store is None or subject_hash else None)
+    except GrantorHeld as exc:
+        raise LiveGrantCardError(exc.reason) from exc
     if snapshot is not None:
         try:
             record = await snapshot.load(pointer, grantor_subject=grantor)
@@ -224,14 +234,16 @@ async def _resolve_composition(
         # The resolver serves nothing until the current Redis run is swept.
         resolver = DelegatedCardResolver(cache=cache, store=card_store)
         try:
-            record = await resolver.resolve(subject_hash=subject_hash, access_id=pointer)
+            record = await resolver.resolve(subject_hash=subject_hash, access_id=pointer, for_call=True)
         except CardUnavailable as exc:
             raise LiveGrantCardError(exc.reason) from exc
     else:
         # Without a durable store this caller cannot sweep, so it fails closed
         # until a store owner (the Connection Hub cron) completes the sweep.
         try:
-            in_run, entry = await cache.read_in_current_run(pointer)
+            in_run, entry = await cache.read_in_current_run(pointer, call_of=subject_hash)
+        except GrantorHeld as exc:
+            raise LiveGrantCardError(exc.reason) from exc
         except CardCacheUnusable as exc:
             # Without a durable source a damaged projection cannot be repaired,
             # so it is unavailability rather than a revoked card.
@@ -282,6 +294,17 @@ async def _resolve_composition(
         clean_expected = str(expected_value or "").strip()
         if clean_expected and clean_expected != actual_value:
             raise LiveGrantCardError(reason)
+
+    if not subject_hash:
+        # This caller did not know the person before the Card was read, so the reads above could not ask.
+        try:
+            held = await cache.grantor_is_held(_subject_hash(record.grantor_subject))
+        except Exception as exc:
+            raise LiveGrantCardError("lookup_unavailable") from exc
+        if held is None:
+            raise LiveGrantCardError("card_projection_reconciling")
+        if held:
+            raise LiveGrantCardError(GRANTOR_HELD)
 
     caller = record
     control = None
@@ -495,6 +518,7 @@ def whole_card_grants(record: CardFacts) -> tuple[str, ...] | None:
 
 
 __all__ = [
+    "GRANTOR_HELD",
     "LiveGrantAnswer",
     "OperationNotAsked",
     "resolve_live_grant_for",

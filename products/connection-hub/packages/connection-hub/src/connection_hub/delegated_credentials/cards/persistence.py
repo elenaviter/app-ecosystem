@@ -179,9 +179,10 @@ class DurableCardPersistence:
         """The Card store the transaction participant stages in."""
         return self._store
 
-    async def load(self, access_id: str, *, subject_hash: str) -> LoadedCard | None:
+    async def load(self, access_id: str, *, subject_hash: str, for_call: bool = False) -> LoadedCard | None:
+        """``for_call``: the Card is to allow a call, so a held person's is refused (``cards/holds.py``)."""
         authority = await self._resolver.resolve(
-            subject_hash=subject_hash, access_id=access_id
+            subject_hash=subject_hash, access_id=access_id, for_call=for_call
         )
         if authority is None:
             return None

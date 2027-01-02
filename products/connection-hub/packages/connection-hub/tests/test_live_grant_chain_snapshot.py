@@ -24,7 +24,7 @@ from connection_hub.delegated_credentials.cards.cache import (
     CARD_CACHE_KIND_UPDATING,
     DelegatedCardRuntimeCache,
 )
-from connection_hub.delegated_credentials.cards.store import CardStorageError
+from connection_hub.delegated_credentials.cards.store import CardStorageError, subject_hash_for
 from connection_hub.delegated_credentials.live_grant import (
     LiveGrantCardError,
     resolve_live_grant_composition,
@@ -44,6 +44,9 @@ class _Pipeline:
 
     def get(self, key):
         self.queued.append(lambda: self.redis.read(key))
+
+    def smismember(self, _key, members):
+        self.queued.append(lambda: [int(member in self.redis.holds) for member in members])
 
     def eval(self, script, numkeys, epoch, key, card_id, prefix, limit):
         """What the script does, in Python."""
@@ -78,6 +81,16 @@ class _Pipeline:
 class _Emulated:
     def __init__(self):
         self.values, self.reads, self.transactions, self.after_transaction = {}, collections.Counter(), 0, None
+        self.holds = set()
+
+    async def sadd(self, _key, *members):
+        self.holds.update(members)
+
+    async def srem(self, _key, *members):
+        self.holds.difference_update(members)
+
+    async def smismember(self, _key, members):
+        return [int(member in self.holds) for member in members]
 
     def pipeline(self, *, transaction):
         assert transaction is True
@@ -112,6 +125,7 @@ class _World:
     async def start(self):
         run_id = (await self.redis.info("server"))["run_id"]
         await self.redis.set(self.cache.projection_epoch_key(), run_id)
+        await self.redis.sadd(self.cache.holds_key(), cache_module.HOLDS_KNOWN)
         await self.put(self.parent, self.child, self.person)
         return self
 
@@ -272,6 +286,51 @@ async def test_a_chain_that_returns_to_itself_is_refused(world):
 async def test_another_redis_run_is_refused(world):
     assert await world.check() is not None
     await world.redis.set(world.cache.projection_epoch_key(), "run-before")
+    with pytest.raises(LiveGrantCardError, match="card_projection_reconciling"):
+        await world.check()
+
+
+@pytest.mark.parametrize("path", ["together", "step by step"])
+@pytest.mark.parametrize("stored", [False, True])
+async def test_a_held_person_is_refused_as_held_and_works_again_after_the_lift(world, monkeypatch, stored, path):
+    if path == "step by step":
+        async def unavailable(*_args, **_kwargs):
+            raise RuntimeError("no script")
+
+        monkeypatch.setattr(DelegatedCardRuntimeCache, "read_chain_in_current_run", unavailable)
+    store, held = _Store() if stored else None, subject_hash_for("owner")
+    before = await world.check(store)
+    await world.redis.sadd(world.cache.holds_key(), held)
+    with pytest.raises(LiveGrantCardError) as refused:
+        await world.check(store)
+    assert refused.value.reason == "grantor_held"
+    await world.redis.srem(world.cache.holds_key(), held)
+    assert await world.check(store) == before
+
+
+async def test_a_caller_who_does_not_know_the_person_is_refused_too(world):
+    async def check():
+        return await resolve_live_grant_composition(
+            world.redis, tenant=world.tenant, project="p", access_id=PERSON)
+
+    assert await check() is not None
+    await world.redis.sadd(world.cache.holds_key(), subject_hash_for("owner"))
+    with pytest.raises(LiveGrantCardError, match="grantor_held"):
+        await check()
+    await world.redis.srem(world.cache.holds_key(), subject_hash_for("owner"), cache_module.HOLDS_KNOWN)
+    with pytest.raises(LiveGrantCardError, match="card_projection_reconciling"):
+        await check()
+
+
+async def test_another_persons_hold_changes_nothing(world):
+    before = await world.check()
+    await world.redis.sadd(world.cache.holds_key(), subject_hash_for("somebody else"))
+    assert await world.check() == before
+
+
+async def test_a_lost_set_lets_nobody_in(world):
+    assert await world.check() is not None
+    await world.redis.srem(world.cache.holds_key(), cache_module.HOLDS_KNOWN)
     with pytest.raises(LiveGrantCardError, match="card_projection_reconciling"):
         await world.check()
 

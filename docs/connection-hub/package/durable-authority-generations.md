@@ -125,6 +125,7 @@ or bounded retry/replay-cost state; none becomes PostgreSQL authority.
 | `{tenant}:{project}:kdcube:delegated-access:card:*` | Card cache mutation and read-through | Card expiry; credentialless projections last until reconciliation | Rebuildable projection. Durable Card revision/state is checked before use. |
 | `{tenant}:{project}:kdcube:delegated-access:cards-by-grantor:*` | Card discovery index | No whole-key TTL; members carry expiry scores | Rebuildable index. Every member resolves through Card authority before use. |
 | `{tenant}:{project}:kdcube:delegated-access:cards-epoch` | Card reconciler | Current Redis run | Projection-completeness marker, rebuilt by reconciliation. |
+| `{tenant}:{project}:kdcube:delegated-access:holds` and `…:holds-version` | `cards/holds.py`: a hold, a lift, and the Card reconciler | None; written anew for each Redis run | Rebuildable copy of the hold files. Without its member `known` no Card is served. |
 | `{tenant}:{project}:kdcube:delegated-access:cards-reconcile-lock` | Card reconciler | 60 seconds with renewal | Coordination lease. |
 | `{tenant}:{project}:kdcube:delegated-catalog:*` | Catalog publication and read-through | Descriptor-configured, normally 300 seconds active and 3,600 seconds historical | Rebuildable catalog projection; active reads are run-fenced. |
 | `kdcube:authorities:{scope}:*` | Authority discovery reconciliation and lookup | Configured residency; current-run epoch; reconciliation lock 300 seconds | Rebuildable projection of descriptor authority definitions plus coordination. |

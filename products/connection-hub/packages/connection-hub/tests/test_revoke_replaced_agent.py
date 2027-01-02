@@ -306,7 +306,7 @@ class _DurableOnlyCache:
     def reconcile_lock_key(self):
         return "lock"
 
-    async def read_in_current_run(self, access_id):
+    async def read_in_current_run(self, access_id, *, call_of=""):
         return True, None
 
     async def restore_projection(self, *args, **kwargs):

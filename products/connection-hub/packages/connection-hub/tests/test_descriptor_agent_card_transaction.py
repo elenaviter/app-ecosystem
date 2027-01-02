@@ -35,7 +35,7 @@ class StoredPersistence:
         current = await self.store.read_current_authority(subject_hash=subject_hash, access_id=access_id)
         return None if current is None else (current[1], self.handles[access_id])
 
-    async def load(self, access_id, *, subject_hash):
+    async def load(self, access_id, *, subject_hash, for_call=False):
         # As the Card persistence port: None for an absent, expired or revoked Card.
         current = await self.load_current(access_id, subject_hash=subject_hash)
         return current if current is not None and authority_is_usable(current[0], int(time.time())) else None

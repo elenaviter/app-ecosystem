@@ -246,7 +246,7 @@ class _Persistence:
     def _owned(self, authority: CardAuthority, subject_hash: str) -> bool:
         return subject_hash_for(authority.grantor_subject) == subject_hash
 
-    async def load(self, access_id, *, subject_hash):
+    async def load(self, access_id, *, subject_hash, for_call=False):
         entry = self.cards.get(access_id)
         if entry is None or not self._owned(entry[0], subject_hash):
             return None

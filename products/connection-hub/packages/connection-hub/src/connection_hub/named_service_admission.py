@@ -354,6 +354,22 @@ def hub_state_denial(
             "ret": {},
         }
     card_error = clean(state.get("card_error"))
+    if card_error == "grantor_held":
+        # Not "revoked": the Card is unchanged and works again once its person may use the deployment again.
+        return {
+            "ok": False,
+            "status": 503,
+            "error": {
+                "code": card_error,
+                "message": "The person this card belongs to can't use this deployment now.",
+                "retryable": True,
+                "details": {
+                    "reason": card_error,
+                    "access_id": state.get("access_id") or selector.get("access_id"),
+                },
+            },
+            "ret": {},
+        }
     if card_error:
         return {
             "ok": False,

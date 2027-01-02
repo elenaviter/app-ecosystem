@@ -70,6 +70,7 @@ class _World:
     async def start(self):
         run_id = (await self.redis.info("server"))["run_id"]
         await self.redis.set(self.cache.projection_epoch_key(), run_id)
+        await self.redis.sadd(self.cache.holds_key(), cache_module.HOLDS_KNOWN)
         return self
 
     async def put(self, card, value=None, **options):

@@ -30,9 +30,11 @@ if importlib.util.find_spec("redis") is None:  # only an absent package skips; a
 from redis.asyncio.connection import AbstractConnection  # noqa: E402
 
 from connection_hub.delegated_credentials.cards.cache import (
+    HOLDS_KNOWN,
     DelegatedCardRuntimeCache,
 )
 from connection_hub.delegated_credentials.cache_io import encode_cache_value
+from connection_hub.delegated_credentials.cards.holds import hold_grantor
 from connection_hub.delegated_credentials.cards.identity import CARD_KIND_CONNECTOR
 from connection_hub.delegated_credentials.cards.model import (
     CARD_STATE_ACTIVE,
@@ -130,6 +132,7 @@ async def _mark_swept(redis_client, cache) -> None:
     """The current Redis run is recorded as swept, as after startup."""
     run_id = (await redis_client.info("server"))["run_id"]
     await redis_client.set(cache.projection_epoch_key(), run_id)
+    await redis_client.sadd(cache.holds_key(), HOLDS_KNOWN)
 
 
 async def _roll_back_epoch(redis_client, cache) -> None:
@@ -311,6 +314,27 @@ async def test_the_first_read_after_a_rollback_is_refused_and_never_returns_the_
         )
     assert exc.value.reason == "card_projection_reconciling"
     assert not await CardProjectionEpochGate(cache).is_ready()
+
+
+async def test_a_missing_set_of_held_people_is_written_by_the_first_check_that_can(
+    redis_client, service, store, cache, namespace
+):
+    """The first start with a version that knows holds, and a lost set: nobody is served before, everybody after."""
+    await service.commit(_authority(), subject_hash=SUBJECT_HASH, expected_revision=0, now=NOW)
+    await _mark_swept(redis_client, cache)
+    await redis_client.delete(cache.holds_key())
+    scope = {"tenant": namespace[0], "project": namespace[1], "access_id": ACCESS_ID}
+    with pytest.raises(LiveGrantCardError, match="card_projection_reconciling"):
+        await resolve_live_grant_composition(redis_client, **scope)
+    assert await resolve_live_grant_composition(
+        redis_client, **scope, expected_grantor_subject=GRANTOR, card_store=store) is not None
+    assert await resolve_live_grant_composition(redis_client, **scope) is not None
+
+    await hold_grantor(cache, store, subjects=[GRANTOR], source="list")
+    await redis_client.delete(cache.holds_key())
+    with pytest.raises(LiveGrantCardError, match="grantor_held"):
+        await resolve_live_grant_composition(
+            redis_client, **scope, expected_grantor_subject=GRANTOR, card_store=store)
 
 
 class _NoRunId:

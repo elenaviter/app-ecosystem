@@ -79,7 +79,7 @@ async def test_pending_effects_never_expose_the_new_card_even_after_restart(tmp_
         def reconcile_lock_key(self):
             return "unused-test-lock"
 
-        async def read_in_current_run(self, access_id):
+        async def read_in_current_run(self, access_id, *, call_of=""):
             # Emulate a legacy ready projection or one surviving a host restart.
             return True, CardCacheEntry(kind="card", authority=after)
 
