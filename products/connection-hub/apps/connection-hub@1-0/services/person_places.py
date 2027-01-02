@@ -154,7 +154,8 @@ OWN = (
     # of its own; both are looked at.
     Table("service_foundation_decisions", (), ("namespace", "replay_scope", "request_id", "intent_bytes", "prepared",
                                                "finished"),
-          ("transaction_id", "intent_digest", "state", "witness_digest")),
+          ("transaction_id", "intent_digest", "state", "witness_digest"),
+          stays="sealed entries of decisions: retries still read them, and taking a name out would break the seal"),
 )
 
 CONNECTION_HUB = Declaration("Connection Hub", CARDS + SIGN_INS + RIGHTS + LOANS + OWN)
