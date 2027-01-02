@@ -127,8 +127,10 @@ async def test_a_sign_in_that_led_to_them_is_forgotten_in_redis_too(world):
     await world.edges.publish_edge(edge)
     where = {"authority_id": "https://pool.example.test", "subject": "ann"}
     assert await world.edges.read(**where)
+    before = ConnectionEdgeStore(world.root)._read()["revision"]
     await world.files.remove(ANN)
     assert await world.edges.read(**where) is None
+    assert ConnectionEdgeStore(world.root)._read()["revision"] > before   # a link made later is newer than every copy
 
 
 async def test_a_secret_that_stays_stops_it_before_the_rows(world):
