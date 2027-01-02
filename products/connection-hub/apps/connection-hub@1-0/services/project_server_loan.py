@@ -49,6 +49,12 @@ _SHOWN = ", ".join(_COLUMNS)   # never "*": a column added later would break a s
 _OWN = "#own-agents"
 
 
+def _counts_for_capacity(row: Mapping[str, Any], exclusions: Mapping[str, int] | None) -> bool:
+    if exclusions is None:
+        return row["over_at"] is None
+    return exclusions.get(row["loan_id"]) != row["revision"]
+
+
 def incarnation_of(connector: Any) -> str:
     """The server with the sign-in it has now. Another address or a new sign-in is another one."""
     return hashlib.sha256(json.dumps([connector.connector_id, connector.endpoint, connector.credential_mode,
@@ -173,7 +179,8 @@ class PostgresProjectServerLoans:
                     lender_term: str, tools: Any, marks: ServerMarks, endpoint: str, expected_revision: int = 0,
                     own_agents: bool = False, replaces: str = "", named: Collection[str] = (),
                     several: bool = False, purpose: str | None = None, access: Any = None,
-                    ways: Mapping[str, Mapping[str, Any]] | None = None) -> dict[str, Any]:
+                    ways: Mapping[str, Mapping[str, Any]] | None = None,
+                    capacity_exclusions: Mapping[str, int] | None = None) -> dict[str, Any]:
         """The lender's own yes: opens the record, or sets the open one.
 
         ``expected_revision`` is the revision the lender saw, 0 when none was open. The yes replaces what they allowed
@@ -188,6 +195,7 @@ class PostgresProjectServerLoans:
         ``purpose`` is what the lender writes about this account; None leaves what stands there, but words for
         a person's own agents never go over to the project by themselves. ``access`` is what each tool a server says itself
         asked for when the lender said yes. ``ways`` is the pick for each tool, "each time" or "always"; None: there was none.
+        ``capacity_exclusions`` names the revisions whose standing the caller has just confirmed ended. A changed row counts.
         """
         wanted, access = checked_tools(tools), checked_tools(access or {})
         if not set(access) <= set(wanted):
@@ -234,12 +242,13 @@ class PostgresProjectServerLoans:
                         RETURNING loan_id""",
                     project_ref, ends, lender_subject, END_LENDER, END_ADMIN, self._names)
             beside = await self._beside(connection, project_ref=project_ref, lender_subject=lender_subject,
-                                        connector_id=connector_id, own_agents=own_agents)
-            if row is None or row["application"] != application or row["over_at"] is not None:   # one that is over wasn't counted
+                                        connector_id=connector_id, own_agents=own_agents,
+                                        capacity_exclusions=capacity_exclusions)
+            if row is None or row["application"] != application or not _counts_for_capacity(row, capacity_exclusions):
                 # what one agent finds at most: the project's services, and as many of its own person's
                 if len(beside.keys() | {_service(mark)}) > self._services:
                     raise ProjectAccountLoanError("project_server_limit_reached")
-                if several and await self._accounts(connection, mark, *key) >= MOST_ACCOUNTS:
+                if several and await self._accounts(connection, mark, *key, capacity_exclusions) >= MOST_ACCOUNTS:
                     raise ProjectAccountLoanError("project_server_accounts_limit_reached")
             if _count(beside, _service(mark), wanted) > self._tools:
                 raise ProjectAccountLoanError("project_server_too_many_tools")
@@ -277,29 +286,33 @@ class PostgresProjectServerLoans:
                 row["loan_id"], incarnation, json.dumps(wanted), key[1], lender_term, mark, purpose,
                 json.dumps(access), picked))
 
-    async def _accounts(self, connection: Any, mark: str, project_ref: str, lender_subject: str, connector_id: str) -> int:
+    async def _accounts(self, connection: Any, mark: str, project_ref: str, lender_subject: str, connector_id: str,
+                        capacity_exclusions: Mapping[str, int] | None) -> int:
         """How many other accounts of this service the person has in this project, for whichever agents."""
         rows = await connection.fetch(
-            f"""SELECT connector_id, server_mark FROM {self._table} WHERE project_ref=$1 AND lender_subject=$2
-                    AND connector_id<>$3 AND application=ANY($4) AND ended_at IS NULL AND over_at IS NULL""",
+            f"""SELECT connector_id, server_mark, loan_id, revision, over_at FROM {self._table}
+                    WHERE project_ref=$1 AND lender_subject=$2 AND connector_id<>$3 AND application=ANY($4) AND ended_at IS NULL""",
             project_ref, lender_subject, connector_id, self._names)
-        return len({row["connector_id"] for row in rows if ServerMarks.same(row["server_mark"] or "", mark)})
+        return len({row["connector_id"] for row in rows if _counts_for_capacity(row, capacity_exclusions)
+                    and ServerMarks.same(row["server_mark"] or "", mark)})
 
     async def _beside(self, connection: Any, *, project_ref: str, lender_subject: str, connector_id: str,
-                      own_agents: bool, besides: Collection[str] = ()) -> dict[str, set[str]]:
+                      own_agents: bool, besides: Collection[str] = (),
+                      capacity_exclusions: Mapping[str, int] | None = None) -> dict[str, set[str]]:
         """What the same agents find beside this record: each service with its tools, each once for all its accounts.
 
-        What was allowed counts, also while it is set lower: an admin may set it back at any time. A yes that the application
-        said is over (``say_over``) doesn't: only a new yes brings it back, and that one is counted.
+        What was allowed counts while set lower. The room display uses the last known standing. An admission supplies
+        fresh standing for the marked rows because a reopened project can make an old yes count again.
         """
         rows = await connection.fetch(
-            f"""SELECT loan_id, server_mark, tools_allowed FROM {self._table}
-                WHERE application=$1 AND project_ref=$2 AND ended_at IS NULL AND over_at IS NULL AND (NOT $3 OR lender_subject=$4)
+            f"""SELECT loan_id, server_mark, tools_allowed, revision, over_at FROM {self._table}
+                WHERE application=$1 AND project_ref=$2 AND ended_at IS NULL AND (NOT $3 OR lender_subject=$4)
                   AND NOT (lender_subject=$4 AND connector_id=$5) AND loan_id<>ALL($6::text[])""",
             self._names[own_agents], project_ref, own_agents, lender_subject, connector_id, list(besides))
         found: dict[str, set[str]] = {}
         for row in rows:
-            found.setdefault(_service(row["server_mark"]) or row["loan_id"], set()).update(_tools(row["tools_allowed"]))
+            if _counts_for_capacity(row, capacity_exclusions):
+                found.setdefault(_service(row["server_mark"]) or row["loan_id"], set()).update(_tools(row["tools_allowed"]))
         return found
 
     async def fits(self, *, tools: Collection[str], marks: ServerMarks, endpoint: str, **about: Any) -> bool:
