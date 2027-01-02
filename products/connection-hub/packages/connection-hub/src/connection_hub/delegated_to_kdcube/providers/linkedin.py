@@ -34,7 +34,7 @@ LINKEDIN_ORG_SCOPES = frozenset({"r_organization_social", "w_organization_social
 # Versioned /rest calls need a LinkedIn-Version header. Deployments override
 # via the provider's adapter_config.api_version; this default tracks the
 # integration's shipped default.
-DEFAULT_LINKEDIN_API_VERSION = "202601"
+DEFAULT_LINKEDIN_API_VERSION = "202611"
 
 
 def _identity_from_claims(claims: Mapping[str, Any]) -> dict[str, Any]:
