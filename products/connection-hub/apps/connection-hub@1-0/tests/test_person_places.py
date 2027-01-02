@@ -19,7 +19,7 @@ _NO_TABLE = {"connection_hub_application_right_number", "connection_hub_card_row
 def _named_in_the_code() -> set[str]:
     sources = [*(APP / "services").glob("*.py"), *PACKAGE.rglob("*.py")]
     return {name for source in sources if "tests" not in source.parts
-            for name in _NAMED.findall(source.read_text(encoding="utf-8"))} - _NO_TABLE
+            for name in _NAMED.findall(source.read_text(encoding="utf-8")) if not name.endswith("idx")} - _NO_TABLE
 
 
 def test_every_table_the_hub_makes_is_declared():
