@@ -16,6 +16,7 @@ New entries live as dated files in this directory.
 
 ## Entries
 
+- [2027-01-02 - Update the LinkedIn version in the app template](2027-01-02-linkedin-marketing-api-version.md)
 - [2026-12-30 - Synchronize the productivity and staged-file interfaces](2026-12-30-productivity-and-file-contract.md)
 
 - [2026-10-09 - Upstream service source reconciliation](2026-10-09-upstream-services-reconciliation.md)

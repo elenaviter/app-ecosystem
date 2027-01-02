@@ -217,7 +217,7 @@ class _OrgHttpClient:
         if url.endswith("/userinfo"):
             return _Response(403, {"error": "insufficient_scope"})
         if "organizationAcls" in url:
-            assert kwargs["headers"]["LinkedIn-Version"], "versioned endpoint needs a version header"
+            assert kwargs["headers"]["LinkedIn-Version"] == "202611"
             return _Response(
                 200,
                 {
