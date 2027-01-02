@@ -267,10 +267,6 @@ class DeviceAuthorizationFlow:
                         ),
                     ) from None
                 raise
-            if self._monotonic() >= deadline:
-                raise AuthorizationError(
-                    "oauth_device_expired", "The device authorization request expired before approval."
-                )
             return DeviceAuthorizationGrant(
                 protected_resource_metadata_url=protected_resource_metadata_url,
                 discovered=discovered,

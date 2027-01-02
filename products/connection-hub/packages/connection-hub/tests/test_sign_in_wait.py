@@ -12,7 +12,7 @@ from connection_hub.caller.authorization.discovery import (
     McpOAuthEndpointDiscovery,
     clear_discovery_cache,
 )
-from connection_hub.caller.authorization.sign_in_wait import SignInWait, next_wait, server_away
+from connection_hub.caller.authorization.sign_in_wait import SignInWait, next_wait, server_away, within_budget
 from connection_hub.caller.errors import AuthorizationError
 
 ENDPOINT = "https://hub.example.test/mcp"
@@ -183,3 +183,37 @@ async def test_a_timeout_from_the_step_keeps_its_original_diagnosis() -> None:
 
     with pytest.raises(asyncio.TimeoutError, match="the transport timed out"):
         await SignInWait().ask(ask)
+
+
+@pytest.mark.asyncio
+async def test_cancellation_wins_when_the_request_has_just_finished() -> None:
+    request = asyncio.get_running_loop().create_future()
+    caller = asyncio.create_task(within_budget(request, 30))
+    await asyncio.sleep(0)
+    request.set_result("finished")
+    caller.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await caller
+    assert request.result() == "finished"
+
+
+@pytest.mark.asyncio
+async def test_cancelling_before_the_link_ends_the_pending_step() -> None:
+    started, ended = asyncio.Event(), asyncio.Event()
+    clock = Clock()
+    wait = SignInWait(sleep=clock.sleep, monotonic=clock)
+
+    async def ask():
+        try:
+            started.set()
+            await asyncio.Event().wait()
+        finally:
+            ended.set()
+
+    caller = asyncio.create_task(wait.ask(ask))
+    await started.wait()
+    caller.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(caller, 1)
+    assert ended.is_set() and clock.slept == []

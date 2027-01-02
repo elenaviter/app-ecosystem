@@ -58,11 +58,18 @@ class RequestBudgetExpired(Exception):
 async def within_budget(request: Awaitable[T], seconds: float) -> T:
     task = asyncio.ensure_future(request)
     try:
-        return await asyncio.wait_for(task, seconds)
-    except asyncio.TimeoutError:
-        if not task.cancelled():
-            raise
-        raise RequestBudgetExpired from None
+        # Waiting and collecting the result separately lets caller cancellation
+        # propagate even when the request finishes in the same event-loop turn.
+        completed, _ = await asyncio.wait((task,), timeout=seconds)
+        if not completed:
+            raise RequestBudgetExpired
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        elif not task.cancelled():
+            task.exception()
 
 
 class SignInWait:
