@@ -58,6 +58,9 @@ class CardHold:
 class CardSecrets:
     """The secrets of their Cards, which carry no name: only the Cards' rows lead to them, so they go before the rows.
 
+    A Card that nobody changed since the rows came has only its files. It gets its row here, the way its next change
+    would make it: else its secret and its other rows would stay, and after the files nothing would lead to them.
+
     ``clean`` is the Hub's own cleaning of ended Cards; it may clean others' as well, as it does every few minutes.
     """
 
@@ -70,20 +73,27 @@ class CardSecrets:
 
     async def count(self, person: PersonIdentities) -> int:
         hashes = [subject_hash_for(one) for one in _ids(person)]
+        filed = [card for one in hashes for card in await self.persistence.card_store.list_card_ids(subject_hash=one)]
         total = 0
         for table, column in (("handle_metadata", "resident_access_secret_ref"), ("retired_resident_secrets", "secret_ref"),
                               ("prepared_resident_secrets", "secret_ref")):
             total += int(await self.connection.fetchval(
                 f'SELECT count(*) FROM "{self.schema}".connection_hub_card_{table} s '
-                f'JOIN "{self.schema}".connection_hub_card_pointers p ON p.access_id = s.access_id '
-                f"WHERE p.subject_hash = ANY($1::text[]) AND coalesce(s.{column}, '') <> ''", hashes) or 0)
+                f"WHERE coalesce(s.{column}, '') <> '' AND (s.access_id = ANY($2::text[]) OR s.access_id IN (SELECT "
+                f'access_id FROM "{self.schema}".connection_hub_card_pointers WHERE subject_hash = ANY($1::text[])))',
+                hashes, filed) or 0)
         return total
 
     async def remove(self, person: PersonIdentities) -> int:
         before = await self.count(person)
-        root = self.persistence.card_store.root / "grantors"
+        store = self.persistence.card_store
+        root = store.root / "grantors"
         for subject_hash in (subject_hash_for(one) for one in _ids(person)):
             if await asyncio.to_thread((root / subject_hash).is_dir):   # else an earlier run ended them already
+                for access_id in await store.list_card_ids(subject_hash=subject_hash):
+                    async with self.persistence.card_service._critical_section(
+                            subject_hash=subject_hash, access_id=access_id):
+                        await store.read_pointer_document(subject_hash=subject_hash, access_id=access_id)
                 for card in await self.persistence.list_current(subject_hash=subject_hash):
                     await self.persistence.forget(card, subject_hash=subject_hash)
         if before:

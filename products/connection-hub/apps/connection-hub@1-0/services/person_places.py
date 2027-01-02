@@ -70,7 +70,8 @@ SIGN_INS = (
         Via("registry_access_id", _POINTERS, "access_id")), never="token_sha256 tenant project state"),
     _table("oauth_clients", may="metadata redirect_uris", never="client_id tenant project grant_types "
            "token_endpoint_auth_method application_type"),
-    _table("oauth_issuance_plans", may="plan completing_owner",
+    _table("oauth_issuance_plans", _hangs("how their Cards were made", Match("plan", ("grantor_subject",), PERSON)),
+           may="plan completing_owner",
            never="tenant project decision_request_id original_input_digest transaction_id"),
     _table("oauth_issuance_plan_attempts", may="candidate", never="tenant project decision_request_id"),
     _table("oauth_issuance_reservations", _theirs("subject", "sign-ins under way"), may="record",

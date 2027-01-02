@@ -32,7 +32,7 @@ class _Rows:
     def __init__(self, secrets):
         self.secrets = secrets
 
-    async def fetchval(self, query, hashes):
+    async def fetchval(self, query, hashes, filed):
         return self.secrets if "handle_metadata" in query else 0
 
 
