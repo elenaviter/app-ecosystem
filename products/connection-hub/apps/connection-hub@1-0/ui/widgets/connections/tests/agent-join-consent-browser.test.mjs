@@ -112,6 +112,10 @@ test('a service reached through another one, whose rights a save adds by itself:
   const view = await open(t, 'through')
   if (!view) return
   await view.whole()
+  // a request without one address names none: no empty box with a Copy button
+  assert.deepEqual(await view.page.locator('.oauth-card-request__facts dt').filter({ hasText: /Authorization route|Entry service/ }).count(), 0)
+  assert.equal(await view.page.locator('.door-uri').evaluateAll((all) => all.filter((one) => !one.textContent.trim()).length), 0)
+  await view.shot('whole-editor')
   await view.button(SAVE).click()
   const sent = (await view.sent()).resource_grants
   assert.deepEqual(Object.values(sent).flat().sort(), ['door:admin', 'door:use', 'library:use'], 'what the short page would not have told')
