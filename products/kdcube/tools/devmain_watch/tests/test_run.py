@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from devmain_watch import run  # noqa: E402
@@ -35,6 +36,15 @@ class RunTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.home = Path(self.tmp.name)
         self.cfg = Config()
+
+    def test_single_pass_uses_the_configured_probe(self):
+        with mock.patch.object(run, "one_pass") as one_pass, mock.patch("builtins.print"):
+            one_pass.return_value = run.decide(HEALTHY, run.State())
+            run.main(["--dry-run", "--home", str(self.home), "--board-url", "https://service.example/ready"])
+        config, home = one_pass.call_args.args
+        self.assertEqual(config.board_url, "https://service.example/ready")
+        self.assertEqual(home, self.home)
+        self.assertTrue(one_pass.call_args.kwargs["dry_run"])
 
     def pass_with(self, checks, *, dry_run=False, runner=None, primed=False, go_cache=None):
         runner = runner or Recorder()

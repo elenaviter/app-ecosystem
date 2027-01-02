@@ -466,8 +466,10 @@ def main(argv: Optional[list] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--home", type=Path, default=Path.home() / ".kdcube/devmain-watch")
     parser.add_argument("--dry-run", action="store_true", help="decide and record, but run no action")
+    parser.add_argument("--board-url", help="public health probe URL (defaults to the runtime's bundled setting)")
     args = parser.parse_args(argv)
-    d = one_pass(checks_mod.Config(), args.home, dry_run=args.dry_run)
+    config = checks_mod.Config() if args.board_url is None else checks_mod.Config(board_url=args.board_url)
+    d = one_pass(config, args.home, dry_run=args.dry_run)
     print(json.dumps({"verdict": d.verdict, "problems": list(d.problems), "warnings": list(d.warnings),
                       "action": d.action, "reason": d.reason}))
     return 0

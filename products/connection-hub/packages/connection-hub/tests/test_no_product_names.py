@@ -27,16 +27,27 @@ APP_NAMES = re.compile(r"problem[ _.-]?board|project[ _.-]?board", re.I)
 PRODUCT_WORDS = re.compile(APP_NAMES.pattern + r"|(?<![a-z_])coordinator(?![a-z])|\bwork:[a-z]|(?<![a-z])pb(?![a-z])", re.I)
 
 KNOWN: dict[str, int] = {
+    # Existing launch consents and the project host exchange this reference form.
     f"{APP}/services/agent_launch_consent.py": 2,
+    # Existing machine Cards use these scope and grant values.
     f"{UI}/DelegatedAccessPanel.tsx": 2,
+    # Saved Cards still carry the old display title.
     f"{UI}/cardLabels.ts": 1,
+    # Saved project references use this form when the viewer resolves their names.
     f"{UI}/projectNames.ts": 1,
+    # Existing person controls use the same project reference form.
     f"{UI}/projectPersonControl.ts": 1,
+    # Existing Card preview consumers use this refusal code and these profile names.
     f"{CARDS}/cards/save_preview.py": 3,
+    # In-flight Card edit intents carry this project participant name.
     f"{CARDS}/cards/candidate_custody.py": 1,
+    # Older clients recognize this refusal when service discovery needs a newer client.
     f"{APP}/services/project_server_tools.py": 1,
+    # Service calls expose the same refusal as discovery.
     f"{APP}/services/project_server_use.py": 1,
+    # The shared Go fixture checks that a supplied software identifier survives registration.
     "packages/connection-hub-go/conformance/signin_fixtures.py": 1,
+    # Existing CLI users need the command that prints the operating system's unlock message.
     "packages/connection-hub-go/caller/native.go": 2,
 }
 

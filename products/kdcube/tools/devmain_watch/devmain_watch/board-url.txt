@@ -1,0 +1,1 @@
+http://localhost:5173/api/integrations/bundles/demo-tenant/demo-project/problem-board@1-0/public/mcp/problem_board
