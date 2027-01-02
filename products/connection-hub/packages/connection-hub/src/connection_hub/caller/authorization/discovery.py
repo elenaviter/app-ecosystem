@@ -21,6 +21,7 @@ from connection_hub.caller.authorization.models import (
 )
 from connection_hub.caller.authorization import request_records
 from connection_hub.caller.authorization.client_pool import oauth_http_client
+from connection_hub.caller.authorization.sign_in_wait import AWAY_STATUSES, SignInWait, patiently, server_away
 from connection_hub.caller.errors import AuthorizationError
 
 MAX_OAUTH_RESPONSE_BYTES = 1024 * 1024
@@ -210,7 +211,7 @@ def _retry_after_seconds(headers: Mapping[str, Any], body: bytes) -> int | None:
                 seconds = None
     if seconds is None:
         try:
-            payload = json.loads(body)
+            payload = json.loads(body, parse_int=float)
         except (UnicodeError, ValueError):
             payload = None
         if isinstance(payload, Mapping):
@@ -525,6 +526,8 @@ class OAuthDiscovery:
         *,
         protected_resource_metadata_url: str,
         expected_resource: str,
+        resource: ProtectedResourceMetadata | None = None,
+        wait: SignInWait | None = None,
     ) -> OAuthDiscoveryResult:
         metadata_url = validate_web_url(
             protected_resource_metadata_url,
@@ -534,25 +537,31 @@ class OAuthDiscovery:
         cached = _DISCOVERY_CACHE.get(cache_key)
         if cached is not None and cached[0] > time.monotonic():
             return cached[1]
-        resource_payload = await self._transport.get_json(metadata_url)
-        resource = ProtectedResourceMetadata.from_mapping(
-            resource_payload,
-            expected_resource=expected_resource,
-        )
+        if resource is None:
+            resource_payload = await self._transport.get_json(metadata_url)
+            resource = ProtectedResourceMetadata.from_mapping(
+                resource_payload,
+                expected_resource=expected_resource,
+            )
         server_payload: Mapping[str, Any] | None = None
+        away: AuthorizationError | None = None
         for candidate in authorization_server_metadata_urls(
             resource.authorization_server
         ):
             try:
-                server_payload = await self._transport.get_json(candidate)
+                server_payload = await patiently(wait, lambda: self._transport.get_json(candidate))
                 break
             except AuthorizationError as exc:
                 # A rate limit is the host's answer for every candidate. Trying
                 # the next one only spends more of the same bucket, and folding
                 # it into "unavailable" would lose the Retry-After it carries.
-                if _rate_limited(exc):
+                if _rate_limited(exc) or exc.code == "oauth_server_away":
                     raise
+                if away is None and getattr(exc, "status", None) in AWAY_STATUSES:
+                    away = exc
                 continue
+        if server_payload is None and away is not None:
+            raise away   # a server that restarts, not one without metadata
         if server_payload is None:
             raise AuthorizationError(
                 "oauth_server_metadata_unavailable",
@@ -586,18 +595,97 @@ class McpOAuthEndpointDiscovery:
         self._timeout_seconds = max(1.0, min(float(timeout_seconds), 120.0))
 
     async def discover(
-        self, endpoint: str, *, default_scope: str = ""
+        self, endpoint: str, *, default_scope: str = "", wait: SignInWait | None = None
     ) -> McpOAuthDiscoveryResult:
         from mcp.client.auth.oauth2 import (
             build_protected_resource_metadata_discovery_urls,
             check_resource_allowed,
+            resource_url_from_server_url,
+        )
+
+        target = validate_web_url(endpoint, code="oauth_mcp_endpoint_invalid")
+        challenge_metadata, challenge_scope = await patiently(wait, lambda: self._probe(target))
+        metadata_url = ""
+        resource: ProtectedResourceMetadata | None = None
+        unanswered: AuthorizationError | None = None
+        for candidate in build_protected_resource_metadata_discovery_urls(
+            challenge_metadata,
+            target,
+        ):
+            try:
+                payload = await patiently(wait, lambda: self._transport.get_json(candidate))
+            except AuthorizationError as exc:
+                if _metadata_absent(exc):
+                    continue
+                if _metadata_transient(exc):
+                    # The next candidate may still answer; if none does, this
+                    # failure is what discovery reports.
+                    unanswered = unanswered or exc
+                    continue
+                # A rate limit, a refusal (401, 403, other 4xx) or a malformed
+                # document is the answer: it is not an absence to skip past.
+                raise
+            published_resource = validate_resource_identifier(payload.get("resource"))
+            requested_resource = resource_url_from_server_url(target)
+            if not check_resource_allowed(
+                requested_resource=requested_resource,
+                configured_resource=published_resource,
+            ):
+                raise AuthorizationError(
+                    "oauth_resource_mismatch",
+                    "The OAuth metadata belongs to a different protected resource.",
+                )
+            resource = ProtectedResourceMetadata.from_mapping(
+                payload,
+                expected_resource=published_resource,
+            )
+            metadata_url = validate_web_url(
+                candidate,
+                code="oauth_resource_metadata_url_invalid",
+            )
+            break
+        if resource is None:
+            if unanswered is not None:
+                raise unanswered
+            raise AuthorizationError(
+                "oauth_resource_metadata_unavailable",
+                "The MCP protected-resource metadata is unavailable.",
+            )
+        discovered = await self._oauth.discover(
+            protected_resource_metadata_url=metadata_url,
+            expected_resource=resource.resource,
+            resource=resource if wait is not None else None,
+            wait=wait,
+        )
+        # Precedence, widest last. The server's own challenge is the most
+        # specific statement of what this request needs, so it still wins. A
+        # caller's declared needs come next: a client that knows which claims
+        # its own operations require should ask for those rather than for
+        # everything on offer. The advertised set remains the last resort,
+        # because a deployment advertises the union of every app installed on
+        # it, and asking for all of it hands the approving operator a consent
+        # screen they cannot read and issues a standing capability far wider
+        # than the caller's work.
+        scope = (
+            challenge_scope
+            or str(default_scope or "").strip()
+            or " ".join(resource.scopes_supported)
+        )
+        return McpOAuthDiscoveryResult(
+            endpoint=target,
+            protected_resource_metadata_url=metadata_url,
+            protected_resource=discovered.protected_resource,
+            authorization_server=discovered.authorization_server,
+            scope=scope,
+        )
+
+    async def _probe(self, target: str) -> tuple[str | None, str]:
+        from mcp.client.auth.oauth2 import (
             extract_resource_metadata_from_www_auth,
             extract_scope_from_www_auth,
-            resource_url_from_server_url,
         )
         from mcp.types import LATEST_PROTOCOL_VERSION
 
-        target = validate_web_url(endpoint, code="oauth_mcp_endpoint_invalid")
         request_id = new_request_id()
         probe_started = time.monotonic()
         probe_phases = request_records.RequestPhases(probe_started)
@@ -677,82 +765,20 @@ class McpOAuthEndpointDiscovery:
             }
             raise unreachable from None
         _record_probe(request_id, probe_started, response.status_code, "ok", probe_phases)
+        if response.status_code in AWAY_STATUSES:
+            raise server_away(
+                response.status_code,
+                _retry_after_seconds(response.headers, bytes(body)),
+                {"phase": "mcp_probe", "method": "POST", "url": _safe_request_url(target, failure_code=""),
+                 "request_id": request_id},
+            )
         if response.status_code != 401:
             raise AuthorizationError(
                 "oauth_challenge_not_advertised",
                 "The MCP endpoint did not advertise OAuth authorization.",
             )
 
-        challenge_metadata = extract_resource_metadata_from_www_auth(response)
-        challenge_scope = str(extract_scope_from_www_auth(response) or "").strip()
-        metadata_url = ""
-        resource: ProtectedResourceMetadata | None = None
-        unanswered: AuthorizationError | None = None
-        for candidate in build_protected_resource_metadata_discovery_urls(
-            challenge_metadata,
-            target,
-        ):
-            try:
-                payload = await self._transport.get_json(candidate)
-            except AuthorizationError as exc:
-                if _metadata_absent(exc):
-                    continue
-                if _metadata_transient(exc):
-                    # The next candidate may still answer; if none does, this
-                    # failure is what discovery reports.
-                    unanswered = unanswered or exc
-                    continue
-                # A rate limit, a refusal (401, 403, other 4xx) or a malformed
-                # document is the answer: it is not an absence to skip past.
-                raise
-            published_resource = validate_resource_identifier(payload.get("resource"))
-            requested_resource = resource_url_from_server_url(target)
-            if not check_resource_allowed(
-                requested_resource=requested_resource,
-                configured_resource=published_resource,
-            ):
-                raise AuthorizationError(
-                    "oauth_resource_mismatch",
-                    "The OAuth metadata belongs to a different protected resource.",
-                )
-            resource = ProtectedResourceMetadata.from_mapping(
-                payload,
-                expected_resource=published_resource,
-            )
-            metadata_url = validate_web_url(
-                candidate,
-                code="oauth_resource_metadata_url_invalid",
-            )
-            break
-        if resource is None:
-            if unanswered is not None:
-                raise unanswered
-            raise AuthorizationError(
-                "oauth_resource_metadata_unavailable",
-                "The MCP protected-resource metadata is unavailable.",
-            )
-        discovered = await self._oauth.discover(
-            protected_resource_metadata_url=metadata_url,
-            expected_resource=resource.resource,
-        )
-        # Precedence, widest last. The server's own challenge is the most
-        # specific statement of what this request needs, so it still wins. A
-        # caller's declared needs come next: a client that knows which claims
-        # its own operations require should ask for those rather than for
-        # everything on offer. The advertised set remains the last resort,
-        # because a deployment advertises the union of every app installed on
-        # it, and asking for all of it hands the approving operator a consent
-        # screen they cannot read and issues a standing capability far wider
-        # than the caller's work.
-        scope = (
-            challenge_scope
-            or str(default_scope or "").strip()
-            or " ".join(resource.scopes_supported)
-        )
-        return McpOAuthDiscoveryResult(
-            endpoint=target,
-            protected_resource_metadata_url=metadata_url,
-            protected_resource=discovered.protected_resource,
-            authorization_server=discovered.authorization_server,
-            scope=scope,
+        return (
+            extract_resource_metadata_from_www_auth(response),
+            str(extract_scope_from_www_auth(response) or "").strip(),
         )

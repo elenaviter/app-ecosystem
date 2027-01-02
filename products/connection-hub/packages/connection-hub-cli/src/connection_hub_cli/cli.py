@@ -210,6 +210,12 @@ def _print_manual_authorization_url(url: str) -> bool:
     return True
 
 
+def _print_server_away(status: int, seconds: float) -> None:
+    message = "The server is busy for a moment." if status == 429 else f"The server doesn't answer right now (HTTP {status})."
+    sys.stderr.write(f"{message} Asking again in {seconds:g} seconds.\n")
+    sys.stderr.flush()
+
+
 def _print_device_authorization(prompt: DeviceAuthorizationPrompt) -> None:
     sys.stderr.write("Open this verification URL in a browser on any device:\n")
     sys.stderr.write(f"{prompt.verification_uri}\n")
@@ -299,6 +305,7 @@ async def _run_profile(args: argparse.Namespace, services: Services) -> int:
                 _print_device_authorization if use_device else None
             ),
             timeout_seconds=args.wait_seconds,
+            on_server_away=_print_server_away,
             **authorization_options,
         )
         _print_json(
@@ -333,6 +340,7 @@ async def _run_profile(args: argparse.Namespace, services: Services) -> int:
                 _print_device_authorization if use_device else None
             ),
             timeout_seconds=args.wait_seconds,
+            on_server_away=_print_server_away,
             **authorization_options,
         )
         _print_json(

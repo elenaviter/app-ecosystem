@@ -1011,6 +1011,7 @@ def test_profile_reconnect_reports_preserved_card_without_tokens(
             "device": False,
             "device_presenter": None,
             "timeout_seconds": 5.0,
+            "on_server_away": cli._print_server_away,
         }
     ]
 

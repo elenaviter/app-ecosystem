@@ -322,6 +322,10 @@ func clearDiscoveryCache() {
 type oauthDiscovery struct{ transport *oauthTransport }
 
 func (d *oauthDiscovery) discover(ctx context.Context, metadataURL, expectedResource string) (protectedResourceMetadata, authorizationServerMetadata, error) {
+	return d.discoverResource(ctx, metadataURL, expectedResource, nil, nil)
+}
+
+func (d *oauthDiscovery) discoverResource(ctx context.Context, metadataURL, expectedResource string, known *protectedResourceMetadata, wait *signInWait) (protectedResourceMetadata, authorizationServerMetadata, error) {
 	validated, err := validateWebURL(metadataURL, "oauth_resource_metadata_url_invalid", true, false)
 	if err != nil {
 		return protectedResourceMetadata{}, authorizationServerMetadata{}, err
@@ -333,31 +337,46 @@ func (d *oauthDiscovery) discover(ctx context.Context, metadataURL, expectedReso
 	if ok && cached.expires.After(time.Now()) {
 		return cached.prm, cached.server, nil
 	}
-	payload, err := d.transport.getJSON(ctx, validated)
-	if err != nil {
-		return protectedResourceMetadata{}, authorizationServerMetadata{}, err
-	}
-	resource, err := protectedResourceFromMapping(payload, expectedResource)
-	if err != nil {
-		return protectedResourceMetadata{}, authorizationServerMetadata{}, err
+	var resource protectedResourceMetadata
+	if known != nil {
+		resource = *known
+	} else {
+		payload, err := d.transport.getJSON(ctx, validated)
+		if err != nil {
+			return protectedResourceMetadata{}, authorizationServerMetadata{}, err
+		}
+		resource, err = protectedResourceFromMapping(payload, expectedResource)
+		if err != nil {
+			return protectedResourceMetadata{}, authorizationServerMetadata{}, err
+		}
 	}
 	candidates, err := authorizationServerMetadataURLs(resource.AuthorizationServer)
 	if err != nil {
 		return protectedResourceMetadata{}, authorizationServerMetadata{}, err
 	}
 	var serverPayload map[string]any
+	var away error
 	for _, candidate := range candidates {
-		serverPayload, err = d.transport.getJSON(ctx, candidate)
+		serverPayload, err = askPatiently(ctx, wait, true, func(ctx context.Context) (map[string]any, error) {
+			return d.transport.getJSON(ctx, candidate)
+		})
 		if err == nil {
 			break
 		}
 		if ctx.Err() != nil {
 			return protectedResourceMetadata{}, authorizationServerMetadata{}, ctx.Err()
 		}
-		if errorStatus(err) == 429 {
+		refusal, _ := AsError(err)
+		if errorStatus(err) == 429 || (refusal != nil && refusal.Code == codeServerAway) {
 			return protectedResourceMetadata{}, authorizationServerMetadata{}, err
 		}
+		if away == nil && awayStatus(errorStatus(err)) {
+			away = err
+		}
 		serverPayload = nil
+	}
+	if serverPayload == nil && away != nil {
+		return protectedResourceMetadata{}, authorizationServerMetadata{}, away // a server that restarts, not one without metadata
 	}
 	if serverPayload == nil {
 		return protectedResourceMetadata{}, authorizationServerMetadata{}, authorizationError(
@@ -520,60 +539,23 @@ type mcpOAuthDiscoveryResult struct {
 	Scope                        string
 }
 
-func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope string) (mcpOAuthDiscoveryResult, error) {
+func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope string, wait *signInWait) (mcpOAuthDiscoveryResult, error) {
 	var none mcpOAuthDiscoveryResult
 	target, err := validateWebURL(endpoint, "oauth_mcp_endpoint_invalid", true, false)
 	if err != nil {
 		return none, err
 	}
-	requestID := newRequestID()
-	body, _ := json.Marshal(map[string]any{
-		"jsonrpc": "2.0", "id": "connection-hub-oauth-discovery", "method": "initialize",
-		"params": map[string]any{
-			"protocolVersion": LatestMCPProtocolVersion, "capabilities": map[string]any{},
-			"clientInfo": map[string]any{"name": "connection-hub-cli", "version": "1"},
-		},
-	})
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	challenge, err := askPatiently(ctx, wait, true, func(ctx context.Context) (string, error) { return d.probe(ctx, target) })
 	if err != nil {
-		return none, authorizationError("oauth_mcp_endpoint_invalid", "The OAuth server published an invalid URL.")
+		return none, err
 	}
-	request.Header.Set("Accept", "application/json, text/event-stream")
-	request.Header.Set("Content-Type", "application/json")
-	request.Header.Set("MCP-Protocol-Version", LatestMCPProtocolVersion)
-	request.Header.Set(requestIDHeader, requestID)
-	response, err := d.client.Do(request)
-	if err == nil {
-		defer response.Body.Close()
-		if response.ContentLength > maxOAuthResponseBytes {
-			return none, authorizationError("oauth_response_too_large", "The MCP endpoint response is too large.")
-		}
-		var payload []byte
-		payload, err = io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBytes+1))
-		if err == nil && len(payload) > maxOAuthResponseBytes {
-			return none, authorizationError("oauth_response_too_large", "The MCP endpoint response is too large.")
-		}
-	}
-	if err != nil {
-		if ctx.Err() != nil {
-			return none, ctx.Err()
-		}
-		kind := failureKind(err)
-		unreachable := authorizationError("oauth_mcp_endpoint_unreachable",
-			"The MCP endpoint could not be reached for OAuth discovery ("+kind+", request_id "+requestID+").")
-		unreachable.Details = map[string]any{"phase": "mcp_probe", "method": "POST",
-			"url": safeRequestURL(target, ""), "failure_kind": kind, "request_id": requestID}
-		return none, unreachable
-	}
-	if response.StatusCode != 401 {
-		return none, authorizationError("oauth_challenge_not_advertised", "The MCP endpoint did not advertise OAuth authorization.")
-	}
-	challenge := response.Header.Get("WWW-Authenticate")
 	challengeMetadata := wwwAuthField(challenge, "resource_metadata")
 	challengeScope := pyStrip(wwwAuthField(challenge, "scope"))
 	var unanswered error
 	for _, candidate := range protectedResourceDiscoveryURLs(challengeMetadata, target) {
-		payload, err := d.transport.getJSON(ctx, candidate)
+		payload, err := askPatiently(ctx, wait, true, func(ctx context.Context) (map[string]any, error) {
+			return d.transport.getJSON(ctx, candidate)
+		})
 		if err != nil {
 			if ctx.Err() != nil {
 				return none, ctx.Err()
@@ -604,7 +586,11 @@ func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope
 		if err != nil {
 			return none, err
 		}
-		discovered, server, err := d.oauth.discover(ctx, metadataURL, resource.Resource)
+		var known *protectedResourceMetadata
+		if wait != nil {
+			known = &resource
+		}
+		discovered, server, err := d.oauth.discoverResource(ctx, metadataURL, resource.Resource, known, wait)
 		if err != nil {
 			return none, err
 		}
@@ -624,4 +610,54 @@ func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope
 		return none, unanswered
 	}
 	return none, authorizationError("oauth_resource_metadata_unavailable", "The MCP protected-resource metadata is unavailable.")
+}
+
+func (d *endpointDiscovery) probe(ctx context.Context, target string) (string, error) {
+	requestID := newRequestID()
+	body, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": "connection-hub-oauth-discovery", "method": "initialize",
+		"params": map[string]any{
+			"protocolVersion": LatestMCPProtocolVersion, "capabilities": map[string]any{},
+			"clientInfo": map[string]any{"name": "connection-hub-cli", "version": "1"},
+		},
+	})
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
+	if err != nil {
+		return "", authorizationError("oauth_mcp_endpoint_invalid", "The OAuth server published an invalid URL.")
+	}
+	request.Header.Set("Accept", "application/json, text/event-stream")
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("MCP-Protocol-Version", LatestMCPProtocolVersion)
+	request.Header.Set(requestIDHeader, requestID)
+	response, err := d.client.Do(request)
+	var payload []byte
+	if err == nil {
+		defer response.Body.Close()
+		if response.ContentLength > maxOAuthResponseBytes {
+			return "", authorizationError("oauth_response_too_large", "The MCP endpoint response is too large.")
+		}
+		payload, err = io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBytes+1))
+		if err == nil && len(payload) > maxOAuthResponseBytes {
+			return "", authorizationError("oauth_response_too_large", "The MCP endpoint response is too large.")
+		}
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return "", ctx.Err()
+		}
+		kind := failureKind(err)
+		unreachable := authorizationError("oauth_mcp_endpoint_unreachable",
+			"The MCP endpoint could not be reached for OAuth discovery ("+kind+", request_id "+requestID+").")
+		unreachable.Details = map[string]any{"phase": "mcp_probe", "method": "POST",
+			"url": safeRequestURL(target, ""), "failure_kind": kind, "request_id": requestID}
+		return "", unreachable
+	}
+	if awayStatus(response.StatusCode) {
+		return "", serverAwayError(response.StatusCode, oauthRetryAfterSeconds(response.Header.Get("Retry-After"), payload, time.Now()),
+			map[string]any{"phase": "mcp_probe", "method": "POST", "url": safeRequestURL(target, ""), "request_id": requestID}, false)
+	}
+	if response.StatusCode != 401 {
+		return "", authorizationError("oauth_challenge_not_advertised", "The MCP endpoint did not advertise OAuth authorization.")
+	}
+	return response.Header.Get("WWW-Authenticate"), nil
 }

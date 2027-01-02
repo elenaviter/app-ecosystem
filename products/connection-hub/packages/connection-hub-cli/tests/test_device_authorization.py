@@ -407,3 +407,26 @@ async def test_device_flow_does_not_poll_after_its_local_deadline():
     assert raised.value.code == "oauth_device_expired"
     assert client.polls == 0
     assert clock.now == 1
+
+
+@pytest.mark.asyncio
+async def test_device_flow_keeps_a_finished_exchange_at_its_deadline():
+    clock = _Clock()
+    token = OAuthTokenSet(access_token="access", token_type="Bearer")
+
+    class Client(_ScriptedClient):
+        async def exchange_device_code(self, **kwargs):
+            result = await super().exchange_device_code(**kwargs)
+            clock.now = 60
+            return result
+
+    client = Client([token])
+    flow = DeviceAuthorizationFlow(client=client, sleep=clock.sleep, monotonic=clock.monotonic)
+    grant = await flow.authorize_discovered(
+        protected_resource_metadata_url="https://runtime.example.test/metadata",
+        discovered=_discovered(),
+        resource="https://runtime.example.test/mcp",
+        presenter=lambda _prompt: None,
+    )
+    assert grant.token is token
+    assert client.polls == 1

@@ -268,6 +268,17 @@ one atomic consumer receives the approved authority
   | the common issuer mints the normal Card-bound token set
 ```
 
+Before the person has the link, a sign-in finds the server, registers its client
+and asks for the link. When a gateway answers with 429, 502, 503 or 504, the CLI
+waits and repeats that request. It uses `Retry-After` when supplied and an
+increasing delay otherwise. Both deadlines start with the sign-in. Gateway
+errors share one minute and rate limit responses share two minutes. If a gateway
+fails to confirm client registration or a device authorization POST, the CLI
+reports the uncertain result and leaves that request for the person to retry.
+If the next retry would exceed the budget, the CLI reports `oauth_server_away`
+and tells the person to run the same command again. It includes the server's
+wait time when the response supplied one.
+
 The CLI waits for the advertised interval and applies RFC 8628 `slow_down`
 increments. When the server gives no answer of its own (the connection fails, or a
 gateway answers 502, 503 or 504 while it restarts), the CLI keeps asking, at most
