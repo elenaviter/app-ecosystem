@@ -181,3 +181,29 @@ async def test_the_hold_is_its_own_and_lifting_it_leaves_another_hold(world):
     await hold_grantor(world.cache, world.store, subjects=["google:ann"], source="the-list")
     await hold.lift(ANN)
     assert await held_subject_hashes(world.store) == {subject_hash_for("google:ann")}
+
+
+async def test_the_hub_hands_in_all_of_it(world):
+    from types import SimpleNamespace
+
+    from kdcube_ai_app.ops.person_data.part import PersonDataContext, joined
+
+    asked = []
+
+    def cleans(name, *answers):
+        left = list(answers)
+
+        async def one():
+            asked.append(name)
+            return SimpleNamespace(completed=left.pop(0))
+        return one
+
+    secrets = SimpleNamespace(cleanup_retired_secrets=cleans("retired", 2, 0), cleanup_prepared_secrets=cleans("prepared", 0),
+                              cleanup_terminal_secrets=cleans("ended", 1, 0))
+    context = PersonDataContext("t", "p", "s", world.rows, world.redis, None)
+    part = person_removal.part(context, persistence=world.cards, secrets=secrets, root=world.root, edges=world.edges)
+    both = joined("s", [part])
+    assert list(both.places) == ["s", "connection_hub_card_decisions"]
+    assert [store.name for store in both.stores] == ["connection_hub_card_secrets", "connection_hub_files"]   # secrets first
+    await both.stores[0].clean()
+    assert asked == ["retired", "retired", "prepared", "ended", "ended"]

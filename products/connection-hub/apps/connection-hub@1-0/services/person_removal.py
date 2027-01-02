@@ -16,11 +16,15 @@ from pathlib import Path
 from typing import Any
 
 from connection_hub.delegated_credentials.cards.cache import DelegatedCardRuntimeCache
+from connection_hub.delegated_credentials.cards.composition import DECISION_SCHEMA
 from connection_hub.delegated_credentials.cards.holds import hold_grantor, lift_grantor
 from connection_hub.delegated_credentials.cards.store import subject_hash_for
 from connection_hub.hub.edge_cache import ConnectionEdgeRuntimeCache
 from connection_hub.hub.edges import ConnectionEdgeStore, edge_actor, edge_target
 from kdcube_ai_app.ops.person_data import PersonIdentities
+from kdcube_ai_app.ops.person_data.part import Part, PersonDataContext
+
+from .person_places import CONNECTION_HUB
 
 SOURCE = "person-deletion"
 _GOING = ".going-"   # a folder on its way out; no reader of the store takes it for a person's
@@ -153,6 +157,22 @@ class HubFiles:
         return await asyncio.to_thread(found)
 
 
+def part(context: PersonDataContext, *, persistence: Any, secrets: Any, root: Path,
+         edges: ConnectionEdgeRuntimeCache) -> Part:
+    """What Connection Hub hands in. Its connectors' own secrets lie under the person's id, so the platform finds them."""
+    store = persistence.card_store
+
+    async def clean() -> None:
+        for one in (secrets.cleanup_retired_secrets, secrets.cleanup_prepared_secrets, secrets.cleanup_terminal_secrets):
+            while (await one()).completed:
+                pass
+
+    return Part(
+        CONNECTION_HUB, more_schemas=(DECISION_SCHEMA,),
+        holds=(CardHold(DelegatedCardRuntimeCache(context.redis, tenant=context.tenant, project=context.project), store),),
+        stores=(CardSecrets(persistence, context.pool, context.schema, clean), HubFiles(Path(root), store.root, edges)))
+
+
 def _raise(error: OSError) -> None:
     raise error
 
@@ -196,4 +216,4 @@ def _strings(value: Any) -> Iterable[str]:
             yield from _strings(item)
 
 
-__all__ = ["CardHold", "CardSecrets", "HubFiles", "SOURCE", "SecretsLeft"]
+__all__ = ["CardHold", "CardSecrets", "HubFiles", "SOURCE", "SecretsLeft", "part"]

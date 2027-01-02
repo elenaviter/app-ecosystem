@@ -110,6 +110,10 @@ class PostgresCardCredentialHandleStore:
         self._metadata = metadata_store
         self._resident_secrets = resident_secrets
 
+    @property
+    def resident_secrets(self) -> ResidentCardSecretService:
+        return self._resident_secrets
+
     async def binding_identity(self, access_id: str) -> dict[str, Any] | None:
         """The active row's pinned identity for a coordinated edit, or None (no row, or not active).
 
