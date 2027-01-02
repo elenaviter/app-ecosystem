@@ -45,7 +45,7 @@ class _Resolver:
     def __init__(self, authorities: dict[str, CardAuthority]) -> None:
         self._authorities = authorities
 
-    async def resolve(self, *, subject_hash: str, access_id: str):
+    async def resolve(self, *, subject_hash: str, access_id: str, for_call: bool = False):
         authority = self._authorities.get(access_id)
         if authority is None:
             return None

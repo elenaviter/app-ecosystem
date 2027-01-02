@@ -27,6 +27,9 @@ on a connection whose run ID is known (``DelegatedCardRuntimeCache.read_in_curre
 is no in-process trust window: the first read after a restart is refused.
 A Redis that reports no ``run_id`` cannot prove its run, and is refused too.
 
+The sweep also writes the set of held people anew (``cards/holds.py``). Without
+that set nobody can tell who is held, so a run is ready only with it.
+
 Nothing here is durable state. Losing the epoch or the lock costs one sweep.
 """
 
@@ -41,9 +44,11 @@ from typing import Any
 from connection_hub.redis_epoch import execute_epoch_transaction, redis_run_id
 
 from connection_hub.delegated_credentials.cards.cache import (
+    HOLDS_KNOWN,
     CardCacheUnusable,
     DelegatedCardRuntimeCache,
 )
+from connection_hub.delegated_credentials.cards.holds import rebuild_holds
 from connection_hub.delegated_credentials.cards.model import (
     authority_is_usable,
     authority_projection_ttl,
@@ -143,14 +148,15 @@ class CardProjectionEpochGate:
         try:
             pipeline = self._redis.pipeline(transaction=True)
             pipeline.get(self._epoch_key)
-            run_id, (epoch,) = await execute_epoch_transaction(pipeline)
+            pipeline.sismember(self._cache.holds_key(), HOLDS_KNOWN)
+            run_id, (epoch, holds_known) = await execute_epoch_transaction(pipeline)
             if not run_id:
                 _LOGGER.warning(
                     "[connection-hub.delegated-cards] redis reports no run_id; "
                     "card projections cannot be proven current"
                 )
                 return False
-            return _text(epoch) == run_id
+            return _text(epoch) == run_id and bool(holds_known)
         except Exception:
             _LOGGER.warning(
                 "[connection-hub.delegated-cards] projection epoch check failed",
@@ -194,6 +200,10 @@ class CardProjectionReconciler:
             if not run_id:
                 return None
             if _text(await self._redis.get(self._gate.epoch_key)) == run_id:
+                if not await self._redis.sismember(self._cache.holds_key(), HOLDS_KNOWN):
+                    # The Cards of this run are swept; only the set is not there: a first start with it, or it was lost.
+                    _LOGGER.warning("[connection-hub.delegated-cards] holds written anew held=%s",
+                                    await rebuild_holds(self._cache, self._store))
                 return ReconcileReport(checked=0, repaired=0, failed=0, completed=True)
             token = f"{run_id}|{uuid.uuid4().hex}"
             acquired = await self._redis.eval(
@@ -247,6 +257,8 @@ class CardProjectionReconciler:
             return ReconcileReport(0, 0, 1, completed=False)
         moment = int(now if now is not None else time.time())
         checked = repaired = failed = 0
+        # A set from before the loss may lack a hold. A failure here ends the sweep, and no epoch is recorded.
+        await rebuild_holds(self._cache, self._store)
         async for key in self._redis.scan_iter(match=self._cache.card_key_pattern(), count=200):
             access_id = self._cache.access_id_from_key(key)
             try:

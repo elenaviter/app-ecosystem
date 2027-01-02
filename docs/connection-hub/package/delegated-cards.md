@@ -442,6 +442,12 @@ Redis delegated-access:cards-epoch
 
 Redis delegated-access:cards-reconcile-lock
   <run_id>|<owner token> while one worker sweeps
+
+delegated-cards/v1/holds/<source>/<subject_hash>.json
+  a person whom this source holds now (see A hold on a person)
+
+Redis delegated-access:holds
+  "known", and the subject_hash of everybody held
 ```
 
 The older `delegated-access:automation:<access_id>` and
@@ -606,6 +612,45 @@ process that just started holds no connection.
   `CHANGES_STALE_SECONDS` (10) old, or after a Redis error until the next read.
   The connections must not act then; their commands get a retryable answer and
   are never dropped.
+
+#### A hold on a person
+
+An application can hold a person who may not use the deployment now, and lift
+the hold when they may again (`hold_grantor` and `lift_grantor` in
+`connection_hub.delegated_credentials.cards.holds`). A hold changes no Card and
+ends no credential.
+
+- **Who is held:** the grantor of the Card that makes the call. A Card stays
+  usable when only the owner of a Control above it is held.
+- **What a held Card answers:** `grantor_held`, as unavailability (503), never
+  as revoked. The OAuth token route answers `temporarily_unavailable`, so a
+  client keeps its login, and it works again after the lift. A credential whose
+  time runs out meanwhile still ends.
+- **Where it is asked:** in each check of a Card, in the Redis transaction that
+  reads the Card, and wherever a Card is loaded to allow a call or to give out
+  its access. A caller that names no grantor learns the person from the Card, so
+  it asks in one more read. The owner's own list and edits don't ask.
+- **Each source holds for itself.** A person is held while any source holds
+  them. A lift takes away only its own source's hold.
+- **`subjects`** are all forms the person's id has on Cards. The application
+  knows them; Connection Hub doesn't join ids.
+- **The files are the truth, Redis has a copy.** A hold is written to Redis
+  first and then to its file, a lift to the file first. What stops in between
+  leaves the person held, and the caller repeats it. The caller keeps a note of
+  its own until the call returned: a hold that never reached its file is gone
+  with a lost Redis.
+- **A set without `known` says nothing about anybody.** Every check then answers
+  `card_projection_reconciling`, and the sweep writes the set anew from the
+  files (see Redis rollback). This also happens once, at the first start with a
+  version that knows holds.
+- **Each hold and lift writes a change entry that names no Card,** so a host asks
+  again for every open connection and closes those of the held person.
+- `card_states` doesn't know holds: its answer allows nothing, and the next call
+  is refused.
+
+**Server cost:** per agent per minute nothing; per user nothing; per hold or
+lift one or two files, one or two Redis scripts, and one new read for each open
+connection of the scope; per check one set lookup within the same round trip.
 
 #### A pass for a connection
 
@@ -823,7 +868,8 @@ projection with no durable Card behind it is deleted, because durable storage is
 the source of truth. A revoked tombstone is deleted too: it names no grantor to
 find the durable pointer by, one restored from before a re-consent would deny
 the active Card, and without it readers go to the durable revision, which
-denies a revoked Card. Updating markers are skipped. The epoch is
+denies a revoked Card. Updating markers are skipped. Before the Cards, the sweep writes the set of held people anew from the
+files, because a set from the older snapshot may lack a hold. The epoch is
 recorded only when every projection was checked without failure, and only while
 the sweeping worker still owns the lock, so an interrupted or failed sweep runs
 again.

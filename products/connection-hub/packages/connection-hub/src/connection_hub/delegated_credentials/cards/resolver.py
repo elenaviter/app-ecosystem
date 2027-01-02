@@ -27,6 +27,7 @@ from connection_hub.delegated_credentials.cards.cache import (
     CardCacheEntry,
     CardCacheUnusable,
     DelegatedCardRuntimeCache,
+    GrantorHeld,
 )
 from connection_hub.delegated_credentials.cards.model import (
     CardAuthority,
@@ -67,24 +68,28 @@ class DelegatedCardResolver:
         self._reconciler = CardProjectionReconciler(cache=cache, store=store)
 
     async def resolve(
-        self, *, subject_hash: str, access_id: str, now: int | None = None
+        self, *, subject_hash: str, access_id: str, now: int | None = None, for_call: bool = False
     ) -> CardAuthority | None:
+        """The Card as it is now. ``for_call``: it is to allow a call, so a held person's Card is refused."""
         moment = int(now if now is not None else time.time())
 
         # The Redis transaction reads the projection and the sweep marker
         # on the same connection with a known run ID.
         # This store owner sweeps first when the marker is stale (cards/reconcile.py).
         entry: CardCacheEntry | None = None
+        call_of = subject_hash if for_call else ""
         try:
-            in_run, entry = await self._cache.read_in_current_run(access_id)
+            in_run, entry = await self._cache.read_in_current_run(access_id, call_of=call_of)
             if not in_run:
                 try:
                     await self._reconciler.ensure_ready(now=moment)
                 except CardProjectionReconciling as exc:
                     raise CardUnavailable(exc.reason) from exc
-                in_run, entry = await self._cache.read_in_current_run(access_id)
+                in_run, entry = await self._cache.read_in_current_run(access_id, call_of=call_of)
                 if not in_run:
                     raise CardUnavailable(CardProjectionReconciling.reason)
+        except GrantorHeld as exc:
+            raise CardUnavailable(exc.reason) from exc
         except CardCacheUnusable:
             # Unusable cache data is not authority: fall through to the durable
             # revision, which also repairs the projection.

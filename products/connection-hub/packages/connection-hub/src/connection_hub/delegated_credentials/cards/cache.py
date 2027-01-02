@@ -412,6 +412,19 @@ def _whole_card(payload: Mapping[str, Any]) -> CardAuthority:
     return CardAuthority.from_mapping({**facts, **rest})
 
 
+# The member the set of held people always has (``cards/holds.py``). Without it the set says nothing about anybody.
+HOLDS_KNOWN = "known"
+
+
+class GrantorHeld(RuntimeError):
+    """The person whose Card this is may not use the deployment now. The Card itself is unchanged."""
+
+    reason = "grantor_held"
+
+    def __init__(self) -> None:
+        super().__init__(self.reason)
+
+
 class CardCacheUnusable(RuntimeError):
     """A cached card value exists but cannot be trusted.
 
@@ -475,8 +488,28 @@ class DelegatedCardRuntimeCache:
         """
         return self._decode_entry(access_id, await self._redis.get(self.card_key(access_id)))
 
+    def holds_key(self) -> str:
+        """The people held now, by the hash of their id (``cards/holds.py``)."""
+        return f"{self._tenant}:{self._project}:kdcube:delegated-access:holds"
+
+    def holds_version_key(self) -> str:
+        return f"{self._tenant}:{self._project}:kdcube:delegated-access:holds-version"
+
+    async def grantor_is_held(self, subject_hash: str) -> bool | None:
+        """Whether this person is held; ``None`` when Redis can't tell. For a caller that learned the person late."""
+        known, held = await self._redis.smismember(self.holds_key(), [HOLDS_KNOWN, subject_hash])
+        return bool(held) if known else None
+
+    @staticmethod
+    def _holds_answer(answer: Any) -> bool:
+        """Of the two members asked for: False when the set says nothing. Raises when the person is held."""
+        known, held = answer
+        if known and held:
+            raise GrantorHeld
+        return bool(known)
+
     async def read_in_current_run(
-        self, access_id: str
+        self, access_id: str, *, call_of: str = ""
     ) -> tuple[bool, CardCacheEntry | None]:
         """The cached state, read in one transaction with the proof that the
         current Redis run has been swept (``cards/reconcile.py``).
@@ -484,18 +517,23 @@ class DelegatedCardRuntimeCache:
         Returns ``(False, None)`` when the run is not proven swept: the
         connection run ID is missing or differs from the recorded epoch.
         The epoch and projection are read in one transaction on that connection.
+
+        ``call_of`` is the hash of the person whose Card is asked for a call. Then the same transaction asks whether
+        they are held (``GrantorHeld``). Without it, as for a Control or an owner's own list, nobody asks.
         """
         pipe = self._redis.pipeline(transaction=True)
         pipe.get(self.projection_epoch_key())
         pipe.get(self.card_key(access_id))
-        run_id, (epoch, raw) = await execute_epoch_transaction(pipe)
+        if call_of:
+            pipe.smismember(self.holds_key(), [HOLDS_KNOWN, call_of])
+        run_id, (epoch, raw, *holds) = await execute_epoch_transaction(pipe)
         recorded = epoch.decode("utf-8") if isinstance(epoch, (bytes, bytearray)) else str(epoch or "")
-        if not run_id or recorded != run_id:
+        if not run_id or recorded != run_id or not all(map(self._holds_answer, holds)):
             return False, None
         return True, self._decode_entry(access_id, raw)
 
     async def read_chain_in_current_run(
-        self, access_id: str, *, max_cards: int, asked: Iterable[str] | None = None
+        self, access_id: str, *, max_cards: int, asked: Iterable[str] | None = None, call_of: str = ""
     ) -> tuple[bool, dict[str, CardCacheEntry | None]]:
         """``read_in_current_run`` for a check: a Card and the Controls above it, by id, each as a ``CheckedCard``.
 
@@ -513,8 +551,10 @@ class DelegatedCardRuntimeCache:
         pipe = self._redis.pipeline(transaction=True)
         pipe.eval(_READ_CHAIN_LUA if asked is None else _READ_ASKED_LUA, 2, self.projection_epoch_key(), card_key,
                   access_id, card_key[:-len(access_id)], max_cards, *names)
-        run_id, ((epoch, *cards),) = await execute_epoch_transaction(pipe)
-        if not run_id or _text(epoch) != run_id:
+        if call_of:  # as in ``read_in_current_run``
+            pipe.smismember(self.holds_key(), [HOLDS_KNOWN, call_of])
+        run_id, ((epoch, *cards), *holds) = await execute_epoch_transaction(pipe)
+        if not run_id or _text(epoch) != run_id or not all(map(self._holds_answer, holds)):
             return False, {}
         entries: dict[str, CardCacheEntry | None] = {}
         for card_id, raw in zip(map(_text, cards[::2]), cards[1::2], strict=True):

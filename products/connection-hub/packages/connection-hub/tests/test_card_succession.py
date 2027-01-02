@@ -68,7 +68,7 @@ class Hub:
         self.policies = []
         self.service = AutomationAccessService.__new__(AutomationAccessService)
         self.service._project_resource_families = ProjectFamilyPolicy.from_declaration([])
-        self.service._load_record = self._load
+        self.service._load_record = self.service._load_for_call = self._load
         self.service._invocation_policies = self
         self.fixed_ends, self.service._store = {}, self
 

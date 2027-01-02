@@ -148,6 +148,7 @@ async def test_an_app_that_asks_with_the_number_of_a_card_hears_the_same(above):
     async def as_it_is(composition, *_):
         return composition.effective_card, None
 
+    service._load_for_call = load
     service._load_record, service._control_hierarchy, service._narrow_for_turn = load, hierarchy, as_it_is
 
     async def asks(operation):

@@ -250,6 +250,7 @@ from connection_hub.delegated_credentials.catalog.descriptors import (
 )
 from connection_hub.delegated_credentials.cards.cache import (
     DelegatedCardRuntimeCache,
+    GrantorHeld,
 )
 from connection_hub.delegated_credentials.cards.store import (
     CardStorageError,
@@ -1138,7 +1139,7 @@ async def read_agent_grant_record(
         try:
             # A rolled-back projection is not shown as given while the current
             # Redis run is unswept (cards/reconcile.py): the probe reads pending.
-            in_run, entry = await cache.read_in_current_run(access_id)
+            in_run, entry = await cache.read_in_current_run(access_id, call_of=_subject_key(grantor))
         except Exception:
             # A probe enriches a picker; it never denies on its own.
             return None
@@ -2528,6 +2529,12 @@ class AutomationAccessService:
             return None
         authority, handles = loaded
         return record_from_card(authority, handles)
+
+    async def _load_for_call(self, access_id: str, *, grantor_subject: str) -> AutomationAccessRecord | None:
+        """``_load_record`` where the Card allows a call or gives out its access. A held person's Card is refused as
+        ``CardUnavailable("grantor_held")`` (``cards/holds.py``); its owner's own list and edits don't ask."""
+        loaded = await self._cards().load(access_id, subject_hash=_subject_key(grantor_subject), for_call=True)
+        return record_from_card(*loaded) if loaded is not None else None
 
     async def _load_record_any_state(
         self, access_id: str, *, grantor_subject: str
@@ -8138,7 +8145,7 @@ class AutomationAccessService:
         ]
         for access_id in dict.fromkeys(candidates):
             try:
-                record = await self._load_record(access_id, grantor_subject=grantor)
+                record = await self._load_for_call(access_id, grantor_subject=grantor)
             except CardUnavailable:
                 raise
             if record is None or record.source != ACCESS_SOURCE_AGENT:
@@ -10757,7 +10764,7 @@ class AutomationAccessService:
         selected_access_id = _clean(access_id)
         if not grantor or not selected_access_id:
             return None
-        record = await self._load_record(
+        record = await self._load_for_call(
             selected_access_id,
             grantor_subject=grantor,
         )
@@ -10785,7 +10792,7 @@ class AutomationAccessService:
         selected_access_id = _clean(access_id)
         if not grantor or not selected_access_id:
             return None
-        record = await self._load_record(selected_access_id, grantor_subject=grantor)
+        record = await self._load_for_call(selected_access_id, grantor_subject=grantor)
         if record is None or record.grantor_subject != grantor:
             return None
         if record.control_card is None:
@@ -10803,7 +10810,7 @@ class AutomationAccessService:
         credential store that doesn't answer: a limit nobody could read is not "no limit".
         """
         grantor = _clean(grantor_subject)
-        record = await self._load_record(_clean(access_id), grantor_subject=grantor) if grantor else None
+        record = await self._load_for_call(_clean(access_id), grantor_subject=grantor) if grantor else None
         if record is None or record.grantor_subject != grantor:
             return None
         card = effective = card_authority_from_record(record)
@@ -10831,7 +10838,7 @@ class AutomationAccessService:
         client = _clean(client_id)
         if not grantor or not client:
             return None
-        record = await self._load_record(
+        record = await self._load_for_call(
             stable_resident_access_id(grantor, client),
             grantor_subject=grantor,
         )
@@ -10893,7 +10900,7 @@ class AutomationAccessService:
             or selected_access_id != stable_resident_access_id(grantor, client)
         ):
             return None
-        record = await self._load_record(
+        record = await self._load_for_call(
             selected_access_id,
             grantor_subject=grantor,
         )
@@ -11011,10 +11018,12 @@ class AutomationAccessService:
         exact_access_id = _clean(access_id)
         exact_record: AutomationAccessRecord | None = None
         if exact_access_id:
-            exact_record = await self._load_record(
-                exact_access_id,
-                grantor_subject=grantor_subject,
-            )
+            try:
+                exact_record = await self._load_for_call(exact_access_id, grantor_subject=grantor_subject)
+            except CardUnavailable as exc:
+                if exc.reason != GrantorHeld.reason:
+                    raise
+                return {"governed": True, "granted": False, "access_id": exact_access_id, "card_error": exc.reason}
             if exact_record is None:
                 return {
                     "governed": True,
@@ -11084,11 +11093,16 @@ class AutomationAccessService:
             if exact_access_id:
                 record = exact_record
             else:
-                record = await self._resident_card_for_resources(
-                    grantor_subject=grantor_subject,
-                    client_id=client_id,
-                    resources=[cfg.resource],
-                )
+                try:
+                    record = await self._resident_card_for_resources(
+                        grantor_subject=grantor_subject,
+                        client_id=client_id,
+                        resources=[cfg.resource],
+                    )
+                except CardUnavailable as exc:
+                    if exc.reason != GrantorHeld.reason:
+                        raise
+                    return {"governed": True, "granted": False, "card_error": exc.reason}
             composition = None
             if record is not None and record.control_card is not None:
                 try:

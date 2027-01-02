@@ -95,7 +95,7 @@ async def test_cut_after_first_policy_fences_current_history_and_ready_cache_acr
         def reconcile_lock_key(self):
             return "test-only"
 
-        async def read_in_current_run(self, access_id):
+        async def read_in_current_run(self, access_id, *, call_of=""):
             return True, CardCacheEntry(kind="card", authority=after)
 
     resolver = DelegatedCardResolver(cache=ReadyCache(), store=restarted)

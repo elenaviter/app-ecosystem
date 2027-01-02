@@ -103,7 +103,7 @@ def service(*cards):
     async def card_view(record, **_kw):
         return card_authority_from_record(record)
 
-    svc._load_record = load_record
+    svc._load_record = svc._load_for_call = load_record
     svc._card_view = card_view
     return svc
 

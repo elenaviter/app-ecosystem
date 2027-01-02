@@ -511,7 +511,7 @@ class _LuaCache:
                                                      mutation_id=v.get("mutation_id", ""),
                                                      authority=v.get("authority"))
 
-    async def read_in_current_run(self, access_id):
+    async def read_in_current_run(self, access_id, *, call_of=""):
         return True, await self.read(access_id)
 
     async def restore_projection(self, authority, *, ttl_seconds):
