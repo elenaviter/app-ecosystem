@@ -37,6 +37,7 @@ from connection_hub.caller.authorization.discovery import (
 )
 from connection_hub.caller.authorization.flow import BrowserAuthorizationFlow
 from connection_hub.caller.authorization import lock_spans, request_records
+from connection_hub.caller.authorization.sign_in_wait import SignInWait
 from connection_hub.caller.authorization.session import OAUTH_PROFILE_KEYRING_SERVICE
 from connection_hub.caller.authorization.models import (
     OAuthClientRegistration,
@@ -320,8 +321,10 @@ class OAuthProfileSessionService:
         oauth: OAuthClient,
         probe: Probe,
         credential_lock_dir: Path | None = None,
+        new_sign_in_wait: Callable[..., SignInWait] = SignInWait,
     ) -> None:
         self._profiles = profiles
+        self._new_sign_in_wait = new_sign_in_wait
         self._credential_lock_dir = credential_lock_dir or default_credential_lock_dir()
         self._credentials = credentials
         self._endpoint_discovery = endpoint_discovery
@@ -351,13 +354,15 @@ class OAuthProfileSessionService:
         device_presenter: Presenter | None = None,
         timeout_seconds: float = 300.0,
         browser_opener=None,
+        on_server_away: Callable[[int, float], None] | None = None,
     ) -> OAuthProfileAuthorizationResult:
         profile_name = validate_name(name)
         target = validate_endpoint(endpoint)
         async with self._authorization_slot(profile_name):
             self.verify_credential_store()
-            located = await self._endpoint_discovery.discover(
-                target, default_scope=default_scope
+            wait_for_server = self._new_sign_in_wait(told=on_server_away)
+            located = await wait_for_server.ask(
+                lambda: self._endpoint_discovery.discover(target, default_scope=default_scope)
             )
             # An explicit scope is the caller overriding everything, including
             # the server's challenge. default_scope is the weaker statement
@@ -395,6 +400,7 @@ class OAuthProfileSessionService:
                     client_metadata_url=client_metadata_url,
                     presenter=device_presenter,
                     timeout_seconds=timeout_seconds,
+                    wait_for_server=wait_for_server,
                 )
             else:
                 grant = await self._authorization.authorize_discovered(
@@ -411,6 +417,7 @@ class OAuthProfileSessionService:
                     callback_port=callback_port,
                     timeout_seconds=timeout_seconds,
                     browser_opener=browser_opener,
+                    wait_for_server=wait_for_server,
                 )
             try:
                 access_id = validate_access_id(grant.token.access_id)
@@ -480,6 +487,7 @@ class OAuthProfileSessionService:
         device_presenter: Presenter | None = None,
         timeout_seconds: float = 300.0,
         browser_opener=None,
+        on_server_away: Callable[[int, float], None] | None = None,
     ) -> OAuthProfileAuthorizationResult:
         """Replace OAuth custody while preserving the recorded caller Card."""
 
@@ -495,9 +503,9 @@ class OAuthProfileSessionService:
                     "The OAuth profile needs its recorded client identifier before it can reconnect.",
                 )
 
-            located = await self._endpoint_discovery.discover(
-                profile.endpoint,
-                default_scope=metadata.scope,
+            wait_for_server = self._new_sign_in_wait(told=on_server_away)
+            located = await wait_for_server.ask(
+                lambda: self._endpoint_discovery.discover(profile.endpoint, default_scope=metadata.scope)
             )
             use_whole_card = metadata.card_kind in _WHOLE_CARD_KINDS
             self._verify_reconnect_endpoint(
@@ -538,6 +546,7 @@ class OAuthProfileSessionService:
                         continuity_refresh_token=continuity,
                         presenter=device_presenter,
                         timeout_seconds=timeout_seconds,
+                        wait_for_server=wait_for_server,
                     )
                 except AuthorizationError as error:
                     if _device_continuity_refusal(
@@ -575,6 +584,7 @@ class OAuthProfileSessionService:
                     callback_port=callback_port,
                     timeout_seconds=timeout_seconds,
                     browser_opener=browser_opener,
+                    wait_for_server=wait_for_server,
                 )
             if grant.registration.client_id != client_id:
                 await self._revoke_grant(grant)

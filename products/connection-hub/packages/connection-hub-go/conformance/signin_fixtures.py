@@ -57,6 +57,7 @@ from connection_hub.caller.authorization.models import (
 )
 from connection_hub.caller.authorization.pkce import PKCEParameters, code_challenge, generate_pkce
 from connection_hub.caller.authorization.profile_session import OAuthProfileSessionService
+from connection_hub.caller.authorization.sign_in_wait import SignInWait
 from connection_hub.caller.authorization.session import NativeOAuthProfileCredentialStore
 from connection_hub.caller.errors import ConnectionHubClientError, UpstreamError
 from connection_hub.caller.models import ProbeResult
@@ -693,6 +694,7 @@ class FakeAuthorizationServer:
         self.scenario = scenario
         self.requests: list[dict] = []
         self.device_script = list(scenario.get("device_script", ["ok"]))
+        self.away = {path: list(answers) for path, answers in scenario.get("away", {}).items()}
         self.tokens_issued = 0
 
     def token_body(self) -> dict:
@@ -709,6 +711,9 @@ class FakeAuthorizationServer:
             else:
                 record["form"] = normalized(dict(parse_qsl(content, keep_blank_values=True)))
         self.requests.append(record)
+        if self.away.get(path):
+            status, _, after = self.away[path].pop(0).partition(":")  # "503:2" names a wait of two seconds
+            return httpx2.Response(int(status), headers={"Retry-After": after} if after else {}, json={})
         if path == "/mcp":
             return httpx2.Response(401, headers={"WWW-Authenticate": (
                 f'Bearer resource_metadata="{BASE}/.well-known/oauth-protected-resource/mcp", scope="mcp:tools"')})
@@ -802,6 +807,7 @@ def build_service(directory: Path, backend: MemoryKeyring, server: FakeAuthoriza
         oauth=client,
         probe=probe,
         credential_lock_dir=directory / "locks",
+        new_sign_in_wait=lambda **options: SignInWait(sleep=sleep, monotonic=lambda: clock[0], **options),
     )
 
 
@@ -827,9 +833,25 @@ AUTHORIZE_SCENARIOS = [
     {"name": "probe_rejected", "authorize": {"whole_card": True}, "probe": "reject"},
     {"name": "callback_denied", "authorize": {"whole_card": True}, "callback": "error"},
     {"name": "profile_exists", "authorize": {"whole_card": True}, "existing": True},
+    # The server restarts or asks for fewer calls before the person has their link.
+    {"name": "device_server_restarts", "authorize": {"whole_card": True, "device": True},
+     "away": {"/mcp": ["503:2", "502"], "/.well-known/oauth-protected-resource/mcp": ["503"],
+              "/oauth/register": ["504"], "/oauth/device": ["503:3"]}},
+    {"name": "device_too_many_requests", "authorize": {"whole_card": True, "device": True},
+     "away": {"/mcp": ["429:5"], "/.well-known/oauth-protected-resource/mcp": ["429:5"],
+              "/.well-known/oauth-authorization-server": ["429:5"], "/oauth/register": ["429:5"], "/oauth/device": ["429:5"]}},
+    {"name": "browser_too_many_requests", "authorize": {"whole_card": True}, "away": {"/oauth/register": ["429", "429:1"]}},
+    {"name": "server_stays_away", "authorize": {"whole_card": True, "device": True}, "away": {"/mcp": ["503:2"] * 40}},
+    {"name": "server_stays_away_without_a_hint", "authorize": {"whole_card": True}, "away": {"/mcp": ["502"] * 40}},
+    {"name": "server_asks_for_an_hour", "authorize": {"whole_card": True, "device": True},
+     "away": {"/oauth/register": ["429:3600"]}},
+    {"name": "all_steps_share_one_minute", "authorize": {"whole_card": True, "device": True},
+     "away": {"/mcp": ["503:40"], "/oauth/device": ["503:40"]}},
 ]
 
 RECONNECT_SCENARIOS = [
+    {"name": "reconnect_server_restarts", "first": {"whole_card": True}, "reconnect": {"device": True},
+     "away": {"/mcp": ["503:2"], "/oauth/device": ["429:4"]}},
     {"name": "reconnect_browser", "first": {"whole_card": True},
      "token": {**TOKEN_RESPONSE, "access_token": "access-2", "refresh_token": "refresh-2", "scope": "mcp:tools"}},
     {"name": "reconnect_device", "first": {"whole_card": True}, "reconnect": {"device": True},
@@ -903,7 +925,8 @@ def run_scenario(scenario: dict, *, reconnect: bool) -> dict:
                 outcome = {"profile": result.profile.to_dict(), "probe": result.probe.to_dict()}
             except ConnectionHubClientError as exc:
                 outcome = {"error": exc.code, "message": ITEM_RE.sub("", exc.message),
-                           "details": normalized(dict(getattr(exc, "details", {}) or {}))}
+                           "details": normalized({key: value for key, value in (getattr(exc, "details", {}) or {}).items()
+                                                  if key != "request_id"})}
         finally:
             caller_models.uuid.uuid4 = original_uuid4
             caller_models.utc_now = original_now

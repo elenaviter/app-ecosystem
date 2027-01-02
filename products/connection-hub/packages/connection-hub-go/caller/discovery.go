@@ -346,6 +346,7 @@ func (d *oauthDiscovery) discover(ctx context.Context, metadataURL, expectedReso
 		return protectedResourceMetadata{}, authorizationServerMetadata{}, err
 	}
 	var serverPayload map[string]any
+	var away error
 	for _, candidate := range candidates {
 		serverPayload, err = d.transport.getJSON(ctx, candidate)
 		if err == nil {
@@ -357,7 +358,13 @@ func (d *oauthDiscovery) discover(ctx context.Context, metadataURL, expectedReso
 		if errorStatus(err) == 429 {
 			return protectedResourceMetadata{}, authorizationServerMetadata{}, err
 		}
+		if away == nil && awayStatus(errorStatus(err)) {
+			away = err
+		}
 		serverPayload = nil
+	}
+	if serverPayload == nil && away != nil {
+		return protectedResourceMetadata{}, authorizationServerMetadata{}, away // a server that restarts, not one without metadata
 	}
 	if serverPayload == nil {
 		return protectedResourceMetadata{}, authorizationServerMetadata{}, authorizationError(
@@ -543,12 +550,12 @@ func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope
 	request.Header.Set("MCP-Protocol-Version", LatestMCPProtocolVersion)
 	request.Header.Set(requestIDHeader, requestID)
 	response, err := d.client.Do(request)
+	var payload []byte
 	if err == nil {
 		defer response.Body.Close()
 		if response.ContentLength > maxOAuthResponseBytes {
 			return none, authorizationError("oauth_response_too_large", "The MCP endpoint response is too large.")
 		}
-		var payload []byte
 		payload, err = io.ReadAll(io.LimitReader(response.Body, maxOAuthResponseBytes+1))
 		if err == nil && len(payload) > maxOAuthResponseBytes {
 			return none, authorizationError("oauth_response_too_large", "The MCP endpoint response is too large.")
@@ -564,6 +571,10 @@ func (d *endpointDiscovery) discover(ctx context.Context, endpoint, defaultScope
 		unreachable.Details = map[string]any{"phase": "mcp_probe", "method": "POST",
 			"url": safeRequestURL(target, ""), "failure_kind": kind, "request_id": requestID}
 		return none, unreachable
+	}
+	if awayStatus(response.StatusCode) {
+		return none, serverAwayError(response.StatusCode, oauthRetryAfterSeconds(response.Header.Get("Retry-After"), payload, time.Now()),
+			map[string]any{"phase": "mcp_probe", "method": "POST", "url": safeRequestURL(target, ""), "request_id": requestID})
 	}
 	if response.StatusCode != 401 {
 		return none, authorizationError("oauth_challenge_not_advertised", "The MCP endpoint did not advertise OAuth authorization.")
