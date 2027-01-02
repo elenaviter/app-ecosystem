@@ -115,11 +115,14 @@ async def hold_grantor(cache: DelegatedCardRuntimeCache, store: Any, *, subjects
                        now: float | None = None) -> None:
     """Hold a person. ``subjects``: every form their id has on a Card. Repeating it changes nothing.
 
-    When this raises, the person may be held in Redis and not yet in the files: repeat it.
+    Every form is held in Redis before the first file is touched, so slow files don't delay it. When this raises, the
+    person may be held in Redis and not yet in the files: repeat it.
     """
-    for subject_hash in _hashes(subjects):
-        path = _folder(store, source) / f"{subject_hash}.json"
+    hashes = _hashes(subjects)
+    for subject_hash in hashes:
         await _write(cache, subject_hash, held=True)
+    for subject_hash in hashes:
+        path = _folder(store, source) / f"{subject_hash}.json"
         if await read_json_or_none(path) is None:
             await write_json_atomic(path, {"held_at": int(time.time() if now is None else now)})
         await _copy(cache, store, subject_hash)
